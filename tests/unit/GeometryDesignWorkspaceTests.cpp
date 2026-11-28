@@ -53,9 +53,9 @@ using xfoil::Result;
 using xfoil::geometry::AirfoilGeometry;
 
 
-AirfoilGeometry makeNaca(int designation) {
+AirfoilGeometry makeNaca(int designation, bool sharpTrailingEdge = false) {
   const auto result =
-      xfoil::core::geometry::nacaAirfoil(designation, false, 123);
+      xfoil::core::geometry::nacaAirfoil(designation, sharpTrailingEdge, 123);
   if (result.isErr()) {
     throw std::runtime_error("NACA geometry creation failed");
   }
@@ -69,6 +69,23 @@ AirfoilGeometry makeNaca(int designation) {
   const auto assignment = geometry.assign(buffer.name, points);
   if (!assignment.success()) {
     throw std::runtime_error("AirfoilGeometry assignment failed");
+  }
+  return geometry;
+}
+
+AirfoilGeometry makeCircle(std::size_t pointCount) {
+  std::vector<Point2D> points;
+  points.reserve(pointCount);
+  constexpr double twoPi = 6.28318530717958647692;
+  for (std::size_t index = 0; index < pointCount; ++index) {
+    const double angle = twoPi * static_cast<double>(index) /
+                         static_cast<double>(pointCount);
+    points.push_back(Point2D{std::cos(angle), std::sin(angle)});
+  }
+  AirfoilGeometry geometry;
+  const auto assignment = geometry.assign("circle", points);
+  if (!assignment.success()) {
+    throw std::runtime_error("circle geometry assignment failed");
   }
   return geometry;
 }
@@ -97,6 +114,15 @@ double trailingEdgeCoordinate(const AirfoilGeometry& geometry,
   const double first = useX ? points.front().x : points.front().y;
   const double last = useX ? points.back().x : points.back().y;
   return 0.5 * (first + last);
+}
+
+double trailingEdgeGap(const AirfoilGeometry& geometry) {
+  const auto points = geometry.coordinates();
+  if (points.empty()) {
+    return 0.0;
+  }
+  return std::hypot(points.front().x - points.back().x,
+                    points.front().y - points.back().y);
 }
 
 double leadingEdgeX(const AirfoilGeometry& geometry) {
@@ -459,6 +485,50 @@ TEST(unit, GeometryDesignWorkspaceRejectsNonFiniteParameters) {
   CHECK_FALSE(workspace.isDirty());
 }
 
+TEST(unit, GeometryDesignWorkspaceRejectsNonFiniteGdes2Parameters) {
+  GeometryDesignWorkspace workspace;
+  const AirfoilGeometry source = makeNaca(2412);
+  CHECK(workspace.adopt(source).isOk());
+  const AirfoilGeometry before = workspace.workingGeometry();
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+
+  expectError(workspace.setTrailingEdgeGap(nan, 0.3, 0.0),
+              xfoil::ErrorCategory::invalidArgument);
+  expectError(workspace.setTrailingEdgeGap(0.01, nan, 0.0),
+              xfoil::ErrorCategory::invalidArgument);
+  expectError(workspace.setTrailingEdgeGap(0.01, 0.3, nan),
+              xfoil::ErrorCategory::invalidArgument);
+  expectError(workspace.scaleLeadingEdgeRadius(nan, 0.3),
+              xfoil::ErrorCategory::invalidArgument);
+  expectError(workspace.scaleLeadingEdgeRadius(1.1, nan),
+              xfoil::ErrorCategory::invalidArgument);
+  expectError(workspace.scaleThicknessCamber(nan, 1.0),
+              xfoil::ErrorCategory::invalidArgument);
+  expectError(workspace.scaleThicknessCamber(1.0, nan),
+              xfoil::ErrorCategory::invalidArgument);
+  expectError(workspace.setThicknessCamberTargets(
+                  nan, 0.03, xfoil::QuestionableInputPolicy::reject),
+              xfoil::ErrorCategory::invalidArgument);
+  expectError(workspace.setThicknessCamberTargets(
+                  0.15, nan, xfoil::QuestionableInputPolicy::reject),
+              xfoil::ErrorCategory::invalidArgument);
+  expectError(workspace.moveHighPoints(nan, 0.4),
+              xfoil::ErrorCategory::invalidArgument);
+  expectError(workspace.moveHighPoints(0.3, nan),
+              xfoil::ErrorCategory::invalidArgument);
+  expectError(workspace.addCornerPoints(
+                  nan, xfoil::CaddSplineMode::uniform, -0.2, 1.2),
+              xfoil::ErrorCategory::invalidArgument);
+  expectError(workspace.addCornerPoints(
+                  0.5, xfoil::CaddSplineMode::uniform, nan, 1.2),
+              xfoil::ErrorCategory::invalidArgument);
+  expectError(workspace.addCornerPoints(
+                  0.5, xfoil::CaddSplineMode::uniform, -0.2, nan),
+              xfoil::ErrorCategory::invalidArgument);
+  CHECK(equalCoordinates(workspace.workingGeometry(), before));
+  CHECK_FALSE(workspace.isDirty());
+}
+
 TEST(unit, GeometryDesignWorkspacePreservesOpenTrailingEdge) {
   GeometryDesignWorkspace workspace;
   const AirfoilGeometry source = makeNaca(2412);
@@ -513,6 +583,283 @@ TEST(unit, GeometryDesignWorkspaceAtomicFailureKeepsWorkingGeometry) {
 
   // A successful reset restores the source and clears all state.
   CHECK(workspace.resetToSource().isOk());
+  CHECK_FALSE(workspace.isDirty());
+  CHECK(equalCoordinates(workspace.workingGeometry(), source));
+}
+
+TEST(unit, GeometryDesignWorkspaceNewOperationsRequireGeometry) {
+  GeometryDesignWorkspace workspace;
+  expectError(workspace.setTrailingEdgeGap(0.01, 0.3, 0.0),
+              xfoil::ErrorCategory::invalidState);
+  expectError(workspace.scaleLeadingEdgeRadius(1.1, 0.3),
+              xfoil::ErrorCategory::invalidState);
+  expectError(workspace.squareTrailingEdge(),
+              xfoil::ErrorCategory::invalidState);
+  expectError(workspace.addTrailingEdgeCircle(3),
+              xfoil::ErrorCategory::invalidState);
+  expectError(workspace.scaleThicknessCamber(1.1, 0.9),
+              xfoil::ErrorCategory::invalidState);
+  expectError(workspace.setThicknessCamberTargets(
+                  0.15, 0.03, xfoil::QuestionableInputPolicy::reject),
+              xfoil::ErrorCategory::invalidState);
+  expectError(workspace.moveHighPoints(0.3, 0.4),
+              xfoil::ErrorCategory::invalidState);
+  expectError(workspace.addCornerPoints(
+                  1.0, xfoil::CaddSplineMode::uniform, -0.1, 1.1),
+              xfoil::ErrorCategory::invalidState);
+  expectError(workspace.resplineArcLength(),
+              xfoil::ErrorCategory::invalidState);
+}
+
+TEST(unit, GeometryDesignWorkspaceTgapUsesGapDocAndFtb) {
+  const AirfoilGeometry source = makeNaca(2412);
+  GeometryDesignWorkspace first;
+  GeometryDesignWorkspace second;
+  CHECK(first.adopt(source).isOk());
+  CHECK(second.adopt(source).isOk());
+
+  CHECK(first.setTrailingEdgeGap(0.02, 0.3, 0.5).isOk());
+  CHECK(second.setTrailingEdgeGap(0.02, 0.3, -0.5).isOk());
+  const AirfoilGeometry a = first.workingGeometry();
+  const AirfoilGeometry b = second.workingGeometry();
+  CHECK_NEAR(trailingEdgeGap(a), 0.02, 1.0e-12, 1.0e-12);
+  CHECK_NEAR(trailingEdgeGap(b), 0.02, 1.0e-12, 1.0e-12);
+  CHECK_NE(a.coordinates().front().y, b.coordinates().front().y);
+  CHECK_EQ(a.pointCount(), source.pointCount());
+  CHECK_EQ(a.name(), source.name());
+  CHECK(first.isDirty());
+  CHECK(equalCoordinates(first.sourceGeometry(), source));
+}
+
+TEST(unit, GeometryDesignWorkspaceLeraScalesRelativeRadius) {
+  GeometryDesignWorkspace workspace;
+  const AirfoilGeometry source = makeNaca(2412);
+  CHECK(workspace.adopt(source).isOk());
+  const AirfoilGeometry before = workspace.workingGeometry();
+  expectError(workspace.scaleLeadingEdgeRadius(
+                  std::numeric_limits<double>::quiet_NaN(), 0.3),
+              xfoil::ErrorCategory::invalidArgument);
+  CHECK(equalCoordinates(workspace.workingGeometry(), before));
+  CHECK_FALSE(workspace.isDirty());
+
+  CHECK(workspace.scaleLeadingEdgeRadius(1.2, 0.3).isOk());
+  const AirfoilGeometry changed = workspace.workingGeometry();
+  CHECK_EQ(changed.pointCount(), source.pointCount());
+  CHECK_EQ(changed.name(), source.name());
+  CHECK_FALSE(equalCoordinates(changed, source));
+  CHECK(workspace.isDirty());
+  CHECK(equalCoordinates(workspace.sourceGeometry(), source));
+}
+
+TEST(unit, GeometryDesignWorkspaceSqteKeepsPointCount) {
+  GeometryDesignWorkspace workspace;
+  const AirfoilGeometry source = makeNaca(2412);
+  CHECK(trailingEdgeGap(source) > 0.0);
+  CHECK(workspace.adopt(source).isOk());
+  CHECK(workspace.squareTrailingEdge().isOk());
+  const AirfoilGeometry squared = workspace.workingGeometry();
+  CHECK_EQ(squared.pointCount(), source.pointCount());
+  CHECK_EQ(squared.name(), source.name());
+  CHECK(trailingEdgeGap(squared) > 0.0);
+  CHECK(workspace.isDirty());
+  CHECK(equalCoordinates(workspace.sourceGeometry(), source));
+}
+
+TEST(unit, GeometryDesignWorkspaceCircUsesExplicitPointCount) {
+  const AirfoilGeometry source = makeNaca(2412);
+  GeometryDesignWorkspace zero;
+  GeometryDesignWorkspace three;
+  GeometryDesignWorkspace seven;
+  CHECK(zero.adopt(source).isOk());
+  CHECK(three.adopt(source).isOk());
+  CHECK(seven.adopt(source).isOk());
+
+  CHECK(zero.addTrailingEdgeCircle(0).isOk());
+  CHECK(three.addTrailingEdgeCircle(3).isOk());
+  CHECK(seven.addTrailingEdgeCircle(7).isOk());
+  CHECK_EQ(zero.workingGeometry().pointCount(), source.pointCount());
+  CHECK_EQ(three.workingGeometry().pointCount(), source.pointCount() + 6);
+  CHECK_EQ(seven.workingGeometry().pointCount(), source.pointCount() + 14);
+  CHECK_EQ(three.workingGeometry().name(), source.name());
+  CHECK(three.isDirty());
+
+  const AirfoilGeometry before = three.workingGeometry();
+  expectError(three.addTrailingEdgeCircle(-1),
+              xfoil::ErrorCategory::invalidArgument);
+  CHECK(equalCoordinates(three.workingGeometry(), before));
+  expectError(three.addTrailingEdgeCircle(1100),
+              xfoil::ErrorCategory::capacityExceeded);
+  CHECK(equalCoordinates(three.workingGeometry(), before));
+  CHECK(equalCoordinates(three.sourceGeometry(), source));
+
+  const AirfoilGeometry sharp = makeNaca(2412, true);
+  GeometryDesignWorkspace closed;
+  CHECK(closed.adopt(sharp).isOk());
+  const AirfoilGeometry sharpBefore = closed.workingGeometry();
+  expectError(closed.addTrailingEdgeCircle(3),
+              xfoil::ErrorCategory::invalidState);
+  CHECK(equalCoordinates(closed.workingGeometry(), sharpBefore));
+  CHECK_FALSE(closed.isDirty());
+}
+
+TEST(unit, GeometryDesignWorkspaceTfacScalesThicknessAndCamber) {
+  GeometryDesignWorkspace workspace;
+  const AirfoilGeometry source = makeNaca(2412);
+  CHECK(workspace.adopt(source).isOk());
+  const AirfoilGeometry before = workspace.workingGeometry();
+  expectError(workspace.scaleThicknessCamber(
+                  std::numeric_limits<double>::quiet_NaN(), 1.0),
+              xfoil::ErrorCategory::invalidArgument);
+  CHECK(equalCoordinates(workspace.workingGeometry(), before));
+  CHECK_FALSE(workspace.isDirty());
+
+  CHECK(workspace.scaleThicknessCamber(1.1, 0.9).isOk());
+  const AirfoilGeometry scaled = workspace.workingGeometry();
+  CHECK_EQ(scaled.pointCount(), source.pointCount());
+  CHECK_EQ(scaled.name(), source.name());
+  CHECK_FALSE(equalCoordinates(scaled, source));
+  CHECK(workspace.isDirty());
+}
+
+TEST(unit, GeometryDesignWorkspaceTsetPolicyIsExplicitAndStateless) {
+  const AirfoilGeometry source = makeNaca(2412);
+  GeometryDesignWorkspace workspace;
+  CHECK(workspace.adopt(source).isOk());
+  const AirfoilGeometry before = workspace.workingGeometry();
+
+  const Result<void> rejected = workspace.setThicknessCamberTargets(
+      30.0, 0.03, xfoil::QuestionableInputPolicy::reject);
+  CHECK(rejected.isErr());
+  if (rejected.isErr()) {
+    CHECK_EQ(rejected.error().code,
+             std::string{"geometryDesign.confirmationRequired"});
+    CHECK(rejected.error().category == xfoil::ErrorCategory::invalidState);
+  }
+  CHECK(equalCoordinates(workspace.workingGeometry(), before));
+  CHECK(equalCoordinates(workspace.sourceGeometry(), source));
+  CHECK_FALSE(workspace.isDirty());
+
+  // No pending confirmation is stored: a normal input still succeeds.
+  CHECK(workspace.setThicknessCamberTargets(
+            0.15, 0.03, xfoil::QuestionableInputPolicy::reject)
+            .isOk());
+  CHECK(workspace.isDirty());
+  CHECK(workspace.resetToSource().isOk());
+
+  // The same questionable input succeeds only with the explicit accept policy.
+  CHECK(workspace.setThicknessCamberTargets(
+            30.0, 0.03, xfoil::QuestionableInputPolicy::accept)
+            .isOk());
+  CHECK(workspace.isDirty());
+  CHECK(equalCoordinates(workspace.sourceGeometry(), source));
+}
+
+TEST(unit, GeometryDesignWorkspaceHighMovesMaximumLocations) {
+  GeometryDesignWorkspace workspace;
+  const AirfoilGeometry source = makeNaca(2412);
+  CHECK(workspace.adopt(source).isOk());
+  const AirfoilGeometry before = workspace.workingGeometry();
+  expectError(workspace.moveHighPoints(
+                  std::numeric_limits<double>::quiet_NaN(), 0.4),
+              xfoil::ErrorCategory::invalidArgument);
+  CHECK(equalCoordinates(workspace.workingGeometry(), before));
+  CHECK_FALSE(workspace.isDirty());
+
+  CHECK(workspace.moveHighPoints(0.3, 0.4).isOk());
+  const AirfoilGeometry changed = workspace.workingGeometry();
+  CHECK_EQ(changed.pointCount(), source.pointCount());
+  CHECK_EQ(changed.name(), source.name());
+  CHECK_FALSE(equalCoordinates(changed, source));
+  CHECK(workspace.isDirty());
+  CHECK(equalCoordinates(workspace.sourceGeometry(), source));
+}
+
+TEST(unit, GeometryDesignWorkspaceCaddModesAndErrors) {
+  const AirfoilGeometry source = makeNaca(2412);
+  GeometryDesignWorkspace uniform;
+  GeometryDesignWorkspace arcLength;
+  GeometryDesignWorkspace windowed;
+  CHECK(uniform.adopt(source).isOk());
+  CHECK(arcLength.adopt(source).isOk());
+  CHECK(windowed.adopt(source).isOk());
+
+  CHECK(uniform.addCornerPoints(0.5, xfoil::CaddSplineMode::uniform,
+                                -0.2, 1.2)
+            .isOk());
+  CHECK(arcLength.addCornerPoints(0.5, xfoil::CaddSplineMode::arcLength,
+                                  -0.2, 1.2)
+            .isOk());
+  CHECK(windowed.addCornerPoints(0.5, xfoil::CaddSplineMode::arcLength,
+                                 0.0, 1.0)
+            .isOk());
+  CHECK(uniform.workingGeometry().pointCount() > source.pointCount());
+  CHECK(arcLength.workingGeometry().pointCount() > source.pointCount());
+  CHECK(windowed.workingGeometry().pointCount() >= source.pointCount());
+  CHECK_EQ(uniform.workingGeometry().name(), source.name());
+  CHECK(trailingEdgeGap(uniform.workingGeometry()) > 0.0);
+  CHECK(uniform.isDirty());
+
+  const AirfoilGeometry before = uniform.workingGeometry();
+  expectError(uniform.addCornerPoints(
+                  std::numeric_limits<double>::quiet_NaN(),
+                  xfoil::CaddSplineMode::uniform, -0.2, 1.2),
+              xfoil::ErrorCategory::invalidArgument);
+  expectError(uniform.addCornerPoints(
+                  -1.0, xfoil::CaddSplineMode::uniform, -0.2, 1.2),
+              xfoil::ErrorCategory::invalidArgument);
+  expectError(uniform.addCornerPoints(
+                  0.5, xfoil::CaddSplineMode::uniform, 1.2, -0.2),
+              xfoil::ErrorCategory::invalidArgument);
+  CHECK(equalCoordinates(uniform.workingGeometry(), before));
+  CHECK(uniform.isDirty());
+
+  // Repeated success remains an independent atomic operation.
+  const std::size_t count = uniform.workingGeometry().pointCount();
+  CHECK(uniform.addCornerPoints(0.5, xfoil::CaddSplineMode::arcLength,
+                                -0.2, 1.2)
+            .isOk());
+  CHECK(uniform.workingGeometry().pointCount() >= count);
+}
+
+TEST(unit, GeometryDesignWorkspaceCaddOverflowIsAtomic) {
+  GeometryDesignWorkspace workspace;
+  const AirfoilGeometry source = makeCircle(1000);
+  CHECK(workspace.adopt(source).isOk());
+  const AirfoilGeometry before = workspace.workingGeometry();
+  const auto sourceBefore = workspace.sourceGeometry();
+
+  expectError(workspace.addCornerPoints(0.0, xfoil::CaddSplineMode::uniform,
+                                        -2.0, 2.0),
+              xfoil::ErrorCategory::capacityExceeded);
+  CHECK(equalCoordinates(workspace.workingGeometry(), before));
+  CHECK(equalCoordinates(workspace.sourceGeometry(), sourceBefore));
+  CHECK_FALSE(workspace.isDirty());
+}
+
+TEST(unit, GeometryDesignWorkspaceSintChangesOnlyPrivateStateButMakesDirty) {
+  GeometryDesignWorkspace workspace;
+  const AirfoilGeometry source = makeNaca(2412);
+  CHECK(workspace.adopt(source).isOk());
+  const AirfoilGeometry before = workspace.workingGeometry();
+  CHECK_FALSE(workspace.isDirty());
+
+  CHECK(workspace.resplineArcLength().isOk());
+  CHECK(equalCoordinates(workspace.workingGeometry(), before));
+  CHECK(equalCoordinates(workspace.sourceGeometry(), source));
+  CHECK(workspace.isDirty());
+
+  // A value-preserving operation does not clear the private SINT change.
+  CHECK(workspace.translate(0.0, 0.0).isOk());
+  CHECK(workspace.isDirty());
+
+  CHECK(workspace.resetToSource().isOk());
+  CHECK_FALSE(workspace.isDirty());
+  CHECK(equalCoordinates(workspace.workingGeometry(), source));
+
+  // A new adoption also resets both visible and private state.
+  CHECK(workspace.resplineArcLength().isOk());
+  CHECK(workspace.isDirty());
+  CHECK(workspace.adopt(source).isOk());
   CHECK_FALSE(workspace.isDirty());
   CHECK(equalCoordinates(workspace.workingGeometry(), source));
 }

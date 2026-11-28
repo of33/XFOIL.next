@@ -391,22 +391,37 @@ Result<CornerAddResult> addCornerPoints(GeometryDesignBuffer& buffer,
   // retain the current arc-length S (GDES 557 IF(ISPL.EQ.1)).
   const std::size_t n = buffer.x.size();
   // GDES 558-569: uniform S for ISPL=1 (identical points retain S).
+  // Work on local spline arrays so a later AREFINE capacity failure leaves
+  // the complete buffer unchanged, including S/XP/YP.
+  std::vector<double> s = buffer.s;
+  std::vector<double> xp = buffer.xp;
+  std::vector<double> yp = buffer.yp;
   if (ispl == 1) {
-    buffer.s[0] = 0.0;
+    s[0] = 0.0;
     for (std::size_t i = 1; i < n; ++i) {
       if (buffer.x[i] == buffer.x[i - 1] && buffer.y[i] == buffer.y[i - 1]) {
-        buffer.s[i] = buffer.s[i - 1];
+        s[i] = s[i - 1];
       } else {
-        buffer.s[i] = buffer.s[i - 1] + 1.0;
+        s[i] = s[i - 1] + 1.0;
       }
     }
-    math::segspl(buffer.x, buffer.s, buffer.xp);
-    math::segspl(buffer.y, buffer.s, buffer.yp);
+    math::segspl(buffer.x, s, xp);
+    math::segspl(buffer.y, s, yp);
   }
   // GDES 571-592: AREFINE, NB=NNEW, respline, GEOPAR, LGSAME=false.
   const geometry::RefineResult ref =
-      geometry::arefine(buffer.x, buffer.y, buffer.s, buffer.xp, buffer.yp,
-                        atol, kIbx, xrf1, xrf2);
+      geometry::arefine(buffer.x, buffer.y, s, xp, yp, atol, kIbx, xrf1,
+                        xrf2);
+  // xgeom.f AREFINE 88-89: NNEW=0 and an empty result mean
+  // 'SDOUBLE: Arrays will overflow. No action taken.' Return a structured
+  // capacity error before touching the buffer; never synchronize the empty
+  // or partial AREFINE output.
+  if (ref.status == math::Diagnostic::limitReached || ref.nnew == 0 ||
+      ref.x.size() != ref.nnew || ref.y.size() != ref.nnew) {
+    return Result<CornerAddResult>::fail(Error::make(
+        ErrorCode::capacityExceeded,
+        "addCornerPoints: array capacity exceeded (no action taken)"));
+  }
   CornerAddResult out;
   out.nbAdded = ref.nnew - n;
   out.refineStatus = ref.status;
@@ -542,7 +557,7 @@ Result<TrailingEdgeCircleResult> addTrailingEdgeCircle(
   const std::size_t extra = 2 * static_cast<std::size_t>(nHCirc);
   if (extra > kIbx || n > kIbx - extra) {
     return Result<TrailingEdgeCircleResult>::fail(Error::make(
-        ErrorCode::invalidArgument,
+        ErrorCode::capacityExceeded,
         "addTrailingEdgeCircle: buffer capacity exceeded"));
   }
   const Result<SqteCoordinates> coords =

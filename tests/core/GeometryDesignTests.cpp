@@ -809,6 +809,40 @@ TEST(unit, GeometryDesignKernelAtomicity) {
   CHECK(b.y == y3);
 }
 
+TEST(unit, GeometryDesignCaddCapacityKeepsBuffer) {
+  constexpr std::size_t n = 1000;
+  constexpr double twoPi = 6.28318530717958647692;
+  std::vector<double> x(n);
+  std::vector<double> y(n);
+  std::vector<double> s(n);
+  std::vector<double> xp(n);
+  std::vector<double> yp(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    const double angle =
+        twoPi * static_cast<double>(i) / static_cast<double>(n);
+    x[i] = std::cos(angle);
+    y[i] = std::sin(angle);
+  }
+  scalc(x, y, s);
+  segspl(x, s, xp);
+  segspl(y, s, yp);
+  GeometryDesignBuffer b(std::move(x), std::move(y), std::move(s),
+                         std::move(xp), std::move(yp));
+  b.metrics = geopar(b.x, b.xp, b.y, b.yp, b.s);
+  const GeometryDesignBuffer snapshot = b;
+  const Result<CornerAddResult> result =
+      addCornerPoints(b, 0.0, 1, -2.0, 2.0);
+  CHECK(result.isErr());
+  if (result.isErr()) {
+    CHECK(result.error().code == ErrorCode::capacityExceeded);
+  }
+  CHECK(b.x == snapshot.x);
+  CHECK(b.y == snapshot.y);
+  CHECK(b.s == snapshot.s);
+  CHECK(b.xp == snapshot.xp);
+  CHECK(b.yp == snapshot.yp);
+}
+
 TEST(unit, GeometryDesignScalItCases) {
   // reference: gofini_reference.txt SCA.
   const std::vector<double> ys{0.95, 0.2, -0.7};

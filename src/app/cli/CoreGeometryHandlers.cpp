@@ -47,6 +47,7 @@
 #include "app/cli/CliFortranText.h"
 #include "app/cli/CommandParser.h"
 #include "app/cli/NumericArguments.h"
+#include "xfoil/core/Result.h"
 #include "xfoil/core/geometry/GeometryParameters.h"
 #include "xfoil/core/geometry/GeometryTypes.h"
 #include "xfoil/core/geometry/LeadingEdge.h"
@@ -2787,19 +2788,6 @@ GeometryDesignCoreStatus handleGeometryDesignCore(
         const auto result =
             session::gdesAddCornerPoints(session, atol, ispl, xrf1, xrf2);
         if (result.isOk()) {
-          if (result.value().refineStatus ==
-              core::math::Diagnostic::limitReached) {
-            // xgeom.f AREFINE 88-89: 'SDOUBLE: Arrays will overflow.
-            // No action taken.', NNEW=0. Fortran then writes the
-            // negative point count and continues with NB=0 in SEGSPL/GEOPAR
-            // further; the core reports the canonical texts but does
-            // not run the GEOPAR/CANG report with an empty contour
-            // (cpp-safety deviation, no OOB accesses, no
-            // invented text).
-            emitSdoubleOverflow(out);
-            out << " Number of points added: " << std::setw(12)
-                << static_cast<int>(result.value().nbAdded) << "\n";
-          } else {
           // xgdes.f 569: list-directed WRITE; integer field width 12.
           out << " Number of points added: " << std::setw(12)
               << static_cast<int>(result.value().nbAdded) << "\n";
@@ -2809,7 +2797,13 @@ GeometryDesignCoreStatus handleGeometryDesignCore(
           emitMaxPanelCornerAngle(out, after.maxAngle,
                                   static_cast<int>(after.maxIndex + 1),
                                   b.x[after.maxIndex], b.y[after.maxIndex]);
-          }
+        } else if (result.isErr() &&
+                   result.error().code == core::ErrorCode::capacityExceeded) {
+          // xgeom.f AREFINE 88-89: 'SDOUBLE: Arrays will overflow.
+          // No action taken.', NNEW=0. The core now propagates this as a
+          // structured capacity error before any buffer mutation.
+          emitSdoubleOverflow(out);
+          out << " Number of points added: " << std::setw(12) << 0 << "\n";
         }
       }
     } else if (cmd == "FLAP" || cmd == "F") {

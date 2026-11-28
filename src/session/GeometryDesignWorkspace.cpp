@@ -40,6 +40,7 @@
 #include "xfoil/core/geometry/GeometryParameters.h"
 #include "xfoil/core/geometry_design/GeometryDesignBuffer.h"
 #include "xfoil/core/geometry_design/GeometryDesignOps.h"
+#include "xfoil/core/geometry_design/ThicknessCamberOps.h"
 #include "xfoil/core/math/Spline.h"
 
 namespace xfoil {
@@ -104,6 +105,7 @@ struct WorkspaceData {
   core::geometry_design::GeometryDesignBuffer design;
   bool hasSource{false};
   bool symmetry{false};
+  bool internalDesignChanged{false};
   bool dirty{false};
 };
 
@@ -127,7 +129,8 @@ bool equalGeometry(const geometry::AirfoilGeometry& first,
 }
 
 void updateDirty(WorkspaceData& data) noexcept {
-  data.dirty = data.symmetry || !equalGeometry(data.working, data.source);
+  data.dirty = data.symmetry || data.internalDesignChanged ||
+               !equalGeometry(data.working, data.source);
 }
 
 Result<void> buildDesign(WorkspaceData& data) {
@@ -276,6 +279,7 @@ Result<void> GeometryDesignWorkspace::adopt(
   candidate.working = geometry;
   candidate.hasSource = true;
   candidate.symmetry = false;
+  candidate.internalDesignChanged = false;
 
   const Result<void> built = buildDesign(candidate);
   if (built.isErr()) {
@@ -330,6 +334,7 @@ Result<void> GeometryDesignWorkspace::resetToSource() {
   candidate.working = candidate.source;
   candidate.hasSource = true;
   candidate.symmetry = false;
+  candidate.internalDesignChanged = false;
 
   const Result<void> built = buildDesign(candidate);
   if (built.isErr()) {
@@ -538,6 +543,221 @@ Result<void> GeometryDesignWorkspace::moveSurfaceNormals(double distance) {
     if (result.isErr()) {
       return Result<void>::fail(coreError(result.error()));
     }
+    return Result<void>::ok();
+  });
+}
+
+Result<void> GeometryDesignWorkspace::setTrailingEdgeGap(double gap,
+                                                          double doc,
+                                                          double ftb) {
+  if (!finite(gap) || !finite(doc) || !finite(ftb)) {
+    return fail(ErrorCategory::invalidArgument,
+                "geometryDesign.nonFiniteParameter",
+                "Geometry design parameters must be finite.");
+  }
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return available;
+  }
+
+  return applyAtomic(impl_->state, [gap, doc, ftb](WorkspaceData& data) {
+    const core::Status result =
+        core::geometry_design::setTrailingEdgeGap(data.design, gap, doc, ftb);
+    if (result.isErr()) {
+      return Result<void>::fail(coreError(result.error()));
+    }
+    return Result<void>::ok();
+  });
+}
+
+Result<void> GeometryDesignWorkspace::scaleLeadingEdgeRadius(
+    double radiusFactor, double doc) {
+  if (!finite(radiusFactor) || !finite(doc)) {
+    return fail(ErrorCategory::invalidArgument,
+                "geometryDesign.nonFiniteParameter",
+                "Geometry design parameters must be finite.");
+  }
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return available;
+  }
+
+  return applyAtomic(impl_->state,
+                     [radiusFactor, doc](WorkspaceData& data) {
+                       const core::Result<double> result =
+                           core::geometry_design::scaleLeadingEdgeRadius(
+                               data.design, radiusFactor, doc);
+                       if (result.isErr()) {
+                         return Result<void>::fail(coreError(result.error()));
+                       }
+                       return Result<void>::ok();
+                     });
+}
+
+Result<void> GeometryDesignWorkspace::squareTrailingEdge() {
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return available;
+  }
+
+  return applyAtomic(impl_->state, [](WorkspaceData& data) {
+    const core::Result<core::geometry_design::SqteResult> result =
+        core::geometry_design::squareTrailingEdge(data.design);
+    if (result.isErr()) {
+      return Result<void>::fail(coreError(result.error()));
+    }
+    return Result<void>::ok();
+  });
+}
+
+Result<void> GeometryDesignWorkspace::addTrailingEdgeCircle(
+    int pointsPerSide) {
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return available;
+  }
+
+  return applyAtomic(impl_->state, [pointsPerSide](WorkspaceData& data) {
+    const core::Result<core::geometry_design::TrailingEdgeCircleResult>
+        result = core::geometry_design::addTrailingEdgeCircle(
+            data.design, pointsPerSide);
+    if (result.isErr()) {
+      return Result<void>::fail(coreError(result.error()));
+    }
+    return Result<void>::ok();
+  });
+}
+
+Result<void> GeometryDesignWorkspace::scaleThicknessCamber(
+    double thicknessFactor, double camberFactor) {
+  if (!finite(thicknessFactor) || !finite(camberFactor)) {
+    return fail(ErrorCategory::invalidArgument,
+                "geometryDesign.nonFiniteParameter",
+                "Geometry design parameters must be finite.");
+  }
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return available;
+  }
+
+  return applyAtomic(impl_->state,
+                     [thicknessFactor, camberFactor](WorkspaceData& data) {
+                       const core::Result<core::geometry_design::ScaleResult>
+                           result =
+                               core::geometry_design::scaleThicknessCamber(
+                                   data.design, thicknessFactor,
+                                   camberFactor);
+                       if (result.isErr()) {
+                         return Result<void>::fail(coreError(result.error()));
+                       }
+                       return Result<void>::ok();
+                     });
+}
+
+Result<void> GeometryDesignWorkspace::setThicknessCamberTargets(
+    double maxThickness, double maxCamber, QuestionableInputPolicy policy) {
+  if (!finite(maxThickness) || !finite(maxCamber)) {
+    return fail(ErrorCategory::invalidArgument,
+                "geometryDesign.nonFiniteParameter",
+                "Geometry design parameters must be finite.");
+  }
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return available;
+  }
+
+  return applyAtomic(impl_->state,
+                     [maxThickness, maxCamber, policy](WorkspaceData& data) {
+                       const bool applyQuestionable =
+                           policy == QuestionableInputPolicy::accept;
+                       const core::Result<core::geometry_design::SetTargetsResult>
+                           result =
+                               core::geometry_design::setThicknessCamberTargets(
+                                   data.design, maxThickness, maxCamber,
+                                   applyQuestionable);
+                       if (result.isErr()) {
+                         return Result<void>::fail(coreError(result.error()));
+                       }
+                       if (result.value().abortedQuestionable) {
+                         return fail(ErrorCategory::invalidState,
+                                     "geometryDesign.confirmationRequired",
+                                     "The requested thickness or camber "
+                                     "scaling requires confirmation.");
+                       }
+                       return Result<void>::ok();
+                     });
+}
+
+Result<void> GeometryDesignWorkspace::moveHighPoints(
+    double thicknessHighPoint, double camberHighPoint) {
+  if (!finite(thicknessHighPoint) || !finite(camberHighPoint)) {
+    return fail(ErrorCategory::invalidArgument,
+                "geometryDesign.nonFiniteParameter",
+                "Geometry design parameters must be finite.");
+  }
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return available;
+  }
+
+  return applyAtomic(impl_->state,
+                     [thicknessHighPoint, camberHighPoint](
+                         WorkspaceData& data) {
+                       (void)core::geometry_design::moveHighPoints(
+                           data.design, thicknessHighPoint,
+                           camberHighPoint);
+                       return Result<void>::ok();
+                     });
+}
+
+Result<void> GeometryDesignWorkspace::addCornerPoints(
+    double angleToleranceDegrees, CaddSplineMode splineMode, double xrf1,
+    double xrf2) {
+  if (!finite(angleToleranceDegrees) || !finite(xrf1) || !finite(xrf2)) {
+    return fail(ErrorCategory::invalidArgument,
+                "geometryDesign.nonFiniteParameter",
+                "Geometry design parameters must be finite.");
+  }
+  if (angleToleranceDegrees < 0.0) {
+    return fail(ErrorCategory::invalidArgument,
+                "geometryDesign.invalidInput",
+                "The corner-angle tolerance must be non-negative.");
+  }
+  if (xrf1 > xrf2) {
+    return fail(ErrorCategory::invalidArgument,
+                "geometryDesign.invalidInput",
+                "The refinement window bounds are not ordered.");
+  }
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return available;
+  }
+
+  const int ispl = splineMode == CaddSplineMode::uniform ? 1 : 2;
+  return applyAtomic(impl_->state,
+                     [angleToleranceDegrees, ispl, xrf1, xrf2](
+                         WorkspaceData& data) {
+                       const core::Result<
+                           core::geometry_design::CornerAddResult>
+                           result = core::geometry_design::addCornerPoints(
+                               data.design, angleToleranceDegrees, ispl,
+                               xrf1, xrf2);
+                       if (result.isErr()) {
+                         return Result<void>::fail(coreError(result.error()));
+                       }
+                       return Result<void>::ok();
+                     });
+}
+
+Result<void> GeometryDesignWorkspace::resplineArcLength() {
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return available;
+  }
+
+  return applyAtomic(impl_->state, [](WorkspaceData& data) {
+    (void)core::geometry_design::splineArcLengthRespline(data.design);
+    data.internalDesignChanged = true;
     return Result<void>::ok();
   });
 }

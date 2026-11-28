@@ -123,10 +123,11 @@ coordinate order. It does not normalize, reorient, close the trailing edge,
 panelize, change the name or apply symmetry. A failed adoption leaves the
 previous workspace state unchanged.
 
-`isDirty()` compares the working geometry content with the source geometry
-and includes the transfer-relevant symmetry flag. Queries, reports, failed
-operations and operations that reproduce the exact source state do not make
-the workspace dirty.
+`isDirty()` combines the visible working/source difference, the
+transfer-relevant symmetry flag and a private design-state marker such as a
+successful `resplineArcLength()`. Queries, reports and failed operations do
+not make the workspace dirty; a value-preserving geometry operation does not
+clear an earlier private SINT change.
 
 `resetToSource()` atomically rebuilds the working geometry and all private
 spline/metric state from the source. It clears the symmetry flag and the dirty
@@ -146,18 +147,84 @@ The 2.1.0 workspace exposes these GDES buffer transformations:
 - `alignChordLine()`: historical `DERO`.
 - `normalizeToUnitChord()`: historical `UNIT`.
 - `moveSurfaceNormals(double)`: historical `NMOV`.
+- `setTrailingEdgeGap(double gap, double doc, double ftb)`: historical
+  `TGAP`. `gap` uses the current geometry length units. `doc` is the
+  blending distance in chord fractions and is clamped by the core to
+  `[0,1]`. `ftb` is the top/bottom split; `0` is the canonical 6.99 split.
+  All three values are explicit; there is no default `ftb`.
+- `scaleLeadingEdgeRadius(double radiusFactor, double doc)`: historical
+  `LERA`. `radiusFactor` is a relative new/old leading-edge radius factor,
+  not an absolute radius; the core clamps `doc` to at least `0.001`.
+- `squareTrailingEdge()`: historical `SQTE` against the existing trailing-edge
+  bisector. The point count is unchanged and the core determines whether the
+  resulting trailing edge is open or closed.
+- `addTrailingEdgeCircle(int pointsPerSide)`: historical `CIRC`/`TECIRC`.
+  `pointsPerSide` is the number of circle points inserted on each side; `0`
+  is the canonical SQTE-only limit. Negative values and capacity overflow are
+  rejected before mutation. The core applies its canonical SQTE
+  preprocessing.
+- `scaleThicknessCamber(double thicknessFactor, double camberFactor)`:
+  historical `TFAC`. Both values are relative factors, not percentages.
+- `setThicknessCamberTargets(double maxThickness, double maxCamber,
+  QuestionableInputPolicy policy)`: historical `TSET`. The values are the
+  requested maximum thickness and camber. The policy is explicit:
+  - `QuestionableInputPolicy::reject` is the library default policy. If the
+    canonical factor check classifies the input as questionable,
+    `geometryDesign.confirmationRequired` is returned and the workspace is
+    unchanged.
+  - `QuestionableInputPolicy::accept` retries the same operation after host
+    confirmation. The policy is not stored, has no global effect and creates
+    no pending confirmation state.
+  Numeric or geometry failures after either policy leave the workspace
+  unchanged.
+- `moveHighPoints(double thicknessHighPoint, double camberHighPoint)`:
+  historical `HIGH`. The values are x positions in the current geometry's
+  chord coordinate (normally x/c for normalized geometry; the workspace does
+  not normalize implicitly). The core's `<= 0` behavior (keep the current
+  maximum location) is preserved explicitly.
+- `addCornerPoints(double angleToleranceDegrees, CaddSplineMode splineMode,
+  double xrf1, double xrf2)`: historical `CADD`. The tolerance is in degrees;
+  `xrf1` and `xrf2` are the x-coordinate bounds of the refinement window.
+  `CaddSplineMode::uniform` selects the canonical uniform parameterization;
+  `CaddSplineMode::arcLength` selects the canonical current arc-length
+  parameterization. The core's capacity limit is checked before mutation.
+  Overflow returns `geometryDesign.capacityExceeded`; no empty or partial
+  contour is synchronized.
+- `resplineArcLength()`: historical `SINT`, an expert operation. It rebuilds
+  the private arc-length spline state without immediately changing the public
+  working coordinates. The source geometry and working coordinates remain
+  unchanged, but later operations may use the new parameterization. A
+  successful call therefore marks the workspace dirty until
+  `resetToSource()` or a new adoption.
 
 Every mutation validates its parameters, applies the confirmed core kernel to
 a candidate copy, validates the resulting contour and commits only on success.
-A failed operation leaves the source geometry, working geometry and dirty
-state unchanged. Parameters must be finite. `linearYScale()` rejects equal
-stations. Operation errors use the public `Result`/`Error` contract with stable
-codes and messages; no CLI prompt text, local path or core type is part of the
-contract.
+A failed operation leaves the source geometry, working geometry, name,
+symmetry state, private spline/metric state and dirty state unchanged.
+Parameters must be finite. `linearYScale()` rejects equal stations.
+`addCornerPoints()` rejects negative tolerances and reversed refinement bounds.
+Operation errors use the public `Result`/`Error` contract with stable codes and
+messages; no CLI prompt text, local path or core type is part of the contract.
+
+`isDirty()` is true when the visible working geometry differs from the source,
+when symmetry is enabled, or when an internal design state change such as a
+successful `resplineArcLength()` has occurred. A later value-preserving
+geometry operation does not clear that internal change. `resetToSource()`
+rebuilds both visible and private state from the source, clears symmetry and
+the SINT marker, and leaves the workspace clean. There is no public
+`markClean()` operation.
+
+The workspace error codes include `geometryDesign.noGeometry`,
+`geometryDesign.emptyGeometry`, `geometryDesign.capacityExceeded`,
+`geometryDesign.nonFiniteParameter`, `geometryDesign.invalidStations`,
+`geometryDesign.degenerateGeometry`, `geometryDesign.invalidInput`,
+`geometryDesign.invalidState`, `geometryDesign.confirmationRequired`,
+`geometryDesign.numericalFailure`, `geometryDesign.nonConvergence`,
+`geometryDesign.operationFailed` and `geometryDesign.internal`.
 
 The workspace performs no file I/O, console I/O or GUI I/O. It does not depend
-on Qt or on an analysis session. It has no preview, undo, flap, refinement,
-report, paneling or analysis-transfer API in 2.1.0. CAMB, MDES and QDES remain
+on Qt or on an analysis session. It has no preview, undo, flap, report,
+paneling or analysis-transfer API in 2.1.0. CAMB, MDES and QDES remain
 separate workflows.
 
 ## Configuration

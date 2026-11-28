@@ -22,7 +22,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // File: include/xfoil/GeometryDesignWorkspace.h
-// Public owning geometry-design workspace. The first release contains the
+// Public owning geometry-design workspace. It contains the non-interactive
 // GDES buffer transformations that do not require panels, files or GUI
 // state. The source and working geometries are independent owning values;
 // the internal spline and GDES state remain private.
@@ -40,6 +40,17 @@
 #include "xfoil/geometry/AirfoilGeometry.h"
 
 namespace xfoil {
+
+// Historical GDES TSET confirmation policy. reject is the default library
+// policy and reports a structured confirmationRequired error; accept applies
+// the same operation after the host has obtained confirmation. The policy is
+// not stored in the workspace and has no global effect.
+enum class QuestionableInputPolicy { reject, accept };
+
+// Historical GDES CADD spline-parameter mode. uniform selects the canonical
+// ISPL=1 uniform parameterization; arcLength selects the canonical ISPL=2
+// current arc-length parameterization.
+enum class CaddSplineMode { uniform, arcLength };
 
 class XFOIL_API GeometryDesignWorkspace {
  public:
@@ -125,6 +136,74 @@ class XFOIL_API GeometryDesignWorkspace {
   // Historical GDES NMOV displacement along the current surface normals.
   [[nodiscard]]
   Result<void> moveSurfaceNormals(double distance);
+
+  // Historical GDES TGAP. gap is the desired trailing-edge gap in the
+  // current geometry length units; doc is the blending distance in chord
+  // fractions and is clamped by the core to [0,1]; ftb splits the gap
+  // between top and bottom (0 is the canonical 6.99 split). All three values
+  // are explicit and must be finite.
+  [[nodiscard]]
+  Result<void> setTrailingEdgeGap(double gap, double doc, double ftb);
+
+  // Historical GDES LERA. radiusFactor is a relative new/old leading-edge
+  // radius factor, not an absolute radius; doc is the blending distance in
+  // chord fractions from the leading edge and is clamped by the core to at
+  // least 0.001. Both values must be finite.
+  [[nodiscard]]
+  Result<void> scaleLeadingEdgeRadius(double radiusFactor, double doc);
+
+  // Historical GDES SQTE. Squares the open trailing edge against the
+  // canonical TE bisector. The point count is unchanged.
+  [[nodiscard]]
+  Result<void> squareTrailingEdge();
+
+  // Historical GDES CIRC/TECIRC. pointsPerSide is the number of circle
+  // points inserted on each side; 0 is the SQTE-only limit. Negative values
+  // and capacity overflow are rejected before mutation.
+  [[nodiscard]]
+  Result<void> addTrailingEdgeCircle(int pointsPerSide);
+
+  // Historical GDES TFAC. thicknessFactor and camberFactor are relative
+  // thickness/camber factors, not percentages.
+  [[nodiscard]]
+  Result<void> scaleThicknessCamber(double thicknessFactor,
+                                    double camberFactor);
+
+  // Historical GDES TSET. Sets new maximum thickness and camber. The
+  // canonical questionable-input threshold is unchanged. With reject, a
+  // questionable input returns geometryDesign.confirmationRequired and
+  // leaves the workspace unchanged. With accept, the same operation is
+  // attempted after host confirmation; numeric or geometry failures still
+  // leave the workspace unchanged.
+  [[nodiscard]]
+  Result<void> setThicknessCamberTargets(
+      double maxThickness, double maxCamber,
+      QuestionableInputPolicy policy);
+
+  // Historical GDES HIGH. The two values are x positions in the current
+  // geometry's chord coordinate (normally x/c for normalized geometry; the
+  // workspace does not normalize implicitly). Non-finite values are rejected;
+  // the core's <= 0 "keep current maximum" behavior is preserved explicitly.
+  [[nodiscard]]
+  Result<void> moveHighPoints(double thicknessHighPoint,
+                              double camberHighPoint);
+
+  // Historical GDES CADD. angleToleranceDegrees is the corner-angle
+  // threshold in degrees; xrf1 and xrf2 are the x-coordinate refinement
+  // window bounds. splineMode selects the canonical uniform or arc-length
+  // parameterization. Capacity overflow returns a structured
+  // geometryDesign.capacityExceeded error without changing the workspace.
+  [[nodiscard]]
+  Result<void> addCornerPoints(double angleToleranceDegrees,
+                               CaddSplineMode splineMode, double xrf1,
+                               double xrf2);
+
+  // Historical GDES SINT. Rebuilds the private arc-length spline state
+  // without immediately changing the public working coordinates. Because
+  // later operations may use the new parameterization, a successful call
+  // marks the workspace dirty until resetToSource() or a new adoption.
+  [[nodiscard]]
+  Result<void> resplineArcLength();
 
  private:
   class Impl;
