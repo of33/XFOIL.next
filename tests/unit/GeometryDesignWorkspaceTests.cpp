@@ -47,6 +47,8 @@
 namespace {
 
 using xfoil::Degrees;
+using xfoil::FlapHinge;
+using xfoil::GeometryDesignOutput;
 using xfoil::GeometryDesignWorkspace;
 using xfoil::Point2D;
 using xfoil::Result;
@@ -589,6 +591,14 @@ TEST(unit, GeometryDesignWorkspaceAtomicFailureKeepsWorkingGeometry) {
 
 TEST(unit, GeometryDesignWorkspaceNewOperationsRequireGeometry) {
   GeometryDesignWorkspace workspace;
+  expectError(workspace.deflectFlap(0.7, 0.0, 10.0),
+              xfoil::ErrorCategory::invalidState);
+  expectError(workspace.setName("name"),
+              xfoil::ErrorCategory::invalidState);
+  expectError(workspace.incrementNameVersion(),
+              xfoil::ErrorCategory::invalidState);
+  expectError(workspace.decrementNameVersion(),
+              xfoil::ErrorCategory::invalidState);
   expectError(workspace.setTrailingEdgeGap(0.01, 0.3, 0.0),
               xfoil::ErrorCategory::invalidState);
   expectError(workspace.scaleLeadingEdgeRadius(1.1, 0.3),
@@ -862,6 +872,395 @@ TEST(unit, GeometryDesignWorkspaceSintChangesOnlyPrivateStateButMakesDirty) {
   CHECK(workspace.adopt(source).isOk());
   CHECK_FALSE(workspace.isDirty());
   CHECK(equalCoordinates(workspace.workingGeometry(), source));
+}
+
+TEST(unit, GeometryDesignWorkspaceFlapCreatesOwningHingeAndOutput) {
+  const AirfoilGeometry source = makeNaca(2412);
+  GeometryDesignWorkspace workspace;
+  CHECK(workspace.adopt(source).isOk());
+  CHECK_FALSE(workspace.flapHinge().has_value());
+  CHECK(workspace.deflectFlap(0.7, 0.0, 10.0).isOk());
+
+  const AirfoilGeometry flapped = workspace.workingGeometry();
+  CHECK(flapped.pointCount() > source.pointCount());
+  CHECK_EQ(flapped.pointCount(), std::size_t{248});
+  CHECK_EQ(flapped.name(), source.name());
+  CHECK(workspace.flapHinge().has_value());
+  CHECK_NEAR(workspace.flapHinge()->x, 0.7, 0.0, 0.0);
+  CHECK_NEAR(workspace.flapHinge()->y, 0.0, 0.0, 0.0);
+  CHECK(workspace.isDirty());
+  CHECK(equalCoordinates(workspace.sourceGeometry(), source));
+  CHECK_FALSE(equalCoordinates(workspace.workingGeometry(), source));
+
+  const auto hingeBeforeZero = workspace.flapHinge();
+  const AirfoilGeometry flappedBeforeZero = workspace.workingGeometry();
+  CHECK(workspace.deflectFlap(0.7, 0.0, 0.0).isOk());
+  CHECK(equalCoordinates(workspace.workingGeometry(), flappedBeforeZero));
+  CHECK(workspace.flapHinge().has_value());
+  CHECK_NEAR(workspace.flapHinge()->x, hingeBeforeZero->x, 0.0, 0.0);
+  CHECK_NEAR(workspace.flapHinge()->y, hingeBeforeZero->y, 0.0, 0.0);
+  CHECK(workspace.isDirty());
+
+  GeometryDesignOutput output;
+  {
+    GeometryDesignWorkspace local;
+    CHECK(local.adopt(source).isOk());
+    CHECK(local.deflectFlap(0.7, 0.0, 10.0).isOk());
+    output = local.output();
+  }
+  CHECK(output.flapHinge.has_value());
+  CHECK_NEAR(output.flapHinge->x, 0.7, 0.0, 0.0);
+  CHECK_NEAR(output.flapHinge->y, 0.0, 0.0, 0.0);
+  CHECK_EQ(output.geometry.pointCount(), flapped.pointCount());
+  CHECK(equalCoordinates(output.geometry, flapped));
+
+  // A zero deflection is the canonical no-op and does not synthesize a hinge.
+  GeometryDesignWorkspace noop;
+  CHECK(noop.adopt(source).isOk());
+  const AirfoilGeometry before = noop.workingGeometry();
+  CHECK(noop.deflectFlap(0.7, 0.0, 0.0).isOk());
+  CHECK(equalCoordinates(noop.workingGeometry(), before));
+  CHECK_FALSE(noop.flapHinge().has_value());
+  CHECK_FALSE(noop.isDirty());
+}
+
+TEST(unit, GeometryDesignWorkspaceFlapSignsRepeatsAndSymmetry) {
+  const AirfoilGeometry source = makeNaca(2412);
+  GeometryDesignWorkspace positive;
+  GeometryDesignWorkspace negative;
+  CHECK(positive.adopt(source).isOk());
+  CHECK(negative.adopt(source).isOk());
+  CHECK(positive.deflectFlap(0.7, 0.0, 10.0).isOk());
+  CHECK(negative.deflectFlap(0.7, 0.0, -10.0).isOk());
+  CHECK(positive.flapHinge().has_value());
+  CHECK(negative.flapHinge().has_value());
+  CHECK_FALSE(equalCoordinates(positive.workingGeometry(),
+                               negative.workingGeometry()));
+  CHECK(equalCoordinates(positive.sourceGeometry(), source));
+
+  const std::size_t count = positive.workingGeometry().pointCount();
+  CHECK(positive.deflectFlap(0.7, 0.0, 5.0).isOk());
+  CHECK(positive.workingGeometry().pointCount() >= count);
+  CHECK(positive.flapHinge().has_value());
+  CHECK(positive.isDirty());
+
+  GeometryDesignWorkspace symmetric;
+  CHECK(symmetric.adopt(source).isOk());
+  CHECK(symmetric.setSymmetry(true).isOk());
+  CHECK(symmetric.symmetryEnabled());
+  CHECK(symmetric.deflectFlap(0.7, 0.0, 10.0).isOk());
+  CHECK_FALSE(symmetric.symmetryEnabled());
+}
+
+TEST(unit, GeometryDesignWorkspaceFlapErrorsAreAtomic) {
+  GeometryDesignWorkspace workspace;
+  const AirfoilGeometry source = makeNaca(2412);
+  CHECK(workspace.adopt(source).isOk());
+  CHECK(workspace.deflectFlap(0.7, 0.0, 10.0).isOk());
+  const AirfoilGeometry before = workspace.workingGeometry();
+  const auto beforeHinge = workspace.flapHinge();
+  const auto beforeSource = workspace.sourceGeometry();
+
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  expectError(workspace.deflectFlap(nan, 0.0, 10.0),
+              xfoil::ErrorCategory::invalidArgument);
+  expectError(workspace.deflectFlap(0.7, nan, 10.0),
+              xfoil::ErrorCategory::invalidArgument);
+  expectError(workspace.deflectFlap(0.7, 0.0, nan),
+              xfoil::ErrorCategory::invalidArgument);
+  expectError(workspace.deflectFlap(
+                  std::numeric_limits<double>::max(), 0.0, 10.0),
+              xfoil::ErrorCategory::invalidState);
+  CHECK(equalCoordinates(workspace.workingGeometry(), before));
+  CHECK(equalCoordinates(workspace.sourceGeometry(), beforeSource));
+  CHECK(workspace.flapHinge().has_value());
+  CHECK_NEAR(workspace.flapHinge()->x, beforeHinge->x, 0.0, 0.0);
+  CHECK_NEAR(workspace.flapHinge()->y, beforeHinge->y, 0.0, 0.0);
+  CHECK(workspace.isDirty());
+
+  // A near-capacity contour rejects flap growth without partial mutation.
+  GeometryDesignWorkspace full;
+  const AirfoilGeometry large = makeCircle(2404);
+  CHECK(full.adopt(large).isOk());
+  const AirfoilGeometry fullBefore = full.workingGeometry();
+  expectError(full.deflectFlap(0.0, 0.0, 10.0),
+              xfoil::ErrorCategory::capacityExceeded);
+  CHECK(equalCoordinates(full.workingGeometry(), fullBefore));
+  CHECK_FALSE(full.flapHinge().has_value());
+  CHECK_FALSE(full.isDirty());
+}
+
+TEST(unit, GeometryDesignWorkspaceHingeLifecycleAndAffineTransforms) {
+  const AirfoilGeometry source = makeNaca(2412);
+  GeometryDesignWorkspace workspace;
+  CHECK(workspace.adopt(source).isOk());
+  CHECK(workspace.deflectFlap(0.7, 0.0, 10.0).isOk());
+  const FlapHinge original = *workspace.flapHinge();
+
+  CHECK(workspace.rotateDegrees(30.0).isOk());
+  const double radians = xfoil::toRadians(Degrees{30.0}).value;
+  const double ca = std::cos(radians);
+  const double sa = std::sin(radians);
+  const double rotatedX = ca * original.x + sa * original.y;
+  const double rotatedY = ca * original.y - sa * original.x;
+  CHECK_NEAR(workspace.flapHinge()->x, rotatedX, 1.0e-12, 1.0e-12);
+  CHECK_NEAR(workspace.flapHinge()->y, rotatedY, 1.0e-12, 1.0e-12);
+
+  const double beforeX = workspace.flapHinge()->x;
+  const double beforeY = workspace.flapHinge()->y;
+  CHECK(workspace.translate(0.1, -0.2).isOk());
+  CHECK_NEAR(workspace.flapHinge()->x, beforeX + 0.1, 1.0e-12, 1.0e-12);
+  CHECK_NEAR(workspace.flapHinge()->y, beforeY - 0.2, 1.0e-12, 1.0e-12);
+
+  const double scaleX = workspace.flapHinge()->x;
+  const double scaleY = workspace.flapHinge()->y;
+  CHECK(workspace.scale(1.5, 0.5).isOk());
+  CHECK_NEAR(workspace.flapHinge()->x, 1.5 * scaleX, 1.0e-12, 1.0e-12);
+  CHECK_NEAR(workspace.flapHinge()->y, 0.5 * scaleY, 1.0e-12, 1.0e-12);
+
+  CHECK(workspace.alignChordLine().isOk());
+  CHECK(workspace.flapHinge().has_value());
+  CHECK(std::isfinite(workspace.flapHinge()->x));
+  CHECK(std::isfinite(workspace.flapHinge()->y));
+  CHECK(workspace.normalizeToUnitChord().isOk());
+  CHECK(workspace.flapHinge().has_value());
+  CHECK(std::isfinite(workspace.flapHinge()->x));
+  CHECK(std::isfinite(workspace.flapHinge()->y));
+
+  CHECK(workspace.resplineArcLength().isOk());
+  CHECK(workspace.flapHinge().has_value());
+  CHECK_NEAR(workspace.flapHinge()->x, 0.0, 100.0, 100.0);
+  CHECK_NEAR(workspace.flapHinge()->y, 0.0, 100.0, 100.0);
+
+  CHECK(workspace.setName("renamed").isOk());
+  CHECK(workspace.flapHinge().has_value());
+  CHECK(workspace.incrementNameVersion().isOk());
+  CHECK(workspace.flapHinge().has_value());
+
+  CHECK(workspace.setSymmetry(false).isOk());
+  CHECK(workspace.flapHinge().has_value());
+  CHECK(workspace.setSymmetry(true).isOk());
+  CHECK_FALSE(workspace.flapHinge().has_value());
+
+  CHECK(workspace.resetToSource().isOk());
+  CHECK_FALSE(workspace.flapHinge().has_value());
+  CHECK_FALSE(workspace.isDirty());
+  CHECK(equalCoordinates(workspace.workingGeometry(), source));
+}
+
+TEST(unit, GeometryDesignWorkspaceShapeOpsInvalidateHinge) {
+  const AirfoilGeometry source = makeNaca(2412);
+
+  auto flap = [&source](GeometryDesignWorkspace& workspace) {
+    CHECK(workspace.adopt(source).isOk());
+    CHECK(workspace.deflectFlap(0.7, 0.0, 10.0).isOk());
+    CHECK(workspace.flapHinge().has_value());
+  };
+
+  GeometryDesignWorkspace gap;
+  flap(gap);
+  CHECK(gap.setTrailingEdgeGap(0.02, 0.3, 0.0).isOk());
+  CHECK_FALSE(gap.flapHinge().has_value());
+
+  GeometryDesignWorkspace lera;
+  flap(lera);
+  CHECK(lera.scaleLeadingEdgeRadius(1.1, 0.3).isOk());
+  CHECK_FALSE(lera.flapHinge().has_value());
+
+  GeometryDesignWorkspace sqte;
+  flap(sqte);
+  CHECK(sqte.squareTrailingEdge().isOk());
+  CHECK_FALSE(sqte.flapHinge().has_value());
+
+  GeometryDesignWorkspace circ;
+  flap(circ);
+  CHECK(circ.addTrailingEdgeCircle(3).isOk());
+  CHECK_FALSE(circ.flapHinge().has_value());
+
+  GeometryDesignWorkspace tfac;
+  flap(tfac);
+  CHECK(tfac.scaleThicknessCamber(1.1, 0.9).isOk());
+  CHECK_FALSE(tfac.flapHinge().has_value());
+
+  GeometryDesignWorkspace tset;
+  flap(tset);
+  CHECK(tset.setThicknessCamberTargets(
+             0.15, 0.03, xfoil::QuestionableInputPolicy::reject)
+            .isOk());
+  CHECK_FALSE(tset.flapHinge().has_value());
+
+  GeometryDesignWorkspace high;
+  flap(high);
+  CHECK(high.moveHighPoints(0.3, 0.4).isOk());
+  CHECK_FALSE(high.flapHinge().has_value());
+
+  GeometryDesignWorkspace cadd;
+  flap(cadd);
+  CHECK(cadd.addCornerPoints(0.5, xfoil::CaddSplineMode::uniform, -0.2,
+                             1.2)
+            .isOk());
+  CHECK_FALSE(cadd.flapHinge().has_value());
+
+  GeometryDesignWorkspace sytb;
+  flap(sytb);
+  CHECK(sytb.scaleTopBottomY(1.1, 0.9).isOk());
+  CHECK_FALSE(sytb.flapHinge().has_value());
+
+  GeometryDesignWorkspace lins;
+  flap(lins);
+  CHECK(lins.linearYScale(0.0, 1.0, 1.0, 0.9).isOk());
+  CHECK_FALSE(lins.flapHinge().has_value());
+
+  GeometryDesignWorkspace nmov;
+  flap(nmov);
+  CHECK(nmov.moveSurfaceNormals(0.01).isOk());
+  CHECK_FALSE(nmov.flapHinge().has_value());
+}
+
+TEST(unit, GeometryDesignWorkspaceNamesFollowGdesSemantics) {
+  const AirfoilGeometry source = makeNaca(2412);
+  CHECK_EQ(source.name(), std::string_view{"NACA 2412"});
+  GeometryDesignWorkspace workspace;
+  CHECK(workspace.adopt(source).isOk());
+  CHECK(workspace.setName("NACA 2412 renamed").isOk());
+  CHECK_EQ(workspace.workingGeometry().name(),
+           std::string_view{"NACA 2412 renamed"});
+  CHECK_EQ(workspace.sourceGeometry().name(), source.name());
+  CHECK(workspace.isDirty());
+  CHECK(equalCoordinates(workspace.workingGeometry(), source));
+  CHECK(workspace.setName("NACA 2412").isOk());
+  CHECK_FALSE(workspace.isDirty());
+
+  CHECK(workspace.incrementNameVersion().isOk());
+  CHECK_EQ(workspace.workingGeometry().name(),
+           std::string_view{"NACA 2412 [1]"});
+  CHECK(workspace.decrementNameVersion().isOk());
+  // NAMMOD leaves NAMDEF unchanged when MOD(KMOD+KDEL,100) == 0.
+  CHECK_EQ(workspace.workingGeometry().name(),
+           std::string_view{"NACA 2412 [1]"});
+  CHECK(workspace.setName("A [9]").isOk());
+  CHECK(workspace.incrementNameVersion().isOk());
+  CHECK_EQ(workspace.workingGeometry().name(), std::string_view{"A [10]"});
+  CHECK(workspace.decrementNameVersion().isOk());
+  CHECK_EQ(workspace.workingGeometry().name(), std::string_view{"A [9]"});
+
+  CHECK(workspace.setName("A [x]").isOk());
+  CHECK(workspace.incrementNameVersion().isOk());
+  CHECK_EQ(workspace.workingGeometry().name(), std::string_view{"A [x]"});
+  CHECK(workspace.setName("").isOk());
+  CHECK(workspace.incrementNameVersion().isOk());
+  CHECK_EQ(workspace.workingGeometry().name(), std::string_view{"[1]"});
+  CHECK(workspace.setName("NACA 2412").isOk());
+  CHECK(workspace.deflectFlap(0.7, 0.0, 10.0).isOk());
+  const auto hinge = workspace.flapHinge();
+  CHECK(workspace.setName("with hinge").isOk());
+  CHECK(workspace.flapHinge().has_value());
+  CHECK_NEAR(workspace.flapHinge()->x, hinge->x, 0.0, 0.0);
+  CHECK_NEAR(workspace.flapHinge()->y, hinge->y, 0.0, 0.0);
+}
+
+TEST(unit, GeometryDesignWorkspaceReportsAreOwningAndReadOnly) {
+  const AirfoilGeometry source = makeNaca(2412);
+  GeometryDesignWorkspace workspace;
+  CHECK(workspace.adopt(source).isOk());
+  const AirfoilGeometry before = workspace.workingGeometry();
+  const auto sourceBefore = workspace.sourceGeometry();
+
+  const auto center = workspace.centerPointReport(0.5, 0.5);
+  CHECK(center.isOk());
+  if (center.isOk()) {
+    CHECK(center.value().topFound);
+    CHECK(center.value().topConverged);
+    CHECK(center.value().bottomFound);
+    CHECK(center.value().bottomConverged);
+    CHECK(std::isfinite(center.value().topX));
+    CHECK(std::isfinite(center.value().topY));
+    CHECK(std::isfinite(center.value().bottomX));
+    CHECK(std::isfinite(center.value().bottomY));
+    CHECK(std::isfinite(center.value().middleX));
+    CHECK(std::isfinite(center.value().middleY));
+    CHECK_NEAR(center.value().middleX,
+               center.value().topX * 0.5 +
+                   center.value().bottomX * 0.5,
+               1.0e-12, 1.0e-12);
+    CHECK_NEAR(center.value().middleY,
+               center.value().topY * 0.5 +
+                   center.value().bottomY * 0.5,
+               1.0e-12, 1.0e-12);
+  }
+
+  const auto bending = workspace.bendingReport();
+  CHECK(bending.isOk());
+  if (bending.isOk()) {
+    CHECK(bending.value().area > 0.0);
+    CHECK(bending.value().slen > 0.0);
+    CHECK(std::isfinite(bending.value().aj));
+    CHECK(std::isfinite(bending.value().ajt));
+  }
+
+  const auto corners = workspace.cornerAngleReport();
+  CHECK(corners.isOk());
+  if (corners.isOk()) {
+    CHECK_EQ(corners.value().rows.size(), source.pointCount() - 2);
+    CHECK_EQ(corners.value().rows.front().pointIndex, std::size_t{1});
+    CHECK_EQ(corners.value().rows.back().pointIndex,
+             source.pointCount() - 2);
+    CHECK(corners.value().maxPointIndex < source.pointCount());
+  }
+
+  const auto curvature = workspace.curvatureReport();
+  CHECK(curvature.isOk());
+  if (curvature.isOk()) {
+    CHECK_EQ(curvature.value().rows.size(), source.pointCount());
+    CHECK_EQ(curvature.value().rows.front().pointIndex, std::size_t{0});
+    CHECK_EQ(curvature.value().rows.back().pointIndex,
+             source.pointCount() - 1);
+    CHECK_NEAR(curvature.value().rows.front().s, 0.0, 0.0, 0.0);
+    CHECK(curvature.value().maxPointIndex < source.pointCount());
+  }
+
+  CHECK(equalCoordinates(workspace.workingGeometry(), before));
+  CHECK(equalCoordinates(workspace.sourceGeometry(), sourceBefore));
+  CHECK_FALSE(workspace.isDirty());
+  CHECK_FALSE(workspace.flapHinge().has_value());
+
+  // Repeating a report yields the same owning values and no state change.
+  const auto cornersAgain = workspace.cornerAngleReport();
+  CHECK(cornersAgain.isOk());
+  if (corners.isOk() && cornersAgain.isOk()) {
+    CHECK_EQ(corners.value().rows.size(), cornersAgain.value().rows.size());
+    CHECK_NEAR(corners.value().maxAngleDegrees,
+               cornersAgain.value().maxAngleDegrees, 0.0, 0.0);
+  }
+
+  const AirfoilGeometry sourceAfter = workspace.workingGeometry();
+  CHECK(workspace.deflectFlap(0.7, 0.0, 10.0).isOk());
+  const auto hingeBefore = workspace.flapHinge();
+  const auto cornerAfterFlap = workspace.cornerAngleReport();
+  CHECK(cornerAfterFlap.isOk());
+  CHECK(workspace.flapHinge().has_value());
+  CHECK_NEAR(workspace.flapHinge()->x, hingeBefore->x, 0.0, 0.0);
+  CHECK_NEAR(workspace.flapHinge()->y, hingeBefore->y, 0.0, 0.0);
+  CHECK_FALSE(equalCoordinates(workspace.workingGeometry(), sourceAfter));
+}
+
+TEST(unit, GeometryDesignWorkspaceReportsRejectInvalidState) {
+  GeometryDesignWorkspace empty;
+  CHECK(empty.centerPointReport(0.5, 0.5).isErr());
+  CHECK(empty.bendingReport().isErr());
+  CHECK(empty.cornerAngleReport().isErr());
+  CHECK(empty.curvatureReport().isErr());
+
+  const AirfoilGeometry source = makeNaca(2412);
+  GeometryDesignWorkspace workspace;
+  CHECK(workspace.adopt(source).isOk());
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const auto bad = workspace.centerPointReport(nan, 0.5);
+  CHECK(bad.isErr());
+  if (bad.isErr()) {
+    CHECK(bad.error().category == xfoil::ErrorCategory::invalidArgument);
+  }
+  CHECK_FALSE(workspace.isDirty());
 }
 
 // End: tests/unit/GeometryDesignWorkspaceTests.cpp

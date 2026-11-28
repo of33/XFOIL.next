@@ -33,7 +33,11 @@
 
 #pragma once
 
+#include <cstddef>
 #include <memory>
+#include <optional>
+#include <string_view>
+#include <vector>
 
 #include "xfoil/Export.h"
 #include "xfoil/Result.h"
@@ -51,6 +55,91 @@ enum class QuestionableInputPolicy { reject, accept };
 // ISPL=1 uniform parameterization; arcLength selects the canonical ISPL=2
 // current arc-length parameterization.
 enum class CaddSplineMode { uniform, arcLength };
+
+// Owning flap-hinge coordinates in the current working-geometry coordinate
+// system. The angle is intentionally absent: the historical kernel uses it
+// only to generate the already-deflected contour and stores no reusable
+// angle in the buffer state.
+struct FlapHinge {
+  double x{0.0};
+  double y{0.0};
+};
+
+// Owning transfer-oriented snapshot of the current design geometry. It
+// contains no panel, analysis, session, dirty or transfer state.
+struct GeometryDesignOutput {
+  geometry::AirfoilGeometry geometry;
+  std::optional<FlapHinge> flapHinge;
+};
+
+// Read-only XCEN report. Coordinates use the current working-geometry units;
+// the flags expose the historical found/converged behavior.
+struct GeometryDesignCenterPointReport {
+  bool topFound{true};
+  bool topConverged{true};
+  bool bottomFound{true};
+  bool bottomConverged{true};
+  double topX{0.0};
+  double topY{0.0};
+  double middleX{0.0};
+  double middleY{0.0};
+  double bottomX{0.0};
+  double bottomY{0.0};
+};
+
+// Read-only BEND report. The field names and meanings follow the confirmed
+// ijsect core; coordinates use working-geometry units.
+struct GeometryDesignBendingReport {
+  double area{0.0};
+  double slen{0.0};
+  double xmin{0.0};
+  double xmax{0.0};
+  double ymin{0.0};
+  double ymax{0.0};
+  double xc{0.0};
+  double yc{0.0};
+  double xct{0.0};
+  double yct{0.0};
+  double aixx{0.0};
+  double aiyy{0.0};
+  double aixxt{0.0};
+  double aiyyt{0.0};
+  double aj{0.0};
+  double ajt{0.0};
+};
+
+// One CANG row. pointIndex is the 0-based contour vertex whose historical
+// 1-based GDES listing index is pointIndex + 1; angleDegrees is the signed
+// corner angle.
+struct GeometryDesignCangRow {
+  std::size_t pointIndex{0};
+  double x{0.0};
+  double y{0.0};
+  double angleDegrees{0.0};
+};
+
+struct GeometryDesignCangReport {
+  std::vector<GeometryDesignCangRow> rows;
+  double maxAngleDegrees{0.0};
+  std::size_t maxPointIndex{0};
+};
+
+// One CLIS row. All values belong to the same 0-based contour vertex; s is
+// the current spline arc-length parameter, not a normalized index.
+struct GeometryDesignCurvatureRow {
+  std::size_t pointIndex{0};
+  double x{0.0};
+  double y{0.0};
+  double s{0.0};
+  double angleDegrees{0.0};
+  double curvature{0.0};
+};
+
+struct GeometryDesignCurvatureReport {
+  std::vector<GeometryDesignCurvatureRow> rows;
+  double maxCurvature{0.0};
+  std::size_t maxPointIndex{0};
+};
 
 class XFOIL_API GeometryDesignWorkspace {
  public:
@@ -82,6 +171,16 @@ class XFOIL_API GeometryDesignWorkspace {
   // independent of the workspace lifetime.
   [[nodiscard]]
   geometry::AirfoilGeometry workingGeometry() const;
+
+  // Owning transfer-oriented snapshot. The caller may destroy or mutate the
+  // workspace afterwards without invalidating this value.
+  [[nodiscard]]
+  GeometryDesignOutput output() const;
+
+  // Owning copy of the current optional hinge metadata. Never exposes
+  // private storage.
+  [[nodiscard]]
+  std::optional<FlapHinge> flapHinge() const;
 
   [[nodiscard]]
   bool isDirty() const noexcept;
@@ -204,6 +303,38 @@ class XFOIL_API GeometryDesignWorkspace {
   // marks the workspace dirty until resetToSource() or a new adoption.
   [[nodiscard]]
   Result<void> resplineArcLength();
+
+  // Historical GDES FLAP. hingeX/hingeY use the current working-geometry
+  // units; deflectionDegrees follows the canonical GDES sign convention.
+  // A non-zero deflection updates the owning hinge metadata. A zero
+  // deflection is the canonical no-op and leaves existing metadata alone.
+  [[nodiscard]]
+  Result<void> deflectFlap(double hingeX, double hingeY,
+                           double deflectionDegrees);
+
+  // Historical GDES NAME. Only the working name changes; the source name,
+  // coordinates, hinge and private spline state are unchanged.
+  [[nodiscard]]
+  Result<void> setName(std::string_view name);
+
+  // Historical NINC/NDEC bracket-version semantics. Only the working name
+  // changes; no coordinates, hinge or spline state are affected.
+  [[nodiscard]]
+  Result<void> incrementNameVersion();
+  [[nodiscard]]
+  Result<void> decrementNameVersion();
+
+  // Structured, owning, read-only reports. All coordinates use the current
+  // working-geometry units. The methods do not mutate the workspace.
+  [[nodiscard]]
+  Result<GeometryDesignCenterPointReport> centerPointReport(
+      double xoc, double yot) const;
+  [[nodiscard]]
+  Result<GeometryDesignBendingReport> bendingReport() const;
+  [[nodiscard]]
+  Result<GeometryDesignCangReport> cornerAngleReport() const;
+  [[nodiscard]]
+  Result<GeometryDesignCurvatureReport> curvatureReport() const;
 
  private:
   class Impl;

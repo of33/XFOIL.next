@@ -36,6 +36,13 @@ TEST(unit, GeometryDesignWorkspaceHeaderIsSelfSufficient) {
   CHECK_FALSE(workspace.symmetryEnabled());
   CHECK(workspace.workingGeometry().empty());
   CHECK(workspace.sourceGeometry().empty());
+  CHECK(workspace.output().geometry.empty());
+  CHECK_FALSE(workspace.output().flapHinge.has_value());
+  CHECK_FALSE(workspace.flapHinge().has_value());
+  CHECK(workspace.centerPointReport(0.5, 0.5).isErr());
+  CHECK(workspace.bendingReport().isErr());
+  CHECK(workspace.cornerAngleReport().isErr());
+  CHECK(workspace.curvatureReport().isErr());
   CHECK(workspace.resetToSource().isErr());
 }
 

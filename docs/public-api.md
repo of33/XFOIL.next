@@ -124,14 +124,16 @@ panelize, change the name or apply symmetry. A failed adoption leaves the
 previous workspace state unchanged.
 
 `isDirty()` combines the visible working/source difference, the
-transfer-relevant symmetry flag and a private design-state marker such as a
-successful `resplineArcLength()`. Queries, reports and failed operations do
-not make the workspace dirty; a value-preserving geometry operation does not
-clear an earlier private SINT change.
+transfer-relevant symmetry flag, the presence of flap-hinge metadata and a
+private design-state marker such as a successful `resplineArcLength()`.
+Queries, reports and failed operations do not make the workspace dirty; a
+value-preserving geometry operation does not clear an earlier private SINT
+change.
 
 `resetToSource()` atomically rebuilds the working geometry and all private
-spline/metric state from the source. It clears the symmetry flag and the dirty
-state. It is a source reset, not an undo history.
+spline/metric state from the source. It clears the symmetry flag, the
+flap-hinge metadata and the dirty state. It is a source reset, not an undo
+history.
 
 The 2.1.0 workspace exposes these GDES buffer transformations:
 
@@ -196,6 +198,37 @@ The 2.1.0 workspace exposes these GDES buffer transformations:
   unchanged, but later operations may use the new parameterization. A
   successful call therefore marks the workspace dirty until
   `resetToSource()` or a new adoption.
+- `deflectFlap(double hingeX, double hingeY, double deflectionDegrees)`:
+  historical `FLAP`; applies the flap rotation atomically. The hinge uses the
+  current working-geometry coordinate units. A non-zero deflection updates the
+  optional owning hinge metadata and disables symmetry; a zero deflection is
+  the canonical no-op and preserves existing metadata. Hinge metadata is also
+  cleared by operations that do not provide a canonical hinge mapping.
+- `setName(std::string_view)`: historical `NAME`; canonicalizes the working
+  name to the Fortran 48-character field and changes no coordinates.
+- `incrementNameVersion()` / `decrementNameVersion()`: historical
+  `NINC`/`NDEC` using the confirmed `applyVersionTag` kernel. These methods
+  change only the working name.
+
+`output()` returns an owning `GeometryDesignOutput` snapshot containing the
+working `AirfoilGeometry` and the optional `FlapHinge`. The caller may destroy
+or mutate the workspace afterwards. `flapHinge()` returns an owning copy of
+the current optional hinge metadata in working-geometry units. The deflection
+angle is not stored: the historical kernel uses it only to generate the
+already-deflected contour.
+
+The read-only report methods return owning values and never mutate the
+workspace:
+
+- `centerPointReport(double xoc, double yot)`: historical `XCEN`; returns the
+  top, middle and bottom surface points including found/converged flags.
+- `bendingReport()`: historical `BEND`; returns the `ijsect` section
+  properties.
+- `cornerAngleReport()`: historical `CANG`; one row per interior contour
+  point. `pointIndex` is the 0-based contour vertex; the historical 1-based
+  listing index is `pointIndex + 1`.
+- `curvatureReport()`: historical `CLIS`; one row per contour point with
+  current arc-length parameter, angle and curvature.
 
 Every mutation validates its parameters, applies the confirmed core kernel to
 a candidate copy, validates the resulting contour and commits only on success.
@@ -223,9 +256,9 @@ The workspace error codes include `geometryDesign.noGeometry`,
 `geometryDesign.operationFailed` and `geometryDesign.internal`.
 
 The workspace performs no file I/O, console I/O or GUI I/O. It does not depend
-on Qt or on an analysis session. It has no preview, undo, flap, report,
-paneling or analysis-transfer API in 2.1.0. CAMB, MDES and QDES remain
-separate workflows.
+on Qt or on an analysis session. It has no preview, undo, paneling or
+analysis-transfer API in 2.1.0. CAMB, MDES and QDES remain separate
+workflows.
 
 ## Configuration
 
