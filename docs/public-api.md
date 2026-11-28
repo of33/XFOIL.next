@@ -2,7 +2,7 @@
 
 The separate [XFOIL.next Library User Manual](../XFOIL.next-Library-Manual.pdf)
 documents the 1.2.0 library baseline. This page is the current public API
-reference and includes the 2.0.0 additions.
+reference and includes the 2.0.0 and 2.1.0 additions.
 
 The public API is a small, value-typed, session-based interface under the
 `xfoil` namespace. It exposes no raw pointers, no public solver arrays, no
@@ -32,6 +32,7 @@ xfoil/SkinFriction.h              owning upper/lower skin-friction distribution
 xfoil/SessionTypes.h              GeometrySetResult / GeometrySetError
 xfoil/Types.h                     Point2D, Vector2D, Degrees, Radians
 xfoil/geometry/AirfoilGeometry.h  owning unpanelled coordinate value type
+xfoil/GeometryDesignWorkspace.h   owning GDES geometry-design workspace
 xfoil/gui/AnalysisWorkflowSetup.h owning GUI host setup/view value types
 xfoil/gui/Export.h                optional GUI visibility/import-export macro
 xfoil/gui/GuiState.h              optional GUI workflow state values
@@ -90,6 +91,74 @@ xfoil::geometry::AirfoilGeometry geom;
 auto set = geom.assign("NACA 2412", pts);
 if (!set.success()) { /* set.error, set.pointIndex, set.message */ }
 ```
+
+## Geometry-design workspace
+
+`xfoil::GeometryDesignWorkspace` is an owning, stateful workspace for the
+GDES buffer geometry. It is independent of `xfoil::Session`; it owns no
+analysis, paneling, file or GUI state.
+
+```cpp
+#include "xfoil/GeometryDesignWorkspace.h"
+
+xfoil::GeometryDesignWorkspace design;
+xfoil::Result<void> adopted = design.adopt(geometry);
+if (adopted.isErr()) { /* adopted.error() */ }
+
+xfoil::Result<void> rotated = design.rotateDegrees(2.5);
+if (rotated.isOk()) {
+  xfoil::geometry::AirfoilGeometry current = design.workingGeometry();
+}
+```
+
+The source geometry is an owning copy of the last successfully adopted
+geometry. The working geometry is an independent copy with its own private
+spline and GDES state. `workingGeometry()` returns an owning value; the
+workspace does not expose mutable internal buffers, core types or session
+types. `sourceGeometry()` returns a const view that remains valid while the
+workspace exists.
+
+`adopt()` copies the supplied `AirfoilGeometry`, including its name and
+coordinate order. It does not normalize, reorient, close the trailing edge,
+panelize, change the name or apply symmetry. A failed adoption leaves the
+previous workspace state unchanged.
+
+`isDirty()` compares the working geometry content with the source geometry
+and includes the transfer-relevant symmetry flag. Queries, reports, failed
+operations and operations that reproduce the exact source state do not make
+the workspace dirty.
+
+`resetToSource()` atomically rebuilds the working geometry and all private
+spline/metric state from the source. It clears the symmetry flag and the dirty
+state. It is a source reset, not an undo history.
+
+The 2.1.0 workspace exposes these GDES buffer transformations:
+
+- `setSymmetry(bool)`: historical `SYMM`; enabling applies the canonical
+  zero-camber/symmetrization operation, disabling only clears the flag.
+- `rotateDegrees(double)` and `rotateRadians(double)`: historical
+  `ADEG`/`ARAD`; both use the same core rotation.
+- `translate(double, double)`: historical `TRAN`.
+- `scale(double, double)`: historical `SCAL`; a negative factor product can
+  reverse the point order.
+- `scaleTopBottomY(double, double)`: historical `SYTB`.
+- `linearYScale(double, double, double, double)`: historical `LINS`.
+- `alignChordLine()`: historical `DERO`.
+- `normalizeToUnitChord()`: historical `UNIT`.
+- `moveSurfaceNormals(double)`: historical `NMOV`.
+
+Every mutation validates its parameters, applies the confirmed core kernel to
+a candidate copy, validates the resulting contour and commits only on success.
+A failed operation leaves the source geometry, working geometry and dirty
+state unchanged. Parameters must be finite. `linearYScale()` rejects equal
+stations. Operation errors use the public `Result`/`Error` contract with stable
+codes and messages; no CLI prompt text, local path or core type is part of the
+contract.
+
+The workspace performs no file I/O, console I/O or GUI I/O. It does not depend
+on Qt or on an analysis session. It has no preview, undo, flap, refinement,
+report, paneling or analysis-transfer API in 2.1.0. CAMB, MDES and QDES remain
+separate workflows.
 
 ## Configuration
 
@@ -723,7 +792,7 @@ request (`AlphaTarget`, `LiftTarget`, `AlphaSequence` or `LiftSequence`).
 `AnalysisWorkflowViewOptions` contains view-only paneling options.
 
 Construction, host integration, signal/slot routing, widget tutorials and
-file/dialog adapters are outside the 2.0.0 public library documentation.
+file/dialog adapters are outside the public library documentation.
 The library and session API above remains the supported non-GUI embedding
 surface.
 
@@ -806,7 +875,7 @@ g++ -std=c++20 -DXFOIL_NEXT_USE_SHARED -I"$PREFIX/include" \
     example.cpp -L"$PREFIX/lib" -lxfoil_next -o example
 ```
 
-The product version is 2.0.0. There is no CMake package and no stable C++
+The product version is 2.1.0. There is no CMake package and no stable C++
 ABI promise in the current public API. Consumers must use a
 compatible C++ standard library and compiler/ABI. The pkg-config file is
 `xfoil-next.pc`; `make test-consumers` builds static and shared consumers

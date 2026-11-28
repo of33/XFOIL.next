@@ -619,6 +619,7 @@ SESSION_ALLOWED_PUBLIC_HEADERS = (
     "xfoil/Types.h",
     "xfoil/Limits.h",
     "xfoil/geometry/AirfoilGeometry.h",
+    "xfoil/GeometryDesignWorkspace.h",
     "xfoil/XFoilSession.h",
 )
 
