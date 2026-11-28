@@ -37,6 +37,7 @@ xfoil/gui/AnalysisWorkflowSetup.h owning GUI host setup/view value types
 xfoil/gui/Export.h                optional GUI visibility/import-export macro
 xfoil/gui/GuiState.h              optional GUI workflow state values
 xfoil/gui/XFoilAnalysisWidget.h   optional Qt Analysis widget surface
+xfoil/gui/XFoilGeometryDesignWidget.h optional Qt GDES widget shell
 xfoil/Limits.h                    canonical capacity constants (no API surface)
 ```
 
@@ -891,8 +892,36 @@ groups one geometry source, paneling options, an `AnalysisConfig` and one
 request (`AlphaTarget`, `LiftTarget`, `AlphaSequence` or `LiftSequence`).
 `AnalysisWorkflowViewOptions` contains view-only paneling options.
 
-Construction, host integration, signal/slot routing, widget tutorials and
-file/dialog adapters are outside the public library documentation.
+`xfoil::gui::XFoilGeometryDesignWidget` is the optional GDES widget shell:
+
+```cpp
+#include "xfoil/gui/XFoilGeometryDesignWidget.h"
+
+xfoil::gui::XFoilGeometryDesignWidget design;
+auto adopted = design.setGeometry(std::move(geometry));
+if (adopted.isErr()) { /* adopted.error() */ }
+```
+
+It is an embeddable `QWidget` with one owned
+`GeometryDesignWorkspace`, no worker/thread, no analysis session and no file
+I/O. `setGeometry` takes and owns an `AirfoilGeometry` value through the
+workspace adoption path; a success leaves source and working geometry equal
+and the workspace clean. `hasGeometry()`, `geometry()`, `output()`,
+`isDirty()`, `resetToSource()` and the programmatic `setName()` operate on
+that owned workspace. `resetToSource()` is an atomic source reset without a
+dialog or operation start.
+
+The widget shows a compact workspace header with airfoil name, working point
+count, clean/modified state, reset, and the view-only source-airfoil checkbox.
+The source contour is a thin gray dashed overlay; the working contour is the
+dominant blue solid contour. The view option affects only the plot and never
+the workspace or dirty state. Hinge metadata from `GeometryDesignOutput` is
+rendered when present. Pan, wheel zoom and right-click fit use the shared
+plot interaction contract.
+
+GDES-4 has no operation controls, tabs, worker, Analysis transfer or
+MainWindow tab integration. Construction, host integration, widget tutorials
+and file/dialog adapters remain outside the public library documentation.
 The library and session API above remains the supported non-GUI embedding
 surface.
 

@@ -97,6 +97,7 @@ PUBLIC_ALLOWED_EXACT = {
     "xfoil/SequenceResult.h",
     "xfoil/Session.h",
     "xfoil/SessionOptions.h",
+    "xfoil/GeometryDesignWorkspace.h",
     "xfoil/geometry/AirfoilGeometry.h",
 }
 PUBLIC_ALLOWED_PREFIXES = (
