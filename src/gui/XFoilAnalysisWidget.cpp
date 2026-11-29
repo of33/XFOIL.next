@@ -142,6 +142,32 @@ Error workerUnavailableError() {
                      "worker");
 }
 
+Error geometryCapacityError(std::size_t pointCount) {
+  return Error::make(
+      ErrorCategory::capacityExceeded, "analysis.geometryCapacityExceeded",
+      "The geometry has " + std::to_string(pointCount) +
+          " points; Analysis supports at most " +
+          std::to_string(limits::abcopyPanelLimit) +
+          " input points.",
+      "geometry");
+}
+
+Result<void> validateGeometryCapacity(
+    const geometry::AirfoilGeometry& geometry) {
+  if (geometry.pointCount() > limits::abcopyPanelLimit) {
+    return Result<void>::fail(geometryCapacityError(geometry.pointCount()));
+  }
+  return Result<void>::ok();
+}
+
+Result<void> validateSetupGeometryCapacity(
+    const AnalysisWorkflowSetup& setup) {
+  if (const auto* memory = std::get_if<MemoryGeometrySetup>(&setup.geometry)) {
+    return validateGeometryCapacity(memory->geometry);
+  }
+  return Result<void>::ok();
+}
+
 QString phaseName(ProgressPhase phase) {
   switch (phase) {
     case ProgressPhase::geometry:
@@ -682,6 +708,7 @@ class XFoilAnalysisWidget::Impl {
     }
     ui.geometryGroup->setStyle(geometryTitleStyle_);
     updateTargetControls();
+    equalizeDefinitionGroupHeights();
     refreshUi();
   }
 
@@ -690,6 +717,10 @@ class XFoilAnalysisWidget::Impl {
     if (const Result<void> validation = validateSetupCall();
         validation.isErr()) {
       return validation;
+    }
+    if (const Result<void> capacity = validateGeometryCapacity(geometry);
+        capacity.isErr()) {
+      return capacity;
     }
     geometryImportNotice_ = false;
     invalidateAnalysis();
@@ -913,6 +944,10 @@ class XFoilAnalysisWidget::Impl {
     if (const Result<void> validation = validateSetupCall();
         validation.isErr()) {
       return validation;
+    }
+    if (const Result<void> capacity = validateSetupGeometryCapacity(setup);
+        capacity.isErr()) {
+      return capacity;
     }
     const std::optional<Result<GuiAppliedSetup>> invoked =
         invokeWorker([this, &setup]() {
@@ -2173,12 +2208,14 @@ class XFoilAnalysisWidget::Impl {
       form->setHorizontalSpacing(6);
     }
     for (QVBoxLayout* layout :
-         {ui.definitionsFrameLayout, ui.panelingGroupLayout,
-          ui.operatingGroupLayout, ui.targetGroupLayout,
-          ui.geometryGroupLayout}) {
+         {ui.panelingGroupLayout, ui.operatingGroupLayout,
+          ui.targetGroupLayout, ui.geometryGroupLayout}) {
       layout->setContentsMargins(4, 4, 4, 4);
       layout->setSpacing(3);
+      layout->addStretch(1);
     }
+    ui.definitionsFrameLayout->setContentsMargins(4, 4, 4, 4);
+    ui.definitionsFrameLayout->setSpacing(3);
     for (QGroupBox* group :
          {ui.geometryGroup, ui.panelingGroup, ui.operatingGroup,
           ui.targetGroup}) {
@@ -2234,6 +2271,22 @@ class XFoilAnalysisWidget::Impl {
         metrics.horizontalAdvance(QStringLiteral("NACA 00000")) + 18;
     ui.nacaDesignationEdit->setMinimumWidth(width);
     ui.nacaDesignationEdit->setMaximumWidth(width + 12);
+  }
+
+  void equalizeDefinitionGroupHeights() {
+    const QList<QGroupBox*> groups = {
+        ui.geometryGroup, ui.panelingGroup, ui.operatingGroup,
+        ui.targetGroup};
+    int height = 0;
+    for (QGroupBox* group : groups) {
+      height = std::max(height, group->sizeHint().height());
+    }
+    if (height <= 0) {
+      return;
+    }
+    for (QGroupBox* group : groups) {
+      group->setFixedHeight(height);
+    }
   }
 
   void adjustDefinitionTabHeights() {

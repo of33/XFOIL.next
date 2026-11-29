@@ -46,7 +46,9 @@
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
+#include <QColor>
 #include <QLineEdit>
+#include <QPalette>
 #include <QLocale>
 #include <QMessageBox>
 #include <QMetaObject>
@@ -227,6 +229,10 @@ class XFoilGeometryDesignWidget::Impl {
     workspacePanel_->setObjectName(QStringLiteral("workspacePanel"));
     workspacePanel_->setFrameShape(QFrame::StyledPanel);
     workspacePanel_->setMinimumHeight(180);
+    QPalette workspacePalette = workspacePanel_->palette();
+    workspacePalette.setColor(QPalette::Window, QColor(QStringLiteral("#ececec")));
+    workspacePanel_->setPalette(workspacePalette);
+    workspacePanel_->setAutoFillBackground(true);
     workspacePanel_->setSizePolicy(QSizePolicy::Preferred,
                                    QSizePolicy::Preferred);
 
@@ -237,6 +243,8 @@ class XFoilGeometryDesignWidget::Impl {
     buildHeader(workspaceLayout);
     operationsRow_ = new QWidget(workspacePanel_);
     operationsRow_->setObjectName(QStringLiteral("operationsRow"));
+    operationsRow_->setSizePolicy(QSizePolicy::Expanding,
+                                  QSizePolicy::Preferred);
     operationsRowLayout_ = new QHBoxLayout(operationsRow_);
     operationsRowLayout_->setContentsMargins(0, 0, 0, 0);
     operationsRowLayout_->setSpacing(4);
@@ -294,20 +302,6 @@ class XFoilGeometryDesignWidget::Impl {
     mainSplitter_->setStretchFactor(1, 2);
     mainSplitter_->setSizes({220, 440});
     outer->addWidget(mainSplitter_, 1);
-
-    auto* statusRow = new QHBoxLayout();
-    statusRow->setContentsMargins(6, 0, 6, 3);
-    statusRow->addStretch(1);
-    statusLabel_ = new QLabel(QStringLiteral("Ready"), owner_);
-    statusLabel_->setObjectName(
-        QStringLiteral("geometryDesignStatusLabel"));
-    statusLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    statusLabel_->setSizePolicy(QSizePolicy::Preferred,
-                                QSizePolicy::Preferred);
-    statusLabel_->setStyleSheet(
-        QStringLiteral("QLabel { color: #555555; }"));
-    statusRow->addWidget(statusLabel_);
-    outer->addLayout(statusRow);
 
     buildOperationTabs();
     buildReportPanel();
@@ -420,7 +414,10 @@ class XFoilGeometryDesignWidget::Impl {
     auto* page = new QGroupBox(title, operationsRow_);
     page->setObjectName(QStringLiteral("operationFrame"));
     page->setMinimumWidth(160);
-    page->setMaximumWidth(205);
+    QPalette framePalette = page->palette();
+    framePalette.setColor(QPalette::Window, QColor(QStringLiteral("#fbfbfb")));
+    page->setPalette(framePalette);
+    page->setAutoFillBackground(true);
     page->setSizePolicy(QSizePolicy::Expanding,
                         QSizePolicy::Preferred);
     auto* layout = new QVBoxLayout(page);
@@ -431,10 +428,9 @@ class XFoilGeometryDesignWidget::Impl {
     tab.combo = new QComboBox(page);
     tab.combo->setObjectName(comboName);
     tab.combo->setMinimumWidth(90);
-    tab.combo->setMaximumWidth(150);
     tab.combo->setMaximumHeight(22);
     if (singleOperation.isEmpty()) {
-      top->addWidget(tab.combo);
+      top->addWidget(tab.combo, 1);
     } else {
       tab.combo->hide();
       auto* single = new QLineEdit(singleOperation, page);
@@ -442,13 +438,12 @@ class XFoilGeometryDesignWidget::Impl {
       single->setReadOnly(true);
       single->setFocusPolicy(Qt::NoFocus);
       single->setMinimumWidth(90);
-      single->setMaximumWidth(150);
       single->setMaximumHeight(22);
       single->setStyleSheet(QStringLiteral(
           "QLineEdit { background-color: white; color: black; "
           "border: 1px solid #808080; border-radius: 2px; "
           "padding: 1px 6px; }"));
-      top->addWidget(single);
+      top->addWidget(single, 1);
     }
     tab.apply = new QPushButton(buttonText, page);
     tab.apply->setObjectName(buttonName);
@@ -457,14 +452,13 @@ class XFoilGeometryDesignWidget::Impl {
                                    : 64);
     tab.apply->setMaximumHeight(22);
     top->addWidget(tab.apply);
-    top->addStretch(1);
     layout->addLayout(top);
     tab.stack = new QStackedWidget(page);
     tab.stack->setObjectName(QStringLiteral("parameterStack"));
     layout->addWidget(tab.stack, 1);
     tab.frame = page;
 
-    operationsRowLayout_->addWidget(page);
+    operationsRowLayout_->addWidget(page, 1);
     return tab;
   }
 
@@ -1053,6 +1047,24 @@ class XFoilGeometryDesignWidget::Impl {
     return Result<void>::ok();
   }
 
+  Result<void> markTransferredClean() {
+    if (const Result<void> check = checkSynchronousCall(); check.isErr()) {
+      return check;
+    }
+    const auto result = invokeWorker([this]() {
+      return worker_->markClean();
+    });
+    if (!result.has_value()) {
+      return Result<void>::fail(workerFailureError());
+    }
+    if (result->isErr()) {
+      return Result<void>::fail(result->error());
+    }
+    applySnapshot(result->value(), false);
+    setStatus(QStringLiteral("Transferred to Analysis"));
+    return Result<void>::ok();
+  }
+
   void applySnapshot(const GeometryDesignWorkerSnapshot& snapshot, bool fit) {
     snapshot_ = snapshot;
     updatingControls_ = true;
@@ -1307,8 +1319,9 @@ class XFoilGeometryDesignWidget::Impl {
   }
 
   void setStatus(const QString& text, const QString& code = {}) {
-    statusLabel_->setText(text);
-    statusLabel_->setToolTip(code);
+    statusText_ = text;
+    statusCode_ = code;
+    Q_EMIT owner_->statusMessageChanged(text);
   }
 
   void setErrorStatus(const Error& error) {
@@ -1606,7 +1619,8 @@ class XFoilGeometryDesignWidget::Impl {
   QWidget* operationsRow_{};
   QHBoxLayout* operationsRowLayout_{};
   QTabWidget* reportTabs_{};
-  QLabel* statusLabel_{};
+  QString statusText_{QStringLiteral("Ready")};
+  QString statusCode_;
   QLabel* airfoilNameLabel_{};
   QLabel* pointsValueLabel_{};
   QLabel* stateValueLabel_{};
@@ -1670,6 +1684,10 @@ bool XFoilGeometryDesignWidget::isDirty() const noexcept {
   return impl_ != nullptr && impl_->snapshot_.dirty;
 }
 
+bool XFoilGeometryDesignWidget::isBusy() const noexcept {
+  return impl_ != nullptr && impl_->busy_;
+}
+
 Result<void> XFoilGeometryDesignWidget::setName(std::string_view name) {
   return impl_->setName(name);
 }
@@ -1682,6 +1700,10 @@ Result<void> XFoilGeometryDesignWidget::decrementNameVersion() {
   return impl_->decrementNameVersion();
 }
 
+Result<void> XFoilGeometryDesignWidget::markTransferredClean() {
+  return impl_->markTransferredClean();
+}
+
 Result<void> XFoilGeometryDesignWidget::resetToSource() {
   return impl_->resetToSource();
 }
@@ -1692,6 +1714,10 @@ void XFoilGeometryDesignWidget::setShowSourceAirfoil(bool visible) {
 
 bool XFoilGeometryDesignWidget::showSourceAirfoil() const {
   return impl_->showSourceAirfoil_;
+}
+
+QString XFoilGeometryDesignWidget::statusMessage() const {
+  return impl_ != nullptr ? impl_->statusText_ : QString();
 }
 
 void XFoilGeometryDesignWidget::showEvent(QShowEvent* event) {

@@ -54,6 +54,9 @@
 #include <QWidget>
 #include <QtTest/QTest>
 
+#include <cmath>
+#include <vector>
+
 #include "plots/GeometryPlotView.h"
 #include "plots/ResultPlotView.h"
 #include "xfoil/gui/XFoilAnalysisWidget.h"
@@ -115,6 +118,62 @@ class XFoilAnalysisWidgetShellTests : public QObject {
     QVERIFY(qobject_cast<QMainWindow*>(&widget) == nullptr);
     QVERIFY(widget.findChildren<QMainWindow*>().isEmpty());
     QVERIFY(widget.findChild<QFrame*>("definitionsFrame") != nullptr);
+  }
+
+  void definitionFramesHaveEqualHeightAtTopPositions() {
+    XFoilAnalysisWidget widget;
+    widget.resize(960, 620);
+    widget.show();
+    QCoreApplication::processEvents();
+    QTest::qWait(0);
+    const QList<QGroupBox*> groups = {
+        widget.findChild<QGroupBox*>(QStringLiteral("geometryGroup")),
+        widget.findChild<QGroupBox*>(QStringLiteral("panelingGroup")),
+        widget.findChild<QGroupBox*>(QStringLiteral("operatingGroup")),
+        widget.findChild<QGroupBox*>(QStringLiteral("targetGroup"))};
+    for (QGroupBox* group : groups) {
+      QVERIFY(group != nullptr);
+    }
+    const int height = groups.first()->height();
+    for (QGroupBox* group : groups) {
+      QCOMPARE(group->height(), height);
+      QCOMPARE(group->geometry().top(), groups.first()->geometry().top());
+    }
+    widget.close();
+  }
+
+  void oversizedGeometryIsRejectedBeforeMutation() {
+    XFoilAnalysisWidget widget;
+    QVERIFY(widget.setNaca("0012").isOk());
+    const std::string nameBefore{widget.geometry()->name()};
+    const std::size_t pointsBefore = widget.geometry()->pointCount();
+    const auto panelBefore = widget.panelGeometry();
+    QVERIFY(panelBefore.has_value());
+
+    std::vector<xfoil::Point2D> points;
+    points.reserve(597);
+    const double pi = std::acos(-1.0);
+    for (std::size_t index = 0; index < 597; ++index) {
+      const double angle =
+          2.0 * pi * static_cast<double>(index) / 597.0;
+      points.push_back({0.5 + 0.4 * std::cos(angle),
+                        0.06 * std::sin(angle)});
+    }
+    xfoil::geometry::AirfoilGeometry oversized;
+    const auto assigned = oversized.assign("Oversized", points);
+    QVERIFY(assigned.success());
+
+    const auto result = widget.setGeometry(oversized);
+    QVERIFY(result.isErr());
+    QCOMPARE(result.error().category, xfoil::ErrorCategory::capacityExceeded);
+    QCOMPARE(result.error().code,
+             std::string{"analysis.geometryCapacityExceeded"});
+    QVERIFY(result.error().message.find("596") != std::string::npos);
+    QCOMPARE(std::string{widget.geometry()->name()}, nameBefore);
+    QCOMPARE(widget.geometry()->pointCount(), pointsBefore);
+    QVERIFY(widget.panelGeometry().has_value());
+    QCOMPARE(widget.panelGeometry()->points.size(),
+             panelBefore->points.size());
   }
 
   void shellUsesSemanticStructure() {

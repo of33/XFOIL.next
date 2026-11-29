@@ -114,6 +114,15 @@ GuiGeometryDesignWorker::decrementNameVersion() {
   return Result<GeometryDesignWorkerSnapshot>::ok(snapshot());
 }
 
+Result<GeometryDesignWorkerSnapshot>
+GuiGeometryDesignWorker::markClean() {
+  const Result<void> marked = workspace_.markClean();
+  if (marked.isErr()) {
+    return Result<GeometryDesignWorkerSnapshot>::fail(marked.error());
+  }
+  return Result<GeometryDesignWorkerSnapshot>::ok(snapshot());
+}
+
 Result<GeometryDesignWorkerSnapshot> GuiGeometryDesignWorker::apply(
     const GeometryDesignOperation& operation) {
   Result<void> result = Result<void>::ok();

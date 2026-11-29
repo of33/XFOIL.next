@@ -54,6 +54,7 @@ namespace xfoil {
 namespace {
 
 constexpr double kLinearStationEpsilon = 1.0e-5;
+constexpr double kCheckpointEpsilon = 1.0e-12;
 constexpr std::size_t kFortranNameFieldLength = 48;
 constexpr const char* kContext = "geometryDesign";
 
@@ -113,16 +114,27 @@ Error coreError(const core::Error& error) {
                    "The geometry operation failed internally.");
 }
 
+struct CleanCheckpoint {
+  geometry::AirfoilGeometry working;
+  core::geometry_design::GeometryDesignBuffer design;
+  std::optional<FlapHinge> flapHinge;
+  bool symmetry{false};
+  bool internalDesignChanged{false};
+};
+
 struct WorkspaceData {
   geometry::AirfoilGeometry source;
   geometry::AirfoilGeometry working;
   core::geometry_design::GeometryDesignBuffer design;
   std::optional<FlapHinge> flapHinge;
+  std::optional<CleanCheckpoint> checkpoint;
   bool hasSource{false};
   bool symmetry{false};
   bool internalDesignChanged{false};
   bool dirty{false};
 };
+
+bool nearlyEqual(double first, double second) noexcept;
 
 bool equalGeometry(const geometry::AirfoilGeometry& first,
                    const geometry::AirfoilGeometry& second) noexcept {
@@ -135,18 +147,110 @@ bool equalGeometry(const geometry::AirfoilGeometry& first,
     return false;
   }
   for (std::size_t index = 0; index < firstCoordinates.size(); ++index) {
-    if (firstCoordinates[index].x != secondCoordinates[index].x ||
-        firstCoordinates[index].y != secondCoordinates[index].y) {
+    if (!nearlyEqual(firstCoordinates[index].x,
+                     secondCoordinates[index].x) ||
+        !nearlyEqual(firstCoordinates[index].y,
+                     secondCoordinates[index].y)) {
       return false;
     }
   }
   return true;
 }
 
+bool nearlyEqual(double first, double second) noexcept {
+  const double scale =
+      std::max({1.0, std::abs(first), std::abs(second)});
+  return std::abs(first - second) <= kCheckpointEpsilon * scale;
+}
+
+bool equalDoubleVector(const std::vector<double>& first,
+                       const std::vector<double>& second) noexcept {
+  if (first.size() != second.size()) {
+    return false;
+  }
+  for (std::size_t index = 0; index < first.size(); ++index) {
+    if (!nearlyEqual(first[index], second[index])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool equalMetrics(const core::geometry::GeometryMetrics& first,
+                  const core::geometry::GeometryMetrics& second) noexcept {
+  return nearlyEqual(first.sle, second.sle) &&
+         nearlyEqual(first.chord, second.chord) &&
+         nearlyEqual(first.area, second.area) &&
+         nearlyEqual(first.radle, second.radle) &&
+         nearlyEqual(first.angte, second.angte) &&
+         nearlyEqual(first.ei11a, second.ei11a) &&
+         nearlyEqual(first.ei22a, second.ei22a) &&
+         nearlyEqual(first.apx1a, second.apx1a) &&
+         nearlyEqual(first.apx2a, second.apx2a) &&
+         nearlyEqual(first.ei11t, second.ei11t) &&
+         nearlyEqual(first.ei22t, second.ei22t) &&
+         nearlyEqual(first.apx1t, second.apx1t) &&
+         nearlyEqual(first.apx2t, second.apx2t) &&
+         nearlyEqual(first.thick, second.thick) &&
+         nearlyEqual(first.thickX, second.thickX) &&
+         nearlyEqual(first.cambr, second.cambr) &&
+         nearlyEqual(first.cambrX, second.cambrX) &&
+         first.oppositePointFailures == second.oppositePointFailures &&
+         first.lefindFailures == second.lefindFailures;
+}
+
+bool equalDesign(const core::geometry_design::GeometryDesignBuffer& first,
+                 const core::geometry_design::GeometryDesignBuffer& second) {
+  return equalDoubleVector(first.x, second.x) &&
+         equalDoubleVector(first.y, second.y) &&
+         equalDoubleVector(first.s, second.s) &&
+         equalDoubleVector(first.xp, second.xp) &&
+         equalDoubleVector(first.yp, second.yp) &&
+         equalMetrics(first.metrics, second.metrics) &&
+         first.lgSame == second.lgSame && first.lgSym == second.lgSym &&
+         first.xbf == second.xbf && first.ybf == second.ybf &&
+         first.lbFlap == second.lbFlap;
+}
+
+bool equalHinge(const std::optional<FlapHinge>& first,
+                const std::optional<FlapHinge>& second) noexcept {
+  if (first.has_value() != second.has_value()) {
+    return false;
+  }
+  if (!first.has_value()) {
+    return true;
+  }
+  return nearlyEqual(first->x, second->x) &&
+         nearlyEqual(first->y, second->y);
+}
+
+bool equalCheckpoint(const WorkspaceData& data,
+                     const CleanCheckpoint& checkpoint) {
+  return data.symmetry == checkpoint.symmetry &&
+         data.internalDesignChanged == checkpoint.internalDesignChanged &&
+         equalHinge(data.flapHinge, checkpoint.flapHinge) &&
+         equalGeometry(data.working, checkpoint.working) &&
+         equalDesign(data.design, checkpoint.design);
+}
+
+CleanCheckpoint currentCheckpoint(const WorkspaceData& data) {
+  CleanCheckpoint checkpoint;
+  checkpoint.working = data.working;
+  checkpoint.design = data.design;
+  checkpoint.flapHinge = data.flapHinge;
+  checkpoint.symmetry = data.symmetry;
+  checkpoint.internalDesignChanged = data.internalDesignChanged;
+  return checkpoint;
+}
+
+void setCleanCheckpoint(WorkspaceData& data) {
+  data.checkpoint = currentCheckpoint(data);
+  data.dirty = false;
+}
+
 void updateDirty(WorkspaceData& data) noexcept {
-  data.dirty = data.symmetry || data.internalDesignChanged ||
-               data.flapHinge.has_value() ||
-               !equalGeometry(data.working, data.source);
+  data.dirty = !data.checkpoint.has_value() ||
+               !equalCheckpoint(data, *data.checkpoint);
 }
 
 std::string canonicalFortranName(std::string_view text) {
@@ -398,7 +502,7 @@ Result<void> GeometryDesignWorkspace::adopt(
   if (refreshed.isErr()) {
     return refreshed;
   }
-  candidate.dirty = false;
+  setCleanCheckpoint(candidate);
   impl_->state = std::move(candidate);
   return Result<void>::ok();
 }
@@ -444,6 +548,15 @@ bool GeometryDesignWorkspace::isDirty() const noexcept {
   return impl_ != nullptr && impl_->state.dirty;
 }
 
+Result<void> GeometryDesignWorkspace::markClean() {
+  if (!hasGeometry()) {
+    return fail(ErrorCategory::invalidState, "geometryDesign.noGeometry",
+                "No geometry is available.");
+  }
+  setCleanCheckpoint(impl_->state);
+  return Result<void>::ok();
+}
+
 bool GeometryDesignWorkspace::symmetryEnabled() const noexcept {
   return impl_ != nullptr && impl_->state.symmetry;
 }
@@ -470,7 +583,7 @@ Result<void> GeometryDesignWorkspace::resetToSource() {
   if (refreshed.isErr()) {
     return refreshed;
   }
-  candidate.dirty = false;
+  setCleanCheckpoint(candidate);
   impl_->state = std::move(candidate);
   return Result<void>::ok();
 }

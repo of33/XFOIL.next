@@ -40,11 +40,14 @@
 class QAction;
 class QCloseEvent;
 class QMenu;
+class QPushButton;
 class QSettings;
 class QTabWidget;
+class QWidget;
 
 namespace xfoil::gui {
 class XFoilAnalysisWidget;
+class XFoilGeometryDesignWidget;
 }
 
 namespace xfoil::gui::app {
@@ -107,6 +110,10 @@ class MainWindow : public QMainWindow {
   void removeRecentFile(const QString& path);
   void showAbout();
   void schedulePendingCloseCheck();
+  void createTransferBar();
+  void updateTransferActions();
+  void transferToGeometryDesign();
+  void transferToAnalysis();
 
   [[nodiscard]]
   std::optional<QString> chooseFile(
@@ -127,6 +134,9 @@ class MainWindow : public QMainWindow {
   Dependencies dependencies_;
   QTabWidget* workflowTabs_{};
   XFoilAnalysisWidget* widget_{};
+  XFoilGeometryDesignWidget* geometryWidget_{};
+  QPushButton* editInGeometryDesignButton_{};
+  QPushButton* useInAnalysisButton_{};
   QAction* loadAirfoilAction_{};
   QAction* saveAirfoilAction_{};
   QAction* exportDxfAction_{};

@@ -46,6 +46,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPalette>
+#include <QPushButton>
 #include <QSettings>
 #include <QStatusBar>
 #include <QTabWidget>
@@ -58,6 +59,7 @@
 #include "xfoil/PolarData.h"
 #include "qcustomplot.h"
 #include "xfoil/gui/XFoilAnalysisWidget.h"
+#include "xfoil/gui/XFoilGeometryDesignWidget.h"
 
 namespace xfoil::gui::app {
 namespace {
@@ -258,11 +260,20 @@ MainWindow::MainWindow(Dependencies dependencies, QWidget* parent)
   workflowTabs_ = new QTabWidget(this);
   workflowTabs_->setObjectName(QStringLiteral("workflowTabs"));
   widget_ = new XFoilAnalysisWidget(workflowTabs_);
-  // Each future workflow page owns its widget and session. This shell exposes
-  // only the Analysis page.
+  geometryWidget_ = new XFoilGeometryDesignWidget(workflowTabs_);
   workflowTabs_->addTab(widget_, QStringLiteral("Analysis"));
+  workflowTabs_->addTab(geometryWidget_, QStringLiteral("Geometry Design"));
   workflowTabs_->setCurrentIndex(0);
   setCentralWidget(workflowTabs_);
+  createTransferBar();
+  connect(workflowTabs_, &QTabWidget::currentChanged, this, [this](int) {
+    updateTransferActions();
+  });
+  connect(geometryWidget_,
+          &XFoilGeometryDesignWidget::statusMessageChanged, this,
+          [this](const QString& message) {
+            statusBar()->showMessage(message);
+          });
 
   connect(widget_, &XFoilAnalysisWidget::airfoilImportRequested, this,
           [this]() { openFileDialog(); });
@@ -487,6 +498,130 @@ void MainWindow::updateAppActions() {
   exportPlotPngAction_->setEnabled(activePlot);
   exportPlotPdfAction_->setEnabled(activePlot);
   exportPlotSvgAction_->setEnabled(activePlot);
+  updateTransferActions();
+}
+
+void MainWindow::createTransferBar() {
+  auto* bar = new QWidget(workflowTabs_);
+  bar->setObjectName(QStringLiteral("transferBar"));
+  auto* layout = new QHBoxLayout(bar);
+  layout->setContentsMargins(4, 0, 4, 0);
+  layout->setSpacing(4);
+
+  editInGeometryDesignButton_ =
+      new QPushButton(QStringLiteral("Edit in Geometry Design"), bar);
+  editInGeometryDesignButton_->setObjectName(
+      QStringLiteral("editInGeometryDesignButton"));
+  editInGeometryDesignButton_->setAutoDefault(false);
+  useInAnalysisButton_ =
+      new QPushButton(QStringLiteral("Use in Analysis"), bar);
+  useInAnalysisButton_->setObjectName(
+      QStringLiteral("useInAnalysisButton"));
+  useInAnalysisButton_->setAutoDefault(false);
+  layout->addWidget(editInGeometryDesignButton_);
+  layout->addWidget(useInAnalysisButton_);
+
+  connect(editInGeometryDesignButton_, &QPushButton::clicked, this,
+          [this](bool) { transferToGeometryDesign(); });
+  connect(useInAnalysisButton_, &QPushButton::clicked, this,
+          [this](bool) { transferToAnalysis(); });
+  workflowTabs_->setCornerWidget(bar, Qt::TopRightCorner);
+  useInAnalysisButton_->hide();
+}
+
+void MainWindow::updateTransferActions() {
+  if (editInGeometryDesignButton_ == nullptr ||
+      useInAnalysisButton_ == nullptr || workflowTabs_ == nullptr) {
+    return;
+  }
+  const bool onAnalysis = workflowTabs_->currentWidget() == widget_;
+  const bool onGeometryDesign =
+      workflowTabs_->currentWidget() == geometryWidget_;
+  editInGeometryDesignButton_->setVisible(onAnalysis);
+  useInAnalysisButton_->setVisible(onGeometryDesign);
+  editInGeometryDesignButton_->setEnabled(
+      onAnalysis && widget_ != nullptr && widget_->geometry().has_value() &&
+      !widget_->isRunning());
+  useInAnalysisButton_->setEnabled(
+      onGeometryDesign && geometryWidget_ != nullptr &&
+      geometryWidget_->hasGeometry() && !geometryWidget_->isBusy());
+}
+
+void MainWindow::transferToGeometryDesign() {
+  const std::optional<geometry::AirfoilGeometry> geometry =
+      widget_->geometry();
+  if (!geometry.has_value()) {
+    showError(QStringLiteral("Transfer to Geometry Design"),
+              QStringLiteral("Analysis has no geometry to transfer."));
+    return;
+  }
+  if (widget_->isRunning()) {
+    showError(QStringLiteral("Transfer to Geometry Design"),
+              QStringLiteral("Analysis is running; wait for it to finish "
+                             "before transferring."));
+    return;
+  }
+  if (geometryWidget_->hasGeometry() && geometryWidget_->isDirty() &&
+      !confirm(QStringLiteral("Replace Geometry Design"),
+               QStringLiteral("The Geometry Design workspace has unsaved "
+                              "changes. Replace it with the Analysis "
+                              "geometry?"))) {
+    return;
+  }
+  if (const Result<void> result = geometryWidget_->setGeometry(*geometry);
+      result.isErr()) {
+    showError(QStringLiteral("Transfer to Geometry Design"),
+              QString::fromStdString(result.error().message));
+    return;
+  }
+  workflowTabs_->setCurrentWidget(geometryWidget_);
+  statusBar()->showMessage(QStringLiteral("Analysis geometry transferred to "
+                                          "Geometry Design"));
+  updateAppActions();
+}
+
+void MainWindow::transferToAnalysis() {
+  if (geometryWidget_ == nullptr || !geometryWidget_->hasGeometry()) {
+    showError(QStringLiteral("Transfer to Analysis"),
+              QStringLiteral("Geometry Design has no geometry to transfer."));
+    return;
+  }
+  if (geometryWidget_->isBusy()) {
+    showError(QStringLiteral("Transfer to Analysis"),
+              QStringLiteral("Geometry Design is busy; wait for the active "
+                             "operation to finish."));
+    return;
+  }
+  const GeometryDesignOutput output = geometryWidget_->output();
+  const bool hasResults = widget_->hasCurrentCp() ||
+                          widget_->currentOperatingPoint().has_value() ||
+                          widget_->currentSequence().has_value();
+  if (hasResults &&
+      !confirm(QStringLiteral("Replace Analysis"),
+               QStringLiteral("The Geometry Design geometry will replace the "
+                              "Analysis geometry and invalidate its current "
+                              "results. Comparison Polars are preserved. "
+                              "Continue?"))) {
+    return;
+  }
+  const Result<void> applied =
+      widget_->applyImportedGeometry(output.geometry, false);
+  if (applied.isErr()) {
+    showError(QStringLiteral("Transfer to Analysis"),
+              QString::fromStdString(applied.error().message));
+    return;
+  }
+  const Result<void> marked = geometryWidget_->markTransferredClean();
+  if (marked.isErr()) {
+    showError(QStringLiteral("Transfer to Analysis"),
+              QStringLiteral("The geometry was transferred, but Geometry "
+                             "Design could not be marked clean: ") +
+                  QString::fromStdString(marked.error().message));
+  }
+  workflowTabs_->setCurrentWidget(widget_);
+  statusBar()->showMessage(QStringLiteral("Geometry Design transferred to "
+                                          "Analysis"));
+  updateAppActions();
 }
 
 void MainWindow::updateRecentMenu() {

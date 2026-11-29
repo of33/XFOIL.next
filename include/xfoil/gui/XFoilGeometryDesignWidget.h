@@ -32,8 +32,10 @@
 
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 
+#include <QString>
 #include <QWidget>
 
 #include "xfoil/GeometryDesignWorkspace.h"
@@ -77,6 +79,17 @@ class XFOIL_GUI_API XFoilGeometryDesignWidget : public QWidget {
   [[nodiscard]]
   bool isDirty() const noexcept;
 
+  // True while one worker mutation or report is active. The host must not
+  // transfer a geometry snapshot while the workspace is busy.
+  [[nodiscard]]
+  bool isBusy() const noexcept;
+
+  // Clears the dirty flag after the host has successfully transferred the
+  // current output. Geometry, source, name, hinge metadata and reports remain
+  // unchanged. A rejected or failed transfer must not call this method.
+  [[nodiscard]]
+  Result<void> markTransferredClean();
+
   // Programmatic NAME/NINC/NDEC passthrough matching the name editor. A
   // success changes only the working name and leaves source coordinates
   // unchanged; the name difference is part of the dirty state.
@@ -98,6 +111,14 @@ class XFOIL_GUI_API XFoilGeometryDesignWidget : public QWidget {
   void setShowSourceAirfoil(bool visible);
   [[nodiscard]]
   bool showSourceAirfoil() const;
+
+  // Last operation/status text. Hosts normally display this through
+  // statusMessageChanged() in their own status area.
+  [[nodiscard]]
+  QString statusMessage() const;
+
+ signals:
+  void statusMessageChanged(const QString& message);
 
  protected:
   void showEvent(QShowEvent* event) override;

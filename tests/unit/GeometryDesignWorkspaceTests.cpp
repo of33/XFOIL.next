@@ -748,6 +748,118 @@ TEST(unit, GeometryDesignWorkspaceTsetRejectsCamberTargetOnSymmetric) {
   CHECK_FALSE(workspace.isDirty());
 }
 
+TEST(unit, GeometryDesignWorkspaceMarkCleanCheckpointTracksExactState) {
+  GeometryDesignWorkspace empty;
+  const Result<void> noGeometry = empty.markClean();
+  CHECK(noGeometry.isErr());
+  if (noGeometry.isErr()) {
+    CHECK_EQ(noGeometry.error().code,
+             std::string{"geometryDesign.noGeometry"});
+  }
+
+  const AirfoilGeometry source = makeNaca(2412);
+  GeometryDesignWorkspace workspace;
+  CHECK(workspace.adopt(source).isOk());
+  CHECK_FALSE(workspace.isDirty());
+
+  CHECK(workspace.translate(0.25, 0.0).isOk());
+  CHECK(workspace.isDirty());
+  const AirfoilGeometry sourceBefore = workspace.sourceGeometry();
+  const AirfoilGeometry workingBefore = workspace.workingGeometry();
+  CHECK(workspace.markClean().isOk());
+  CHECK_FALSE(workspace.isDirty());
+  CHECK(equalCoordinates(workspace.sourceGeometry(), sourceBefore));
+  CHECK(equalCoordinates(workspace.workingGeometry(), workingBefore));
+  CHECK(equalCoordinates(workspace.sourceGeometry(), source));
+
+  // No-op and value-preserving operations stay clean.
+  CHECK(workspace.translate(0.0, 0.0).isOk());
+  CHECK_FALSE(workspace.isDirty());
+  const std::string currentName{workspace.workingGeometry().name()};
+  CHECK(workspace.setName(currentName).isOk());
+  CHECK_FALSE(workspace.isDirty());
+  CHECK(workspace.setName("Checkpoint name change").isOk());
+  CHECK(workspace.isDirty());
+  CHECK(workspace.setName(currentName).isOk());
+  CHECK_FALSE(workspace.isDirty());
+
+  // A real change becomes clean again only after an exact inverse.
+  CHECK(workspace.translate(0.25, 0.0).isOk());
+  CHECK(workspace.isDirty());
+  CHECK(workspace.translate(-0.25, 0.0).isOk());
+  CHECK_FALSE(workspace.isDirty());
+
+  // A later markClean() moves the checkpoint to the new state.
+  CHECK(workspace.translate(0.25, 0.0).isOk());
+  CHECK(workspace.isDirty());
+  CHECK(workspace.markClean().isOk());
+  CHECK_FALSE(workspace.isDirty());
+  CHECK(workspace.translate(-0.25, 0.0).isOk());
+  CHECK(workspace.isDirty());
+  CHECK(workspace.translate(0.25, 0.0).isOk());
+  CHECK_FALSE(workspace.isDirty());
+
+  // A failed operation does not replace the checkpoint.
+  CHECK(workspace.translate(std::numeric_limits<double>::quiet_NaN(), 0.0)
+            .isErr());
+  CHECK_FALSE(workspace.isDirty());
+  CHECK(equalCoordinates(workspace.sourceGeometry(), source));
+}
+
+TEST(unit, GeometryDesignWorkspaceMarkCleanCheckpointIncludesHingeAndSint) {
+  const AirfoilGeometry source = makeNaca(2412);
+  GeometryDesignWorkspace workspace;
+  CHECK(workspace.adopt(source).isOk());
+  CHECK(workspace.deflectFlap(0.7, 0.0, 10.0).isOk());
+  CHECK(workspace.isDirty());
+  const AirfoilGeometry sourceBefore = workspace.sourceGeometry();
+  const AirfoilGeometry workingBefore = workspace.workingGeometry();
+  const FlapHinge hingeBefore = *workspace.flapHinge();
+
+  CHECK(workspace.markClean().isOk());
+  CHECK_FALSE(workspace.isDirty());
+  CHECK(equalCoordinates(workspace.sourceGeometry(), sourceBefore));
+  CHECK(equalCoordinates(workspace.workingGeometry(), workingBefore));
+  CHECK(workspace.flapHinge().has_value());
+  CHECK_EQ(workspace.flapHinge()->x, hingeBefore.x);
+  CHECK_EQ(workspace.flapHinge()->y, hingeBefore.y);
+
+  CHECK(workspace.translate(0.0, 0.0).isOk());
+  CHECK_FALSE(workspace.isDirty());
+
+  // SINT changes the private parameterization and therefore the checkpoint
+  // comparison, even when the public coordinates are unchanged.
+  CHECK(workspace.resplineArcLength().isOk());
+  CHECK(workspace.isDirty());
+
+  // Reset uses the still-unchanged source, not the transferred checkpoint.
+  CHECK(workspace.resetToSource().isOk());
+  CHECK_FALSE(workspace.isDirty());
+  CHECK(equalCoordinates(workspace.workingGeometry(), source));
+  CHECK(equalCoordinates(workspace.sourceGeometry(), source));
+  CHECK_FALSE(workspace.flapHinge().has_value());
+  CHECK(workspace.translate(0.25, 0.0).isOk());
+  CHECK(workspace.isDirty());
+  CHECK(workspace.resetToSource().isOk());
+  CHECK_FALSE(workspace.isDirty());
+  CHECK(equalCoordinates(workspace.workingGeometry(), source));
+}
+
+TEST(unit, GeometryDesignWorkspaceFailedOperationKeepsCleanCheckpoint) {
+  const AirfoilGeometry source = makeNaca(12);
+  GeometryDesignWorkspace workspace;
+  CHECK(workspace.adopt(source).isOk());
+  CHECK(workspace.markClean().isOk());
+  CHECK_FALSE(workspace.isDirty());
+
+  const Result<void> failed = workspace.setThicknessCamberTargets(
+      0.15, 0.03, xfoil::QuestionableInputPolicy::accept);
+  CHECK(failed.isErr());
+  CHECK_FALSE(workspace.isDirty());
+  CHECK(equalCoordinates(workspace.workingGeometry(), source));
+  CHECK(equalCoordinates(workspace.sourceGeometry(), source));
+}
+
 TEST(unit, GeometryDesignWorkspaceTsetPolicyIsExplicitAndStateless) {
   const AirfoilGeometry source = makeNaca(2412);
   GeometryDesignWorkspace workspace;

@@ -185,6 +185,13 @@ class XFOIL_API GeometryDesignWorkspace {
   [[nodiscard]]
   bool isDirty() const noexcept;
 
+  // Host transfer commit. Clears only the dirty flag after an external
+  // consumer has accepted the current working geometry. Geometry, source,
+  // name, hinge metadata and reports remain unchanged; the next mutation
+  // re-evaluates dirty state normally.
+  [[nodiscard]]
+  Result<void> markClean();
+
   [[nodiscard]]
   bool symmetryEnabled() const noexcept;
 

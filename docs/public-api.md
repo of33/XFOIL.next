@@ -113,11 +113,12 @@ if (rotated.isOk()) {
 ```
 
 The source geometry is an owning copy of the last successfully adopted
-geometry. The working geometry is an independent copy with its own private
-spline and GDES state. `workingGeometry()` returns an owning value; the
-workspace does not expose mutable internal buffers, core types or session
-types. `sourceGeometry()` returns a const view that remains valid while the
-workspace exists.
+geometry. It remains the reset target for `resetToSource()` even after a
+successful external transfer. The working geometry is an independent copy
+with its own private spline and GDES state. `workingGeometry()` returns an
+owning value; the workspace does not expose mutable internal buffers, core
+types or session types. `sourceGeometry()` returns a const view that remains
+valid while the workspace exists.
 
 `adopt()` copies the supplied `AirfoilGeometry`, including its name and
 coordinate order. It does not normalize, reorient, close the trailing edge,
@@ -130,6 +131,20 @@ private design-state marker such as a successful `resplineArcLength()`.
 Queries, reports and failed operations do not make the workspace dirty; a
 value-preserving geometry operation does not clear an earlier private SINT
 change.
+
+`markClean()` is the explicit host-transfer commit. It records the current
+complete dirty-relevant workspace state as the clean checkpoint: working
+geometry including its name, symmetry, optional hinge metadata, and the
+private design/SINT state. The source geometry is not changed and remains the
+reset target. Reports, plot axes, view options, widget state and worker state
+are not part of the checkpoint. A successful inverse operation can therefore
+become clean again only when the complete checkpoint state matches; a
+rejected or failed transfer must not call `markClean()`.
+
+`sourceGeometry()` and the clean checkpoint have different roles:
+
+- Source geometry: target of `resetToSource()`; unchanged by `markClean()`.
+- Clean checkpoint: last workspace state successfully transferred to Analysis.
 
 `resetToSource()` atomically rebuilds the working geometry and all private
 spline/metric state from the source. It clears the symmetry flag, the
@@ -908,27 +923,36 @@ auto renamed = design.setName("NACA 0012 modified");
 ```
 
 It is an embeddable `QWidget` with one worker thread and one canonical
-`GeometryDesignWorkspace` owned by that worker. It has no analysis session,
-no file I/O and no MainWindow integration. Construction is cheap; the worker
-thread is started by the widget and stopped by its destructor. The public
-methods are thread-affine: call them on the widget's owning thread. If a
-mutation or report is active, a synchronous public call returns
-`gui.busy`; no second job is queued or run concurrently.
+`GeometryDesignWorkspace` owned by that worker. It has no direct analysis
+session and no file I/O; the host owns any Analysis transfer. Construction is
+cheap; the worker thread is started by the widget and stopped by its
+destructor. The public methods are thread-affine: call them on the widget's
+owning thread. If a mutation or report is active, a synchronous public call
+returns `gui.busy`; no second job is queued or run concurrently.
+`isBusy()` exposes that state for host transfer decisions.
 
 `setGeometry` takes and owns an `AirfoilGeometry` value through the worker's
 workspace adoption path; a success leaves source and working geometry equal.
 `hasGeometry()`, `geometry()`, `output()` and `isDirty()` are snapshot
-queries. `resetToSource()` is an atomic source reset without a dialog or
-operation start. `setName()`, `incrementNameVersion()` and
-`decrementNameVersion()` change only the working name. A name difference
-participates in the dirty state; no coordinate is changed by a name
-operation.
+queries. `isBusy()` reports an active mutation or report.
+`markTransferredClean()` records the current complete dirty-relevant
+workspace state as the clean checkpoint only after a host transfer has
+succeeded; a rejected transfer leaves the checkpoint and dirty state
+unchanged. `resetToSource()` is an atomic source reset without a dialog or
+operation start; it reconstructs the private state from the unchanged source
+and installs a new clean source checkpoint. `setName()`,
+`incrementNameVersion()` and `decrementNameVersion()` change only the working
+name. A name difference participates in the dirty state; no coordinate is
+changed by a name operation.
 
 The widget operations UI exposes `Transform`, `Shape`, `Flap`, `Refinement`
-and `Reports` in separate, equal-width and equal-height framed groups in one
-horizontal row, analogous to the Analysis widget groups. There is no tab
-widget or local scroll area in the upper operations area; all five frames are
-visible at the minimum widget size. Flap has one operation and therefore shows
+and `Reports` in separate, equally stretched and equal-height framed groups
+in one horizontal row, analogous to the Analysis widget groups. The frames
+expand with the host width instead of staying at a fixed maximum. The
+operation surface uses the Analysis-style light-gray area (`#ececec`) with
+light operation frames (`#fbfbfb`). There is no tab widget or local scroll
+area in the upper operations area; all five frames are visible at the minimum
+widget size. Flap has one operation and therefore shows
 a read-only white field with a thin border instead of a one-entry drop-down.
 Numeric fields use the host `QLocale` decimal separator and validators, as in
 the Analysis widget. The working point count, state, reset and
@@ -950,7 +974,8 @@ Ctrl+right-click toggles the sample markers, matching the Analysis plots. The `R
 `Center point` and `Bending properties` reports into the adjacent report
 panel; that panel contains no editable fields. The center-point report
 requires explicit `x/c` and `y/t` inputs. The current operation status is
-shown in one footer label at the bottom of the widget.
+reported through `statusMessageChanged()` and `statusMessage()` so the host
+can show it in its own status bar; the widget has no internal footer label.
 
 The TSET operation (`setThicknessCamberTargets`) first uses the workspace
 reject policy. If the canonical check returns
@@ -975,11 +1000,19 @@ or dirty state. Hinge metadata from `GeometryDesignOutput` is rendered when
 present. Pan, wheel zoom and right-click fit use the shared plot interaction
 contract.
 
-GDES-5 has no Analysis transfer, MainWindow GDES tab, CAMB/MDES/QDES,
-preview/undo, cursor operations, file I/O or packaging. Construction, host
-integration, widget tutorials and file/dialog adapters remain outside the
-public library documentation. The library and session API above remains the
-supported non-GUI embedding surface.
+GDES-6 adds explicit host transfer between Analysis and Geometry Design. The
+host takes an owning `output()` snapshot, rejects a transfer while Analysis is
+busy, preserves comparison polars, repanels with the current Analysis options,
+and only calls `markTransferredClean()` after the atomic Analysis replacement
+succeeds. Analysis input is limited to 596 unpaneled points; a larger GDES
+geometry returns `analysis.geometryCapacityExceeded` without changing either
+workflow. Hinge metadata remains a GDES value and is not transferred. The
+host preserves the exact GDES name. No transfer starts automatically.
+CAMB/MDES/QDES, preview/undo, cursor operations, file I/O and packaging remain
+outside this slice. Construction, host integration, widget tutorials and
+file/dialog adapters remain outside the public library documentation. The
+library and session API above remains the supported non-GUI embedding
+surface.
 
 ## Minimal example
 

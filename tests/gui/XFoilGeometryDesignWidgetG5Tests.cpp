@@ -37,7 +37,9 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QCoreApplication>
+#include <QColor>
 #include <QLineEdit>
+#include <QPalette>
 #include <QLocale>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -104,7 +106,7 @@ QPushButton* button(XFoilGeometryDesignWidget& widget, const char* name) {
 }
 
 QString status(XFoilGeometryDesignWidget& widget) {
-  return child<QLabel>(widget, "geometryDesignStatusLabel")->text();
+  return widget.statusMessage();
 }
 
 bool waitStatus(XFoilGeometryDesignWidget& widget,
@@ -260,8 +262,24 @@ class XFoilGeometryDesignWidgetG5Tests : public QObject {
     QVERIFY(widget.findChild<QWidget*>(
                 QStringLiteral("operationsRow")) != nullptr);
     QCOMPARE(widget.minimumSize(), QSize(960, 620));
+    QFrame* workspacePanel = child<QFrame>(widget, "workspacePanel");
+    QVERIFY(workspacePanel->autoFillBackground());
+    QCOMPARE(workspacePanel->palette().color(QPalette::Window),
+             QColor(QStringLiteral("#ececec")));
+    for (QGroupBox* frame : frames) {
+      QVERIFY(frame->autoFillBackground());
+      QCOMPARE(frame->palette().color(QPalette::Window),
+               QColor(QStringLiteral("#fbfbfb")));
+    }
     QVERIFY(field(widget, "translateDxEdit")->maximumWidth() <= 95);
     QVERIFY(button(widget, "transformApplyButton")->maximumWidth() <= 64);
+    QVERIFY(child<QComboBox>(widget, "transformOperationCombo")
+                ->maximumWidth() > 1000);
+    for (QGroupBox* frame : frames) {
+      QVERIFY(frame->sizePolicy().horizontalPolicy() ==
+              QSizePolicy::Expanding);
+      QVERIFY(frame->maximumWidth() > 1000);
+    }
     QVERIFY(child<QFrame>(widget, "reportPanel")
                 ->styleSheet()
                 .contains(QStringLiteral("#f4f4f4")));
@@ -274,6 +292,40 @@ class XFoilGeometryDesignWidgetG5Tests : public QObject {
     QVERIFY(pageIsEmpty(widget, "bendingReportEmpty"));
     QVERIFY(child<QCPGraph>(widget, "cornerAnglesCurve")->dataCount() == 0);
     QVERIFY(child<QCPGraph>(widget, "curvatureCurve")->dataCount() == 0);
+  }
+
+  void operationFramesExpandWithWidgetWidth() {
+    XFoilGeometryDesignWidget widget;
+    QVERIFY(widget.setGeometry(naca2412()).isOk());
+    widget.resize(960, 620);
+    widget.show();
+    QCoreApplication::processEvents();
+    const QList<QGroupBox*> frames = widget.findChildren<QGroupBox*>();
+    QCOMPARE(frames.size(), 5);
+    QList<int> narrow;
+    for (QGroupBox* frame : frames) {
+      narrow.push_back(frame->width());
+    }
+    const int comboWidth =
+        child<QComboBox>(widget, "transformOperationCombo")->width();
+    const int applyWidth =
+        button(widget, "transformApplyButton")->width();
+    widget.resize(1280, 720);
+    QCoreApplication::processEvents();
+    for (int index = 0; index < frames.size(); ++index) {
+      QVERIFY(frames.at(index)->width() > narrow.at(index));
+    }
+    QVERIFY(child<QComboBox>(widget, "transformOperationCombo")->width() >
+            comboWidth);
+    QCOMPARE(button(widget, "transformApplyButton")->width(), applyWidth);
+    QWidget* operationsRow = child<QWidget>(widget, "operationsRow");
+    const int rowWidth = operationsRow->width();
+    const int frameWidth = frames.first()->width();
+    widget.resize(1600, 720);
+    QCoreApplication::processEvents();
+    QVERIFY(operationsRow->width() > rowWidth);
+    QVERIFY(frames.first()->width() > frameWidth);
+    widget.close();
   }
 
   void firstShowFitsProportionalScale() {

@@ -125,6 +125,8 @@ class GuiGeometryDesignWorker : public QObject {
   Result<GeometryDesignWorkerSnapshot> incrementNameVersion();
   [[nodiscard]]
   Result<GeometryDesignWorkerSnapshot> decrementNameVersion();
+  [[nodiscard]]
+  Result<GeometryDesignWorkerSnapshot> markClean();
 
   [[nodiscard]]
   Result<GeometryDesignWorkerSnapshot> apply(

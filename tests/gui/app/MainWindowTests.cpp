@@ -22,8 +22,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // File: tests/gui/app/MainWindowTests.cpp
-// Thin-shell tests: one Analysis workflow page, app actions, file adapter
-// use, settings, recent files, About and deferred close with cancellation.
+// Thin-shell tests: Analysis and Geometry Design workflow pages, explicit
+// host transfer, app actions, file adapter use, settings, recent files, About
+// and deferred close with cancellation.
 
 #include <QAction>
 #include <QApplication>
@@ -46,21 +47,30 @@
 #include <QScrollArea>
 #include <QSignalSpy>
 #include <QSplitter>
+#include <QStatusBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QtTest/QTest>
+
+#include <cmath>
+#include <vector>
 
 #include "app/AppIcon.h"
 #include "app/MainWindow.h"
 #include "app/ProductInfo.h"
 #include "qcustomplot.h"
 #include "xfoil/gui/XFoilAnalysisWidget.h"
+#include "xfoil/gui/XFoilGeometryDesignWidget.h"
+#include "xfoil/geometry/AirfoilGeometry.h"
+#include "xfoil/PolarData.h"
 
 namespace {
 
 using xfoil::gui::XFoilAnalysisWidget;
+using xfoil::gui::XFoilGeometryDesignWidget;
 using xfoil::gui::app::MainWindow;
+using xfoil::geometry::AirfoilGeometry;
 
 QTabWidget* workflowTabs(MainWindow& window) {
   return qobject_cast<QTabWidget*>(window.centralWidget());
@@ -70,6 +80,30 @@ XFoilAnalysisWidget* analysisWidget(MainWindow& window) {
   QTabWidget* tabs = workflowTabs(window);
   return tabs == nullptr ? nullptr
                          : qobject_cast<XFoilAnalysisWidget*>(tabs->widget(0));
+}
+
+XFoilGeometryDesignWidget* geometryDesignWidget(MainWindow& window) {
+  QTabWidget* tabs = workflowTabs(window);
+  return tabs == nullptr
+             ? nullptr
+             : qobject_cast<XFoilGeometryDesignWidget*>(tabs->widget(1));
+}
+
+AirfoilGeometry ellipticalGeometry(std::string name, std::size_t count) {
+  std::vector<xfoil::Point2D> points;
+  points.reserve(count);
+  const double pi = std::acos(-1.0);
+  for (std::size_t index = 0; index < count; ++index) {
+    const double angle =
+        2.0 * pi * static_cast<double>(index) / static_cast<double>(count);
+    points.push_back({0.5 + 0.4 * std::cos(angle),
+                      0.06 * std::sin(angle)});
+  }
+  AirfoilGeometry geometry;
+  const auto assigned = geometry.assign(name, points);
+  Q_ASSERT(assigned.success());
+  (void)assigned;
+  return geometry;
 }
 
 struct Harness {
@@ -185,16 +219,23 @@ class MainWindowTests : public QObject {
     auto* tabs = workflowTabs(window);
     QVERIFY(tabs != nullptr);
     QCOMPARE(tabs->objectName(), QStringLiteral("workflowTabs"));
-    QCOMPARE(tabs->count(), 1);
+    QCOMPARE(tabs->count(), 2);
     QCOMPARE(tabs->currentIndex(), 0);
     QCOMPARE(tabs->tabText(0), QStringLiteral("Analysis"));
+    QCOMPARE(tabs->tabText(1), QStringLiteral("Geometry Design"));
     QVERIFY(tabs->isTabVisible(0));
+    QVERIFY(tabs->isTabVisible(1));
     QVERIFY(!tabs->tabsClosable());
     auto* widget = analysisWidget(window);
+    auto* design = geometryDesignWidget(window);
     QVERIFY(widget != nullptr);
+    QVERIFY(design != nullptr);
     QCOMPARE(tabs->widget(0), widget);
+    QCOMPARE(tabs->widget(1), design);
     QVERIFY(tabs->isAncestorOf(widget));
+    QVERIFY(tabs->isAncestorOf(design));
     QCOMPARE(window.findChildren<XFoilAnalysisWidget*>().size(), 1);
+    QCOMPARE(window.findChildren<XFoilGeometryDesignWidget*>().size(), 1);
     const QIcon productIcon = xfoil::gui::app::applicationIcon();
     QVERIFY(!productIcon.isNull());
     QVERIFY(!window.windowIcon().isNull());
@@ -295,7 +336,7 @@ class MainWindowTests : public QObject {
     QVERIFY(window.close());
   }
 
-  void workflowTabsOwnSingleAnalysisPageAndKeepLayout() {
+  void workflowTabsOwnAnalysisAndGeometryDesignPages() {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     QPointer<XFoilAnalysisWidget> guard;
@@ -306,16 +347,22 @@ class MainWindowTests : public QObject {
       MainWindow window(harness.dependencies());
       auto* tabs = workflowTabs(window);
       auto* widget = analysisWidget(window);
+      auto* design = geometryDesignWidget(window);
       QVERIFY(tabs != nullptr);
       QVERIFY(widget != nullptr);
+      QVERIFY(design != nullptr);
       QCOMPARE(tabs->parentWidget(), &window);
       QCOMPARE(tabs->widget(0), widget);
+      QCOMPARE(tabs->widget(1), design);
       QVERIFY(tabs->isAncestorOf(widget));
-      QCOMPARE(tabs->count(), 1);
+      QVERIFY(tabs->isAncestorOf(design));
+      QCOMPARE(tabs->count(), 2);
       QCOMPARE(tabs->currentWidget(), widget);
       QCOMPARE(window.findChildren<XFoilAnalysisWidget*>().size(), 1);
+      QCOMPARE(window.findChildren<XFoilGeometryDesignWidget*>().size(), 1);
       QCOMPARE(window.minimumSize(), QSize(1280, 720));
       QCOMPARE(widget->minimumSize(), QSize(960, 620));
+      QCOMPARE(design->minimumSize(), QSize(960, 620));
       QVERIFY(widget->findChild<QWidget*>("definitionsFrame") != nullptr);
       QVERIFY(widget->findChild<QWidget*>("resultsColumn") != nullptr);
       QVERIFY(window.findChild<QScrollArea*>("definitionsScrollArea") !=
@@ -327,6 +374,7 @@ class MainWindowTests : public QObject {
       QCoreApplication::processEvents();
       QVERIFY(tabs->isVisible());
       QVERIFY(widget->isVisible());
+      QVERIFY(!design->isVisible());
       QVERIFY(widget->width() >= widget->minimumWidth());
       QVERIFY(widget->height() >= widget->minimumHeight());
       auto* splitter = widget->findChild<QSplitter*>("mainSplitter");
@@ -339,6 +387,237 @@ class MainWindowTests : public QObject {
       QVERIFY(window.close());
     }
     QVERIFY(guard.isNull());
+  }
+
+  void analysisToGeometryDesignTransferUsesOwningCopy() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Harness harness;
+    harness.settingsFile = directory.filePath(QStringLiteral("settings.ini"));
+    MainWindow window(harness.dependencies());
+    window.show();
+    QCoreApplication::processEvents();
+    auto* analysis = analysisWidget(window);
+    auto* design = geometryDesignWidget(window);
+    auto* tabs = workflowTabs(window);
+    QVERIFY(analysis != nullptr);
+    QVERIFY(design != nullptr);
+    QVERIFY(tabs != nullptr);
+    QVERIFY(analysis->setNaca("2412").isOk());
+
+    auto* edit = window.findChild<QPushButton*>(
+        QStringLiteral("editInGeometryDesignButton"));
+    QVERIFY(edit != nullptr);
+    QVERIFY(edit->isVisible());
+    QTest::mouseClick(edit, Qt::LeftButton);
+    QCOMPARE(tabs->currentWidget(), design);
+    QVERIFY(design->hasGeometry());
+    QCOMPARE(QString::fromStdString(std::string(design->geometry()->name())),
+             QStringLiteral("NACA 2412"));
+    QVERIFY(!design->isDirty());
+    QVERIFY(window.statusBar()->currentMessage().contains(
+        QStringLiteral("Analysis geometry transferred")));
+
+    QVERIFY(design->setName("Changed").isOk());
+    QCOMPARE(QString::fromStdString(std::string(analysis->geometry()->name())),
+             QStringLiteral("NACA 2412"));
+    QVERIFY(design->isDirty());
+
+    tabs->setCurrentWidget(analysis);
+    QCoreApplication::processEvents();
+    harness.confirmAnswer = false;
+    QTest::mouseClick(edit, Qt::LeftButton);
+    QVERIFY(harness.confirmCalls >= 1);
+    QCOMPARE(QString::fromStdString(std::string(design->geometry()->name())),
+             QStringLiteral("Changed"));
+
+    harness.confirmAnswer = true;
+    QTest::mouseClick(edit, Qt::LeftButton);
+    QCOMPARE(tabs->currentWidget(), design);
+    QCOMPARE(QString::fromStdString(std::string(design->geometry()->name())),
+             QStringLiteral("NACA 2412"));
+    QVERIFY(!design->isDirty());
+    QVERIFY(window.close());
+  }
+
+  void geometryDesignToAnalysisRepanelsAndCleansOnlyAfterSuccess() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Harness harness;
+    harness.settingsFile = directory.filePath(QStringLiteral("settings.ini"));
+    MainWindow window(harness.dependencies());
+    window.show();
+    QCoreApplication::processEvents();
+    auto* analysis = analysisWidget(window);
+    auto* design = geometryDesignWidget(window);
+    auto* tabs = workflowTabs(window);
+    QVERIFY(analysis != nullptr);
+    QVERIFY(design != nullptr);
+    QVERIFY(tabs != nullptr);
+    QVERIFY(analysis->setNaca("0012").isOk());
+    xfoil::PolarData comparison;
+    comparison.metadata.name = "Historical polar";
+    comparison.points.push_back(xfoil::PolarPoint{});
+    QVERIFY(analysis->addComparisonPolar(comparison).isOk());
+    QCOMPARE(analysis->selectedComparisonPolar()->metadata.name,
+             std::string{"Historical polar"});
+    QVERIFY(design->setGeometry(ellipticalGeometry("Custom", 81)).isOk());
+    QVERIFY(design->setName("Custom 2").isOk());
+    QVERIFY(design->isDirty());
+
+    tabs->setCurrentWidget(design);
+    QCoreApplication::processEvents();
+    auto* use = window.findChild<QPushButton*>(
+        QStringLiteral("useInAnalysisButton"));
+    QVERIFY(use != nullptr);
+    QVERIFY(use->isVisible());
+    QTest::mouseClick(use, Qt::LeftButton);
+    QVERIFY2(harness.errors.empty(),
+             harness.errors.join(QStringLiteral("; ")).toUtf8().constData());
+    QCOMPARE(tabs->currentWidget(), analysis);
+    QVERIFY(analysis->geometry().has_value());
+    QCOMPARE(QString::fromStdString(std::string(analysis->geometry()->name())),
+             QStringLiteral("Custom 2"));
+    QVERIFY(analysis->panelGeometry().has_value());
+    QVERIFY(analysis->selectedComparisonPolar().has_value());
+    QCOMPARE(analysis->selectedComparisonPolar()->metadata.name,
+             std::string{"Historical polar"});
+    QVERIFY(!design->isDirty());
+
+    tabs->setCurrentWidget(design);
+    QCoreApplication::processEvents();
+    QVERIFY(design->setName("Custom 3").isOk());
+    QVERIFY(design->isDirty());
+    QTest::mouseClick(use, Qt::LeftButton);
+    QVERIFY2(harness.errors.empty(),
+             harness.errors.join(QStringLiteral("; ")).toUtf8().constData());
+    QCOMPARE(QString::fromStdString(std::string(analysis->geometry()->name())),
+             QStringLiteral("Custom 3"));
+    QVERIFY(!design->isDirty());
+    QVERIFY(analysis->selectedComparisonPolar().has_value());
+    QVERIFY(window.close());
+  }
+
+  void oversizedGeometryTransferIsRejectedBeforeAnalysisMutation() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Harness harness;
+    harness.settingsFile = directory.filePath(QStringLiteral("settings.ini"));
+    MainWindow window(harness.dependencies());
+    window.show();
+    QCoreApplication::processEvents();
+    auto* analysis = analysisWidget(window);
+    auto* design = geometryDesignWidget(window);
+    auto* tabs = workflowTabs(window);
+    QVERIFY(analysis != nullptr);
+    QVERIFY(design != nullptr);
+    QVERIFY(tabs != nullptr);
+    QVERIFY(analysis->setNaca("0012").isOk());
+    const std::string analysisNameBefore{
+        analysis->geometry()->name()};
+    const std::size_t analysisPointsBefore =
+        analysis->geometry()->pointCount();
+    QVERIFY(design->setGeometry(ellipticalGeometry("Too large", 597)).isOk());
+    QVERIFY(design->setName("Too large 2").isOk());
+    QVERIFY(design->isDirty());
+
+    tabs->setCurrentWidget(design);
+    QCoreApplication::processEvents();
+    auto* use = window.findChild<QPushButton*>(
+        QStringLiteral("useInAnalysisButton"));
+    QVERIFY(use != nullptr);
+    QTest::mouseClick(use, Qt::LeftButton);
+    QVERIFY(!harness.errors.isEmpty());
+    QVERIFY(harness.errors.join(QStringLiteral("; ")).contains(
+        QStringLiteral("596")));
+    QCOMPARE(tabs->currentWidget(), design);
+    QCOMPARE(QString::fromStdString(std::string(analysis->geometry()->name())),
+             QString::fromStdString(analysisNameBefore));
+    QCOMPARE(analysis->geometry()->pointCount(), analysisPointsBefore);
+    QVERIFY(design->isDirty());
+    QVERIFY(window.close());
+  }
+
+  void rejectedResultConfirmationKeepsBothWorkflowsUnchanged() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Harness harness;
+    harness.settingsFile = directory.filePath(QStringLiteral("settings.ini"));
+    MainWindow window(harness.dependencies());
+    window.show();
+    QCoreApplication::processEvents();
+    auto* analysis = analysisWidget(window);
+    auto* design = geometryDesignWidget(window);
+    auto* tabs = workflowTabs(window);
+    QVERIFY(analysis != nullptr);
+    QVERIFY(design != nullptr);
+    QVERIFY(tabs != nullptr);
+    QVERIFY(analysis->setNaca("0012").isOk());
+    QVERIFY(analysis->generatePanel(xfoil::PanelingOptions{}).isOk());
+    analysis->setTarget(xfoil::AlphaTarget{xfoil::Degrees{2.0}});
+    analysis->analyzeAction()->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(analysis->currentOperatingPoint().has_value(),
+                             30000);
+    const std::string analysisNameBefore{
+        analysis->geometry()->name()};
+    QVERIFY(design->setGeometry(*analysis->geometry()).isOk());
+    QVERIFY(design->setName("Rejected transfer").isOk());
+    QVERIFY(design->isDirty());
+
+    tabs->setCurrentWidget(design);
+    QCoreApplication::processEvents();
+    harness.confirmAnswer = false;
+    harness.confirmCalls = 0;
+    auto* use = window.findChild<QPushButton*>(
+        QStringLiteral("useInAnalysisButton"));
+    QVERIFY(use != nullptr);
+    QTest::mouseClick(use, Qt::LeftButton);
+    QCOMPARE(harness.confirmCalls, 1);
+    QCOMPARE(tabs->currentWidget(), design);
+    QVERIFY(design->isDirty());
+    QCOMPARE(QString::fromStdString(std::string(analysis->geometry()->name())),
+             QString::fromStdString(analysisNameBefore));
+    QVERIFY(analysis->currentOperatingPoint().has_value());
+    QVERIFY(window.close());
+  }
+
+  void busyAnalysisRejectsTransferWithoutMutation() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Harness harness;
+    harness.settingsFile = directory.filePath(QStringLiteral("settings.ini"));
+    MainWindow window(harness.dependencies());
+    window.show();
+    QCoreApplication::processEvents();
+    auto* analysis = analysisWidget(window);
+    auto* design = geometryDesignWidget(window);
+    auto* tabs = workflowTabs(window);
+    QVERIFY(analysis != nullptr);
+    QVERIFY(design != nullptr);
+    QVERIFY(tabs != nullptr);
+    configureLongRun(*analysis);
+    QVERIFY(design->setGeometry(*analysis->geometry()).isOk());
+    QVERIFY(design->setName("Busy transfer").isOk());
+    QVERIFY(design->isDirty());
+
+    analysis->analyzeAction()->trigger();
+    QVERIFY(analysis->isRunning());
+    tabs->setCurrentWidget(design);
+    QCoreApplication::processEvents();
+    auto* use = window.findChild<QPushButton*>(
+        QStringLiteral("useInAnalysisButton"));
+    QVERIFY(use != nullptr);
+    QTest::mouseClick(use, Qt::LeftButton);
+    QVERIFY(!harness.errors.isEmpty());
+    QVERIFY(harness.errors.join(QStringLiteral("; ")).contains(
+        QStringLiteral("running")));
+    QVERIFY(design->isDirty());
+    QVERIFY(analysis->isRunning());
+
+    QSignalSpy cancelled(analysis, &XFoilAnalysisWidget::analysisCancelled);
+    analysis->cancelAction()->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(cancelled.count() == 1, 30000);
+    QVERIFY(window.close());
   }
 
   void applicationIconIsEmbeddedAndLoadable() {
