@@ -67,6 +67,10 @@ class InteractivePlotController : public QObject {
     return sampleMarkersEnabled_;
   }
 
+  void setEqualAspect(bool enabled);
+  [[nodiscard]]
+  bool equalAspect() const noexcept { return equalAspect_; }
+
   [[nodiscard]]
   static int selectionRadiusPixels() noexcept;
 

@@ -178,6 +178,10 @@ The 2.1.0 workspace exposes these GDES buffer transformations:
   - `QuestionableInputPolicy::accept` retries the same operation after host
     confirmation. The policy is not stored, has no global effect and creates
     no pending confirmation state.
+  A nonzero camber target on a near-symmetric geometry cannot be produced by
+  camber scaling; it returns `geometryDesign.symmetricCamberTarget` instead of
+  opening a confirmation or applying an extreme factor. The TSET form shows
+  a zero-camber hint for this case.
   Numeric or geometry failures after either policy leave the workspace
   unchanged.
 - `moveHighPoints(double thicknessHighPoint, double camberHighPoint)`:
@@ -892,7 +896,7 @@ groups one geometry source, paneling options, an `AnalysisConfig` and one
 request (`AlphaTarget`, `LiftTarget`, `AlphaSequence` or `LiftSequence`).
 `AnalysisWorkflowViewOptions` contains view-only paneling options.
 
-`xfoil::gui::XFoilGeometryDesignWidget` is the optional GDES widget shell:
+`xfoil::gui::XFoilGeometryDesignWidget` is the optional GDES widget:
 
 ```cpp
 #include "xfoil/gui/XFoilGeometryDesignWidget.h"
@@ -900,30 +904,82 @@ request (`AlphaTarget`, `LiftTarget`, `AlphaSequence` or `LiftSequence`).
 xfoil::gui::XFoilGeometryDesignWidget design;
 auto adopted = design.setGeometry(std::move(geometry));
 if (adopted.isErr()) { /* adopted.error() */ }
+auto renamed = design.setName("NACA 0012 modified");
 ```
 
-It is an embeddable `QWidget` with one owned
-`GeometryDesignWorkspace`, no worker/thread, no analysis session and no file
-I/O. `setGeometry` takes and owns an `AirfoilGeometry` value through the
-workspace adoption path; a success leaves source and working geometry equal
-and the workspace clean. `hasGeometry()`, `geometry()`, `output()`,
-`isDirty()`, `resetToSource()` and the programmatic `setName()` operate on
-that owned workspace. `resetToSource()` is an atomic source reset without a
-dialog or operation start.
+It is an embeddable `QWidget` with one worker thread and one canonical
+`GeometryDesignWorkspace` owned by that worker. It has no analysis session,
+no file I/O and no MainWindow integration. Construction is cheap; the worker
+thread is started by the widget and stopped by its destructor. The public
+methods are thread-affine: call them on the widget's owning thread. If a
+mutation or report is active, a synchronous public call returns
+`gui.busy`; no second job is queued or run concurrently.
 
-The widget shows a compact workspace header with airfoil name, working point
-count, clean/modified state, reset, and the view-only source-airfoil checkbox.
-The source contour is a thin gray dashed overlay; the working contour is the
-dominant blue solid contour. The view option affects only the plot and never
-the workspace or dirty state. Hinge metadata from `GeometryDesignOutput` is
-rendered when present. Pan, wheel zoom and right-click fit use the shared
-plot interaction contract.
+`setGeometry` takes and owns an `AirfoilGeometry` value through the worker's
+workspace adoption path; a success leaves source and working geometry equal.
+`hasGeometry()`, `geometry()`, `output()` and `isDirty()` are snapshot
+queries. `resetToSource()` is an atomic source reset without a dialog or
+operation start. `setName()`, `incrementNameVersion()` and
+`decrementNameVersion()` change only the working name. A name difference
+participates in the dirty state; no coordinate is changed by a name
+operation.
 
-GDES-4 has no operation controls, tabs, worker, Analysis transfer or
-MainWindow tab integration. Construction, host integration, widget tutorials
-and file/dialog adapters remain outside the public library documentation.
-The library and session API above remains the supported non-GUI embedding
-surface.
+The widget operations UI exposes `Transform`, `Shape`, `Flap`, `Refinement`
+and `Reports` in separate, equal-width and equal-height framed groups in one
+horizontal row, analogous to the Analysis widget groups. There is no tab
+widget or local scroll area in the upper operations area; all five frames are
+visible at the minimum widget size. Flap has one operation and therefore shows
+a read-only white field with a thin border instead of a one-entry drop-down.
+Numeric fields use the host `QLocale` decimal separator and validators, as in
+the Analysis widget. The working point count, state, reset and
+source-view controls share the header row with the airfoil name. Each operation form is explicit and compact; no parameter default is
+invented by the widget. One operation or report job can run at a time. While
+it runs, operation/reset/name controls are disabled, the current geometry and
+existing reports stay visible, and the active button reports `Applying…` or
+`Calculating…`. There is no cancel, progress percentage or hidden background
+delay. A successful mutation clears the manually calculated reports and
+regenerates the automatic report curves; a failed mutation preserves the
+previous geometry and reports. A successful report replaces only that report
+and never changes geometry or the dirty state.
+
+The lower result area has a tab view with the working/source geometry and
+automatically generated `Corner Angles` and `Curvature` curves. The curves use
+point index as the abscissa and update after every successful geometry
+change, adoption or reset. All lower plots show no sample points by default;
+Ctrl+right-click toggles the sample markers, matching the Analysis plots. The `Reports` group calculates the tabulated
+`Center point` and `Bending properties` reports into the adjacent report
+panel; that panel contains no editable fields. The center-point report
+requires explicit `x/c` and `y/t` inputs. The current operation status is
+shown in one footer label at the bottom of the widget.
+
+The TSET operation (`setThicknessCamberTargets`) first uses the workspace
+reject policy. If the canonical check returns
+`geometryDesign.confirmationRequired`, the widget asks the host user through
+a modal Yes/No dialog. Yes starts one new explicit job with the accept policy;
+No leaves geometry, reports and dirty state unchanged. No confirmation state
+is stored after either answer.
+
+The workspace header displays `Airfoil: <name>` above the operations and
+uses the same rename dialog as the Analysis widget: double-click the title to
+enter a trimmed name. Name, working point count, clean/modified state, reset
+and the view-only source-airfoil checkbox share one row. The widget minimum
+is 960 × 620, matching the Analysis widget. The
+programmatic `incrementNameVersion()`/`decrementNameVersion()` methods remain
+available for historical NAME-suffix workflows, but the widget no longer has
+`Name +1`/`Name -1` buttons. Cancelling the rename dialog leaves name, reports
+and dirty state unchanged. The report panel uses the Analysis results palette
+(`#f4f4f4` borders/values and a white report surface); the source contour is a
+thin gray dashed overlay and the working contour remains the dominant blue
+solid contour. The view option affects only the plot and never the workspace
+or dirty state. Hinge metadata from `GeometryDesignOutput` is rendered when
+present. Pan, wheel zoom and right-click fit use the shared plot interaction
+contract.
+
+GDES-5 has no Analysis transfer, MainWindow GDES tab, CAMB/MDES/QDES,
+preview/undo, cursor operations, file I/O or packaging. Construction, host
+integration, widget tutorials and file/dialog adapters remain outside the
+public library documentation. The library and session API above remains the
+supported non-GUI embedding surface.
 
 ## Minimal example
 

@@ -105,6 +105,10 @@ void InteractivePlotController::setPointSelectionEnabled(bool enabled) {
   pointSelectionEnabled_ = enabled;
 }
 
+void InteractivePlotController::setEqualAspect(bool enabled) {
+  equalAspect_ = enabled;
+}
+
 void InteractivePlotController::setSampleMarkersEnabled(bool enabled) {
   if (sampleMarkersEnabled_ == enabled) {
     return;

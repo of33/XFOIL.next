@@ -34,6 +34,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFrame>
+#include <QGroupBox>
 #include <QGuiApplication>
 #include <QLabel>
 #include <QMainWindow>
@@ -114,6 +115,13 @@ QString labelText(QWidget& widget, const char* name) {
   return label->text();
 }
 
+QString nameText(QWidget& widget) {
+  QLabel* label = widget.findChild<QLabel*>(
+      QStringLiteral("airfoilNameLabel"));
+  Q_ASSERT(label != nullptr);
+  return label->text();
+}
+
 QPushButton* resetButton(QWidget& widget) {
   QPushButton* button = widget.findChild<QPushButton*>(
       QStringLiteral("resetToSourceButton"));
@@ -173,11 +181,17 @@ class XFoilGeometryDesignWidgetTests : public QObject {
     QVERIFY(widget.isWidgetType());
     QVERIFY(!widget.hasGeometry());
     QVERIFY(widget.findChild<QMainWindow*>() == nullptr);
-    QVERIFY(widget.findChild<QThread*>() == nullptr);
-    QVERIFY(widget.findChild<QTabWidget*>() == nullptr);
-    QVERIFY(widget.findChild<QScrollArea*>() == nullptr);
-    QCOMPARE(labelText(widget, "airfoilNameLabel"),
-             QStringLiteral("none"));
+    QVERIFY(widget.findChild<QThread*>() != nullptr);
+    const QList<QGroupBox*> operationFrames =
+        widget.findChildren<QGroupBox*>();
+    QCOMPARE(operationFrames.size(), 5);
+    QTabWidget* reports =
+        widget.findChild<QTabWidget*>(QStringLiteral("reportTabs"));
+    QVERIFY(reports != nullptr);
+    QCOMPARE(reports->count(), 2);
+    QVERIFY(widget.findChild<QWidget*>(
+                QStringLiteral("operationsRow")) != nullptr);
+    QCOMPARE(nameText(widget), QStringLiteral("none"));
     QCOMPARE(labelText(widget, "pointsValueLabel"),
              QStringLiteral("0"));
     QCOMPARE(labelText(widget, "stateValueLabel"),
@@ -209,7 +223,7 @@ class XFoilGeometryDesignWidgetTests : public QObject {
     const auto output = widget.output();
     QCOMPARE(output.geometry.pointCount(), std::size_t{5});
     QVERIFY(!output.flapHinge.has_value());
-    QCOMPARE(labelText(widget, "airfoilNameLabel"), originalName);
+    QCOMPARE(nameText(widget), originalName);
     QCOMPARE(labelText(widget, "pointsValueLabel"),
              QStringLiteral("5"));
     QCOMPARE(labelText(widget, "stateValueLabel"),
@@ -253,19 +267,18 @@ class XFoilGeometryDesignWidgetTests : public QObject {
     XFoilGeometryDesignWidget widget;
     QVERIFY(widget.setGeometry(diamond()).isOk());
     QVERIFY(widget.setGeometry(openTrailingEdge()).isOk());
-    QCOMPARE(labelText(widget, "airfoilNameLabel"),
+    QCOMPARE(nameText(widget),
              QStringLiteral("Open TE"));
     QCOMPARE(labelText(widget, "pointsValueLabel"),
              QStringLiteral("5"));
-    const QByteArray beforeName =
-        labelText(widget, "airfoilNameLabel").toUtf8();
+    const QByteArray beforeName = nameText(widget).toUtf8();
     const int beforeData = curveOf(plotOf(widget),
                                    QStringLiteral("workingGeometryContour"))
                                ->dataCount();
 
     AirfoilGeometry invalid;
     QVERIFY(widget.setGeometry(invalid).isErr());
-    QCOMPARE(labelText(widget, "airfoilNameLabel").toUtf8(), beforeName);
+    QCOMPARE(nameText(widget).toUtf8(), beforeName);
     QCOMPARE(curveOf(plotOf(widget),
                      QStringLiteral("workingGeometryContour"))
                  ->dataCount(),
@@ -298,7 +311,7 @@ class XFoilGeometryDesignWidgetTests : public QObject {
     QVERIFY(!sourceCheckBox(widget)->isChecked());
     QVERIFY(widget.setName(std::string{"Renamed"}).isOk());
     QVERIFY(widget.isDirty());
-    QCOMPARE(labelText(widget, "airfoilNameLabel"),
+    QCOMPARE(nameText(widget),
              QStringLiteral("Renamed"));
     QCOMPARE(labelText(widget, "stateValueLabel"),
              QStringLiteral("Modified"));
@@ -313,7 +326,7 @@ class XFoilGeometryDesignWidgetTests : public QObject {
 
     resetButton(widget)->click();
     QVERIFY(!widget.isDirty());
-    QCOMPARE(labelText(widget, "airfoilNameLabel"),
+    QCOMPARE(nameText(widget),
              QStringLiteral("Diamond"));
     QCOMPARE(labelText(widget, "stateValueLabel"),
              QStringLiteral("Clean"));
@@ -339,8 +352,35 @@ class XFoilGeometryDesignWidgetTests : public QObject {
     QCOMPARE(sizes.size(), 2);
     QVERIFY(sizes.at(0) > 0);
     QVERIFY(sizes.at(1) > sizes.at(0));
-    QVERIFY(widget.findChild<QTabWidget*>() == nullptr);
-    QVERIFY(widget.findChild<QScrollArea*>() == nullptr);
+    const QList<QGroupBox*> operationFrames =
+        widget.findChildren<QGroupBox*>();
+    QCOMPARE(operationFrames.size(), 5);
+    for (QGroupBox* frame : operationFrames) {
+      QCOMPARE(frame->height(), operationFrames.first()->height());
+      QVERIFY(frame->height() <= 160);
+    }
+    QWidget* operationsRow = widget.findChild<QWidget*>(
+        QStringLiteral("operationsRow"));
+    QVERIFY(operationsRow != nullptr);
+    for (QGroupBox* frame : operationFrames) {
+      QVERIFY(frame->isVisible());
+      QVERIFY(frame->geometry().right() <= operationsRow->width());
+    }
+    QTabWidget* reports =
+        widget.findChild<QTabWidget*>(QStringLiteral("reportTabs"));
+    QVERIFY(reports != nullptr);
+    QCOMPARE(reports->count(), 2);
+    QTabWidget* resultTabs =
+        widget.findChild<QTabWidget*>(QStringLiteral("resultTabs"));
+    QVERIFY(resultTabs != nullptr);
+    QCOMPARE(resultTabs->count(), 3);
+    QSplitter* resultSplitter =
+        widget.findChild<QSplitter*>(QStringLiteral("resultSplitter"));
+    QVERIFY(resultSplitter != nullptr);
+    QCOMPARE(resultSplitter->count(), 2);
+    QVERIFY(resultSplitter->sizes().at(1) > 0);
+    QVERIFY(widget.findChild<QWidget*>(
+                QStringLiteral("operationsRow")) != nullptr);
     QFrame* workspacePanel = widget.findChild<QFrame*>(
         QStringLiteral("workspacePanel"));
     QVERIFY(workspacePanel != nullptr);
@@ -496,6 +536,20 @@ class XFoilGeometryDesignWidgetTests : public QObject {
     widget.show();
     QCoreApplication::processEvents();
     QCustomPlot* plot = plotOf(widget);
+    QCPCurve* working = curveOf(
+        plot, QStringLiteral("workingGeometryContour"));
+    QCOMPARE(working->scatterStyle().shape(), QCPScatterStyle::ssNone);
+    const QPoint sampleCenter = centerOf(plot);
+    sendMouse(plot, QEvent::MouseButtonPress, sampleCenter, Qt::RightButton,
+              Qt::RightButton, Qt::ControlModifier);
+    sendMouse(plot, QEvent::MouseButtonRelease, sampleCenter,
+              Qt::RightButton, Qt::NoButton, Qt::ControlModifier);
+    QVERIFY(working->scatterStyle().shape() != QCPScatterStyle::ssNone);
+    sendMouse(plot, QEvent::MouseButtonPress, sampleCenter, Qt::RightButton,
+              Qt::RightButton, Qt::ControlModifier);
+    sendMouse(plot, QEvent::MouseButtonRelease, sampleCenter,
+              Qt::RightButton, Qt::NoButton, Qt::ControlModifier);
+    QCOMPARE(working->scatterStyle().shape(), QCPScatterStyle::ssNone);
     const QCPRange beforeX = plot->xAxis->range();
     const QCPRange beforeY = plot->yAxis->range();
     const QPoint center = centerOf(plot);

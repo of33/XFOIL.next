@@ -39,6 +39,7 @@
 class QCPCurve;
 class QCPGraph;
 class QCustomPlot;
+class QShowEvent;
 class QLabel;
 
 namespace xfoil::gui {
@@ -47,6 +48,8 @@ class InteractivePlotController;
 
 class GeometryDesignPlotView : public QWidget {
  public:
+  enum class ScaleMode { maximizeY, proportional };
+
   explicit GeometryDesignPlotView(QWidget* parent = nullptr);
   ~GeometryDesignPlotView() override;
 
@@ -59,6 +62,8 @@ class GeometryDesignPlotView : public QWidget {
       std::optional<FlapHinge> hinge, bool fit);
   void clear();
   void setShowSourceAirfoil(bool visible);
+  void setSampleMarkersEnabled(bool enabled);
+  void setScaleMode(ScaleMode mode);
   void fitVisibleData();
 
   [[nodiscard]]
@@ -91,9 +96,21 @@ class GeometryDesignPlotView : public QWidget {
     return hingeVisible_;
   }
 
+  [[nodiscard]]
+  bool sampleMarkersEnabled() const noexcept {
+    return sampleMarkersEnabled_;
+  }
+
+  [[nodiscard]]
+  ScaleMode scaleMode() const noexcept { return scaleMode_; }
+
+ protected:
+  void showEvent(QShowEvent* event) override;
+
  private:
   void updateVisibility();
   void updateEmptyHint();
+  void applySampleMarkers();
   bool sourceOutsideCurrentRange() const;
   void setPlotData(QCPCurve* curve, const geometry::AirfoilGeometry& geometry);
   void setHingeData(const std::optional<FlapHinge>& hinge);
@@ -111,6 +128,9 @@ class GeometryDesignPlotView : public QWidget {
   bool hasWorkingGeometry_{false};
   bool hingeVisible_{false};
   bool showSourceAirfoil_{true};
+  bool sampleMarkersEnabled_{false};
+  ScaleMode scaleMode_{ScaleMode::proportional};
+  bool firstShow_{true};
 };
 
 }  // namespace xfoil::gui

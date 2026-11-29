@@ -48,6 +48,7 @@ int runXFoilAnalysisWidgetG6cTests(int argc, char** argv);
 int runXFoilAnalysisWidgetG6dTests(int argc, char** argv);
 int runXFoilAnalysisWidgetShellTests(int argc, char** argv);
 int runXFoilGeometryDesignWidgetTests(int argc, char** argv);
+int runXFoilGeometryDesignWidgetG5Tests(int argc, char** argv);
 int runGuiFileAdaptersTests(int argc, char** argv);
 int runApplicationMetadataTests(int argc, char** argv);
 int runMainWindowTests(int argc, char** argv);
@@ -77,6 +78,7 @@ int main(int argc, char** argv) {
   failures += runXFoilAnalysisWidgetG6dTests(argc, argv);
   failures += runXFoilAnalysisWidgetShellTests(argc, argv);
   failures += runXFoilGeometryDesignWidgetTests(argc, argv);
+  failures += runXFoilGeometryDesignWidgetG5Tests(argc, argv);
   failures += runGuiFileAdaptersTests(argc, argv);
   failures += runApplicationMetadataTests(argc, argv);
   failures += runMainWindowTests(argc, argv);

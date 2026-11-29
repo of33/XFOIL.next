@@ -731,6 +731,23 @@ TEST(unit, GeometryDesignWorkspaceTfacScalesThicknessAndCamber) {
   CHECK(workspace.isDirty());
 }
 
+TEST(unit, GeometryDesignWorkspaceTsetRejectsCamberTargetOnSymmetric) {
+  const AirfoilGeometry source = makeNaca(12);
+  GeometryDesignWorkspace workspace;
+  CHECK(workspace.adopt(source).isOk());
+  const AirfoilGeometry before = workspace.workingGeometry();
+  const Result<void> result = workspace.setThicknessCamberTargets(
+      0.15, 0.03, xfoil::QuestionableInputPolicy::accept);
+  CHECK(result.isErr());
+  if (result.isErr()) {
+    CHECK_EQ(result.error().code,
+             std::string{"geometryDesign.symmetricCamberTarget"});
+    CHECK(result.error().category == xfoil::ErrorCategory::invalidState);
+  }
+  CHECK(equalCoordinates(workspace.workingGeometry(), before));
+  CHECK_FALSE(workspace.isDirty());
+}
+
 TEST(unit, GeometryDesignWorkspaceTsetPolicyIsExplicitAndStateless) {
   const AirfoilGeometry source = makeNaca(2412);
   GeometryDesignWorkspace workspace;

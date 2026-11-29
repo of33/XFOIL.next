@@ -35,10 +35,13 @@
 #include <QGridLayout>
 #include <QLabel>
 #include <QPen>
+#include <QShowEvent>
 #include <QSizePolicy>
+#include <QTimer>
 #include <QVector>
 
 #include "plots/InteractivePlotController.h"
+#include "plots/PlotStyle.h"
 #include "qcustomplot.h"
 
 namespace xfoil::gui {
@@ -166,14 +169,24 @@ GeometryDesignPlotView::GeometryDesignPlotView(QWidget* parent)
       QStringLiteral("color: #666666; background: transparent;"));
   layout->addWidget(emptyHint_, 0, 0, Qt::AlignCenter);
 
-  interaction_ = new InteractivePlotController(plot_, false, false, this);
+  interaction_ = new InteractivePlotController(plot_, true, true, this);
   interaction_->setFitCallback([this]() { fitVisibleData(); });
+  interaction_->setMarkerToggleCallback(
+      [this]() { setSampleMarkersEnabled(!sampleMarkersEnabled_); });
   interaction_->setPointSelectionEnabled(false);
 
   clear();
 }
 
 GeometryDesignPlotView::~GeometryDesignPlotView() = default;
+
+void GeometryDesignPlotView::showEvent(QShowEvent* event) {
+  QWidget::showEvent(event);
+  if (firstShow_) {
+    firstShow_ = false;
+    QTimer::singleShot(0, this, [this]() { fitVisibleData(); });
+  }
+}
 
 void GeometryDesignPlotView::setGeometryData(
     const geometry::AirfoilGeometry& source,
@@ -189,6 +202,7 @@ void GeometryDesignPlotView::setGeometryData(
   sourceContour_->setVisible(showSourceAirfoil_ && hasSourceGeometry_);
   workingContour_->setVisible(hasWorkingGeometry_);
   setHingeData(std::move(hinge));
+  applySampleMarkers();
   updateEmptyHint();
   updateVisibility();
   if (fit) {
@@ -214,6 +228,30 @@ void GeometryDesignPlotView::clear() {
   updateEmptyHint();
   plot_->xAxis->setRange(0.0, 1.0);
   plot_->yAxis->setRange(-0.01, 0.01);
+  plot_->replot();
+}
+
+void GeometryDesignPlotView::setScaleMode(ScaleMode mode) {
+  if (scaleMode_ == mode) {
+    return;
+  }
+  scaleMode_ = mode;
+  interaction_->setEqualAspect(mode == ScaleMode::proportional);
+  fitVisibleData();
+}
+
+void GeometryDesignPlotView::setSampleMarkersEnabled(bool enabled) {
+  sampleMarkersEnabled_ = enabled;
+  applySampleMarkers();
+}
+
+void GeometryDesignPlotView::applySampleMarkers() {
+  workingContour_->setScatterStyle(
+      sampleMarkersEnabled_
+          ? QCPScatterStyle(QCPScatterStyle::ssCircle,
+                            QPen(workingContour_->pen().color(), 1.0),
+                            Qt::NoBrush, kSampleMarkerSize)
+          : QCPScatterStyle::ssNone);
   plot_->replot();
 }
 
@@ -312,11 +350,34 @@ void GeometryDesignPlotView::fitVisibleData() {
   const double yPad = std::max(kMinimumPad, 0.03 * ySpan);
   const bool insideUnitX =
       bounds.xMinimum >= 0.0 && bounds.xMaximum <= 1.0;
-  const double xMinimum = insideUnitX ? 0.0 : bounds.xMinimum - xPad;
-  const double xMaximum = insideUnitX ? 1.0 : bounds.xMaximum + xPad;
+  double xMinimum = insideUnitX ? 0.0 : bounds.xMinimum - xPad;
+  double xMaximum = insideUnitX ? 1.0 : bounds.xMaximum + xPad;
+  double yMinimum = bounds.yMinimum - yPad;
+  double yMaximum = bounds.yMaximum + yPad;
+
+  if (scaleMode_ == ScaleMode::proportional) {
+    const QRect axisRect = plot_->axisRect()->rect();
+    if (axisRect.width() > 0 && axisRect.height() > 0) {
+      const double pixelAspect =
+          static_cast<double>(axisRect.width()) /
+          static_cast<double>(axisRect.height());
+      const double xCenter = 0.5 * (xMinimum + xMaximum);
+      const double yCenter = 0.5 * (yMinimum + yMaximum);
+      double xSpan = xMaximum - xMinimum;
+      double ySpan = yMaximum - yMinimum;
+      if (xSpan / ySpan < pixelAspect) {
+        xSpan = ySpan * pixelAspect;
+        xMinimum = xCenter - 0.5 * xSpan;
+        xMaximum = xCenter + 0.5 * xSpan;
+      } else {
+        ySpan = xSpan / pixelAspect;
+        yMinimum = yCenter - 0.5 * ySpan;
+        yMaximum = yCenter + 0.5 * ySpan;
+      }
+    }
+  }
   plot_->xAxis->setRange(xMinimum, xMaximum);
-  plot_->yAxis->setRange(bounds.yMinimum - yPad,
-                         bounds.yMaximum + yPad);
+  plot_->yAxis->setRange(yMinimum, yMaximum);
   plot_->replot();
 }
 

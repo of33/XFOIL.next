@@ -215,8 +215,11 @@ GUI_ARCHIVE_OBJS := \
 	$(GUI_OBJ_DIR)/backend/GuiSessionBackend.o \
 	$(GUI_OBJ_DIR)/worker/GuiAnalysisWorker.o \
 	$(GUI_OBJ_DIR)/moc_GuiAnalysisWorker.o \
+	$(GUI_OBJ_DIR)/worker/GuiGeometryDesignWorker.o \
+	$(GUI_OBJ_DIR)/moc_GuiGeometryDesignWorker.o \
 	$(GUI_OBJ_DIR)/plots/GeometryPlotView.o \
 	$(GUI_OBJ_DIR)/plots/GeometryDesignPlotView.o \
+	$(GUI_OBJ_DIR)/plots/GeometryDesignReportPlotView.o \
 	$(GUI_OBJ_DIR)/plots/GuiPointPresentation.o \
 	$(GUI_OBJ_DIR)/plots/InteractivePlotController.o \
 	$(GUI_OBJ_DIR)/plots/ResultPlotView.o \
@@ -261,6 +264,7 @@ GUI_TEST_OBJS := \
 	$(GUI_OBJ_DIR)/tests/XFoilAnalysisWidgetG6dTests.o \
 	$(GUI_OBJ_DIR)/tests/XFoilAnalysisWidgetShellTests.o \
 	$(GUI_OBJ_DIR)/tests/XFoilGeometryDesignWidgetTests.o \
+	$(GUI_OBJ_DIR)/tests/XFoilGeometryDesignWidgetG5Tests.o \
 	$(GUI_OBJ_DIR)/tests/app/GuiFileAdaptersTests.o \
 	$(GUI_OBJ_DIR)/tests/app/ApplicationMetadataTests.o \
 	$(GUI_OBJ_DIR)/tests/app/MainWindowTests.o \
@@ -371,6 +375,9 @@ $(GUI_GEN_DIR)/moc_GuiAnalysisWorker.cpp: src/gui/worker/GuiAnalysisWorker.h | $
 $(GUI_GEN_DIR)/moc_XFoilGeometryDesignWidget.cpp: include/xfoil/gui/XFoilGeometryDesignWidget.h | $(GUI_GEN_DIR) $(GUI_STAMP)
 	$(QT_MOC) $(GUI_MOC_FLAGS) $< -o $@
 
+$(GUI_GEN_DIR)/moc_GuiGeometryDesignWorker.cpp: src/gui/worker/GuiGeometryDesignWorker.h | $(GUI_GEN_DIR) $(GUI_STAMP)
+	$(QT_MOC) $(GUI_MOC_FLAGS) $< -o $@
+
 $(GUI_GEN_DIR)/moc_qcustomplot.cpp: $(QCP_DIR)/qcustomplot.h | $(GUI_GEN_DIR) $(GUI_STAMP)
 	$(QT_MOC) $(GUI_MOC_FLAGS) -I$(QCP_DIR) $< -o $@
 
@@ -405,7 +412,18 @@ $(GUI_OBJ_DIR)/XFoilAnalysisWidget.o: src/gui/XFoilAnalysisWidget.cpp \
 $(GUI_OBJ_DIR)/XFoilGeometryDesignWidget.o: \
 		src/gui/XFoilGeometryDesignWidget.cpp \
 		include/xfoil/gui/XFoilGeometryDesignWidget.h \
-		src/gui/plots/GeometryDesignPlotView.h | $(GUI_STAMP)
+		src/gui/plots/GeometryDesignPlotView.h \
+		src/gui/worker/GuiGeometryDesignWorker.h | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/worker/GuiGeometryDesignWorker.o: \
+		src/gui/worker/GuiGeometryDesignWorker.cpp \
+		src/gui/worker/GuiGeometryDesignWorker.h | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/moc_GuiGeometryDesignWorker.o: $(GUI_GEN_DIR)/moc_GuiGeometryDesignWorker.cpp | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
 
@@ -467,6 +485,12 @@ $(GUI_OBJ_DIR)/plots/GeometryPlotView.o: \
 $(GUI_OBJ_DIR)/plots/GeometryDesignPlotView.o: \
 		src/gui/plots/GeometryDesignPlotView.cpp \
 		src/gui/plots/GeometryDesignPlotView.h | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
+$(GUI_OBJ_DIR)/plots/GeometryDesignReportPlotView.o: \
+		src/gui/plots/GeometryDesignReportPlotView.cpp \
+		src/gui/plots/GeometryDesignReportPlotView.h \
+		src/gui/plots/InteractivePlotController.h | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
 
@@ -651,6 +675,13 @@ $(GUI_OBJ_DIR)/tests/XFoilAnalysisWidgetShellTests.o: \
 $(GUI_OBJ_DIR)/tests/XFoilGeometryDesignWidgetTests.o: \
 		tests/gui/XFoilGeometryDesignWidgetTests.cpp \
 		$(GUI_GEN_DIR)/XFoilGeometryDesignWidgetTests.moc | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/tests/XFoilGeometryDesignWidgetG5Tests.o: \
+		tests/gui/XFoilGeometryDesignWidgetG5Tests.cpp \
+		include/xfoil/gui/XFoilGeometryDesignWidget.h \
+		$(GUI_GEN_DIR)/XFoilGeometryDesignWidgetG5Tests.moc | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
 

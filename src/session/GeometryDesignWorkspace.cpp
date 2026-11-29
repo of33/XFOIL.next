@@ -828,6 +828,18 @@ Result<void> GeometryDesignWorkspace::setThicknessCamberTargets(
 
   return applyAtomic(impl_->state,
                      [maxThickness, maxCamber, policy](WorkspaceData& data) {
+                       const core::geometry_design::ThicknessCamberReport current =
+                           core::geometry_design::reportThicknessCamber(
+                               data.design);
+                       if (std::abs(maxCamber) > 1.0e-12 &&
+                           std::abs(current.camberMax.y) <= 1.0e-4) {
+                         return fail(
+                             ErrorCategory::invalidState,
+                             "geometryDesign.symmetricCamberTarget",
+                             "A nonzero camber target requires a cambered "
+                             "geometry; use a cambered airfoil or add camber "
+                             "first.");
+                       }
                        const bool applyQuestionable =
                            policy == QuestionableInputPolicy::accept;
                        const core::Result<core::geometry_design::SetTargetsResult>

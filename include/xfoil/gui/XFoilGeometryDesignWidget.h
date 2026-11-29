@@ -22,10 +22,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // File: include/xfoil/gui/XFoilGeometryDesignWidget.h
-// Public embeddable geometry-design shell. GDES-4 exposes only owning
-// geometry adoption, workspace state queries, source reset and the source
-// airfoil view option. It owns one GeometryDesignWorkspace, starts no
-// operation, has no worker and performs no file or analysis I/O.
+// Public embeddable geometry-design shell. GDES-5 exposes owning geometry
+// adoption, workspace state queries, source reset, name editing and the
+// canonical GDES operation/report workflow. The widget owns one worker thread
+// and one canonical GeometryDesignWorkspace in that thread. It performs no
+// file, analysis or MainWindow transfer I/O.
 
 #pragma once
 
@@ -57,10 +58,10 @@ class XFOIL_GUI_API XFoilGeometryDesignWidget : public QWidget {
   XFoilGeometryDesignWidget(XFoilGeometryDesignWidget&&) = delete;
   XFoilGeometryDesignWidget& operator=(XFoilGeometryDesignWidget&&) = delete;
 
-  // Takes an owning copy, adopts it into the widget-owned workspace and
-  // leaves source and working geometry equal. The caller may destroy or
-  // mutate its value afterwards. Failed adoption leaves the complete widget
-  // state unchanged.
+  // Takes an owning copy and adopts it through the worker-owned workspace.
+  // On success source and working geometry are equal. The caller may destroy
+  // or mutate its value afterwards. Failed adoption or a busy widget leaves
+  // the complete widget state unchanged.
   [[nodiscard]]
   Result<void> setGeometry(geometry::AirfoilGeometry geometry);
 
@@ -76,15 +77,19 @@ class XFOIL_GUI_API XFoilGeometryDesignWidget : public QWidget {
   [[nodiscard]]
   bool isDirty() const noexcept;
 
-  // Programmatic NAME passthrough for host/test setup and later GDES-5.
-  // GDES-4 adds no name editor or operation controls. A success makes the
-  // workspace dirty until reset; the source geometry remains unchanged.
+  // Programmatic NAME/NINC/NDEC passthrough matching the name editor. A
+  // success changes only the working name and leaves source coordinates
+  // unchanged; the name difference is part of the dirty state.
   [[nodiscard]]
   Result<void> setName(std::string_view name);
+  [[nodiscard]]
+  Result<void> incrementNameVersion();
+  [[nodiscard]]
+  Result<void> decrementNameVersion();
 
   // Restores the working geometry from the source through the existing
-  // GeometryDesignWorkspace::resetToSource() contract. No dialog, operation,
-  // worker or tab change is started.
+  // GeometryDesignWorkspace::resetToSource() contract. It starts no operation,
+  // report or dialog. All reports are cleared.
   [[nodiscard]]
   Result<void> resetToSource();
 
