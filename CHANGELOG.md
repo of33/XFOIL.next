@@ -4,6 +4,25 @@ All notable changes to XFOIL.next are documented here. The format follows
 a plain release log; this project does not advertise a strict
 keep-a-changelog layout.
 
+## 2.1.0 — 2026-12-01
+
+- Added the non-interactive `xfoil::GeometryDesignWorkspace` to the public
+  library API, including owned source and working geometry, affine
+  transformations, shape and refinement operations, flap-hinge metadata,
+  name/version handling, owning XCEN/BEND/CANG/CLIS reports and explicit
+  clean checkpoints.
+- Added the Geometry Design workflow to the standalone Qt GUI, with
+  source/working geometry views, transform, shape, flap, refinement and
+  report groups, explicit Analysis/GDES host transfer, confirmation and busy
+  protection, and a 596-point Analysis input limit.
+- Preserved comparison polars across a successful Geometry Design to
+  Analysis transfer while replacing the active geometry, paneling and
+  current analysis results atomically.
+- Added the complete 2.1.0 library manual sources and API coverage for the
+  Geometry Design workspace and its 14 stable `geometryDesign.*` error codes.
+- Updated the README and screenshots for the 2.1.0 Analysis and Geometry
+  Design workflows.
+
 ## 2.0.0 — 2026-11-27
 
 - Added the standalone Qt 6.12.0 **XFOIL.next GUI** and its Analysis workflow:

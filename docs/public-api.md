@@ -1,7 +1,7 @@
 # Public C++ API
 
 The separate [XFOIL.next Library User Manual](../XFOIL.next-Library-Manual.pdf)
-documents the 1.2.0 library baseline. This page is the current public API
+documents the 2.1.0 library baseline. This page is the current public API
 reference and includes the 2.0.0 and 2.1.0 additions.
 
 The public API is a small, value-typed, session-based interface under the
@@ -259,13 +259,15 @@ Parameters must be finite. `linearYScale()` rejects equal stations.
 Operation errors use the public `Result`/`Error` contract with stable codes and
 messages; no CLI prompt text, local path or core type is part of the contract.
 
-`isDirty()` is true when the visible working geometry differs from the source,
-when symmetry is enabled, or when an internal design state change such as a
-successful `resplineArcLength()` has occurred. A later value-preserving
-geometry operation does not clear that internal change. `resetToSource()`
-rebuilds both visible and private state from the source, clears symmetry and
-the SINT marker, and leaves the workspace clean. There is no public
-`markClean()` operation.
+`isDirty()` compares the complete dirty-relevant workspace state with the
+clean checkpoint. A successful inverse operation can become clean again only
+when the complete checkpoint state matches; a successful `resplineArcLength()`
+can set dirty even when public coordinates are unchanged. A failed operation
+preserves the previous checkpoint. `resetToSource()` rebuilds both visible and
+private state from the source, clears symmetry and the SINT marker, and leaves
+the workspace clean. `markClean()` records the current complete dirty-relevant
+state as the new checkpoint after a host transfer; it does not change source
+or working geometry.
 
 The workspace error codes include `geometryDesign.noGeometry`,
 `geometryDesign.emptyGeometry`, `geometryDesign.capacityExceeded`,
