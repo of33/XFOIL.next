@@ -327,9 +327,8 @@ There is no `SETC`, `INPC`, `INPP`, `SCAL`, `CLR`, `ADD`, `RDAC`, `WRTT`,
 
 The public error codes include `camberDesign.noGeometry`,
 `camberDesign.emptyGeometry`, `camberDesign.nonFiniteGeometry`,
-`camberDesign.capacityExceeded`, `camberDesign.degenerateGeometry`,
-`camberDesign.invalidState`, `camberDesign.numericalFailure`,
-`camberDesign.operationFailed` and `camberDesign.internal`.
+`camberDesign.capacityExceeded`, `camberDesign.degenerateGeometry` and
+`camberDesign.internal`.
 
 The workspace performs no file I/O, console I/O or GUI I/O. It does not depend
 on Qt or on an analysis session. It has no widget, workflow tab, transfer or
