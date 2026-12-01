@@ -11,6 +11,7 @@ include/xfoil/session/SessionState.h
 include/xfoil/session/SessionOps.h
 include/xfoil/session/SessionProjections.h
 src/session/Analyze.cpp
+src/session/CamberDesignWorkspace.cpp
 src/session/GeometryDesignWorkspace.cpp
 src/session/PublicSession.cpp
 src/session/SessionOps.cpp

@@ -34,6 +34,7 @@
 
 #include "LibraryNoIoShim.h"
 #include "xfoil/AnalysisConfig.h"
+#include "xfoil/CamberDesignWorkspace.h"
 #include "xfoil/AnalysisRequest.h"
 #include "xfoil/Analyze.h"
 #include "xfoil/Progress.h"
@@ -332,6 +333,19 @@ bool runApiWorkflow(const xfoil::geometry::AirfoilGeometry& memoryGeometry) {
   }
 
   if (progressEvents <= 0) {
+    return false;
+  }
+
+  xfoil::CamberDesignWorkspace camber;
+  if (camber.adopt(memoryGeometry).isErr() || !camber.hasGeometry() ||
+      camber.isDirty()) {
+    return false;
+  }
+  const xfoil::CamberDesignOutput camberOutput = camber.output();
+  if (camberOutput.geometry.pointCount() != memoryGeometry.pointCount()) {
+    return false;
+  }
+  if (camber.markClean().isErr() || camber.resetToSource().isErr()) {
     return false;
   }
 

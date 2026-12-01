@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "xfoil/AnalysisConfig.h"
+#include "xfoil/CamberDesignWorkspace.h"
 #include "xfoil/AnalysisRequest.h"
 #include "xfoil/Analyze.h"
 #include "xfoil/Progress.h"
@@ -43,6 +44,17 @@ int main() {
       {0.5, -0.08}, {1.0, 0.0}};
   xfoil::geometry::AirfoilGeometry geometry;
   if (!geometry.assign("consumer", points).success()) {
+    return 1;
+  }
+
+  xfoil::CamberDesignWorkspace camber;
+  if (camber.adopt(geometry).isErr() || !camber.hasGeometry() ||
+      camber.isDirty()) {
+    return 1;
+  }
+  const xfoil::CamberDesignOutput camberOutput = camber.output();
+  if (camberOutput.geometry.pointCount() != geometry.pointCount() ||
+      camber.markClean().isErr() || camber.resetToSource().isErr()) {
     return 1;
   }
 

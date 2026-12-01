@@ -2,7 +2,7 @@
 
 The separate [XFOIL.next Library User Manual](../XFOIL.next-Library-Manual.pdf)
 documents the 2.1.0 library baseline. This page is the current public API
-reference and includes the 2.0.0 and 2.1.0 additions.
+reference and includes the 2.0.0, 2.1.0 and 2.2.0 additions.
 
 The public API is a small, value-typed, session-based interface under the
 `xfoil` namespace. It exposes no raw pointers, no public solver arrays, no
@@ -33,6 +33,7 @@ xfoil/SessionTypes.h              GeometrySetResult / GeometrySetError
 xfoil/Types.h                     Point2D, Vector2D, Degrees, Radians
 xfoil/geometry/AirfoilGeometry.h  owning unpanelled coordinate value type
 xfoil/GeometryDesignWorkspace.h   owning GDES geometry-design workspace
+xfoil/CamberDesignWorkspace.h     owning Camber Design workspace foundation
 xfoil/gui/AnalysisWorkflowSetup.h owning GUI host setup/view value types
 xfoil/gui/Export.h                optional GUI visibility/import-export macro
 xfoil/gui/GuiState.h              optional GUI workflow state values
@@ -281,6 +282,59 @@ The workspace performs no file I/O, console I/O or GUI I/O. It does not depend
 on Qt or on an analysis session. It has no preview, undo, paneling or
 analysis-transfer API in 2.1.0. CAMB, MDES and QDES remain separate
 workflows.
+
+## `xfoil::CamberDesignWorkspace`
+
+`CamberDesignWorkspace` is the public owning foundation for the Camber Design
+workflow. It is independent of `GeometryDesignWorkspace`, `XFoilSession` and
+the optional Qt widgets. The header is `xfoil/CamberDesignWorkspace.h`.
+
+```cpp
+#include "xfoil/CamberDesignWorkspace.h"
+
+xfoil::CamberDesignWorkspace camber;
+xfoil::Result<void> adopted = camber.adopt(geometry);
+if (adopted.isErr()) { /* adopted.error() */ }
+
+xfoil::CamberDesignOutput snapshot = camber.output();
+```
+
+The source geometry is an owning copy of the last successfully adopted
+geometry. It remains the reset target for `resetToSource()` even after a
+successful external transfer. The working geometry is an independent copy.
+`workingGeometry()` returns an owning value; `sourceGeometry()` returns a const
+view that remains valid while the workspace exists. Neither the source nor the
+working geometry is normalized, reoriented, closed, panelized or renamed by
+adoption.
+
+`output()` returns an owning `CamberDesignOutput` containing the current
+working geometry. It contains no panels, analysis results, staged CAMB arrays
+or reports. The value remains valid after the workspace is destroyed or moved.
+
+`isDirty()` compares the complete dirty-relevant workspace state with the clean
+checkpoint. `markClean()` records the current complete state as the new
+checkpoint after a host transfer; it changes neither source nor working
+geometry. `resetToSource()` atomically rebuilds the working geometry and the
+private CAMB initialization state from the source and establishes a new clean
+checkpoint.
+
+The workspace initializes the private CAMB evaluation state from the adopted
+working geometry, including the current thickness/camber evaluation and empty
+added-camber/loading data. The CAMB point arrays, distributions, loading
+integrals, reports and operations are not public in this foundation slice.
+There is no `SETC`, `INPC`, `INPP`, `SCAL`, `CLR`, `ADD`, `RDAC`, `WRTT`,
+`WRTC`, `TFAC`, `TSET` or `HIGH` method yet.
+
+The public error codes include `camberDesign.noGeometry`,
+`camberDesign.emptyGeometry`, `camberDesign.nonFiniteGeometry`,
+`camberDesign.capacityExceeded`, `camberDesign.degenerateGeometry`,
+`camberDesign.invalidState`, `camberDesign.numericalFailure`,
+`camberDesign.operationFailed` and `camberDesign.internal`.
+
+The workspace performs no file I/O, console I/O or GUI I/O. It does not depend
+on Qt or on an analysis session. It has no widget, workflow tab, transfer or
+CAMB-operation API. A later `Camber Design` widget and host transfer are
+separate slices.
 
 ## Configuration
 
@@ -1095,7 +1149,7 @@ g++ -std=c++20 -DXFOIL_NEXT_USE_SHARED -I"$PREFIX/include" \
     example.cpp -L"$PREFIX/lib" -lxfoil_next -o example
 ```
 
-The product version is 2.1.0. There is no CMake package and no stable C++
+The product version is 2.2.0. There is no CMake package and no stable C++
 ABI promise in the current public API. Consumers must use a
 compatible C++ standard library and compiler/ABI. The pkg-config file is
 `xfoil-next.pc`; `make test-consumers` builds static and shared consumers
