@@ -557,7 +557,7 @@ LIB_SHARED_IMPORT_FLAG := -Wl,--out-implib
 	test-sanitize test-valgrind \
 	test-reference test-reference-determinism test-harnesses \
 	check-fortran-sha check-dependencies \
-	check-release-inventory check-license-headers \
+	check-private-docs check-release-inventory check-license-headers \
 	check-public-docs check-product-binary-layout \
 	core-link-check session-link-check library-link-check \
 	check-library-dependencies library-symbol-check print-library-sources \
@@ -1198,7 +1198,14 @@ check-gui-binary-layout:
 		--root . --binroot "$(BINROOT)" --buildroot "$(BUILDROOT)" \
 		--suffix "$(EXEEXT)" --require-gui
 
-check-release-inventory:
+check-private-docs:
+	python3 tools/check-private-doc-paths.py --self-test
+	python3 tools/check-private-doc-paths.py
+
+# Private-documentation path gate (non-writing): binding
+# Rejects any tracked path below docs/gui/, docs/library/ or
+# docs/xfoil.next-library/. These roots remain local-only.
+check-release-inventory: check-private-docs
 	python3 tools/check-release-inventory.py
 
 # License-header gate (non-writing): binding
@@ -1458,6 +1465,7 @@ help:
 	@echo ""
 	@echo "Gates:"
 	@echo "  make check-dependencies  - dependency and forbidden-state gates"
+	@echo "  make check-private-docs   - reject tracked private documentation paths"
 	@echo "  make check-release-inventory - release inventory / hygiene gate"
 	@echo "  make check-license-headers   - GPL-3.0-or-later source header gate"
 	@echo "  make check-public-docs     - public documentation set gate"
