@@ -345,7 +345,21 @@ bool runApiWorkflow(const xfoil::geometry::AirfoilGeometry& memoryGeometry) {
   if (camberOutput.geometry.pointCount() != memoryGeometry.pointCount()) {
     return false;
   }
-  if (camber.markClean().isErr() || camber.resetToSource().isErr()) {
+  const std::vector<xfoil::AddedLoadingPoint> loading = {
+      {0.0, 0.0}, {0.5, 0.2}, {1.0, 0.0}};
+  const xfoil::Result<xfoil::AddedLoadingSummary> summary =
+      camber.setAddedLoadingFromPoints(loading);
+  if (summary.isErr() || !camber.hasStagedAddition() ||
+      camber.addedLoadingPoints().size() != loading.size() ||
+      camber.addedCamberPoints().empty() ||
+      !camber.addedLoadingSummary().has_value()) {
+    return false;
+  }
+  const auto scaled = camber.scaleStagedAddition(2.0);
+  if (scaled.isErr() || !scaled.value().has_value() ||
+      camber.clearStagedAddition().isErr() ||
+      camber.hasStagedAddition() || camber.markClean().isErr() ||
+      camber.resetToSource().isErr()) {
     return false;
   }
 

@@ -53,8 +53,24 @@ int main() {
     return 1;
   }
   const xfoil::CamberDesignOutput camberOutput = camber.output();
-  if (camberOutput.geometry.pointCount() != geometry.pointCount() ||
-      camber.markClean().isErr() || camber.resetToSource().isErr()) {
+  if (camberOutput.geometry.pointCount() != geometry.pointCount()) {
+    return 1;
+  }
+  const std::vector<xfoil::AddedLoadingPoint> loading = {
+      {0.0, 0.0}, {0.5, 0.2}, {1.0, 0.0}};
+  const xfoil::Result<xfoil::AddedLoadingSummary> summary =
+      camber.setAddedLoadingFromPoints(loading);
+  if (summary.isErr() || !camber.hasStagedAddition() ||
+      camber.addedLoadingPoints().size() != loading.size() ||
+      camber.addedCamberPoints().empty() ||
+      !camber.addedLoadingSummary().has_value()) {
+    return 1;
+  }
+  const auto scaled = camber.scaleStagedAddition(2.0);
+  if (scaled.isErr() || !scaled.value().has_value() ||
+      camber.clearStagedAddition().isErr() ||
+      camber.hasStagedAddition() || camber.markClean().isErr() ||
+      camber.resetToSource().isErr()) {
     return 1;
   }
 

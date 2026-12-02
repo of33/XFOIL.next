@@ -57,6 +57,12 @@ Result<void> fail(ErrorCategory category, const char* code,
   return Result<void>::fail(makeError(category, code, message));
 }
 
+template <typename T>
+Result<T> failAs(ErrorCategory category, const char* code,
+                 const char* message) {
+  return Result<T>::fail(makeError(category, code, message));
+}
+
 bool finite(double value) noexcept {
   return std::isfinite(value);
 }
@@ -163,10 +169,18 @@ bool equalCamber(const core::geometry_design::CamberSession& first,
          first.xlStatus == second.xlStatus;
 }
 
+enum class StagingSource {
+  none,
+  camberPoints,
+  loadingPoints
+};
+
 struct CleanCheckpoint {
   geometry::AirfoilGeometry working;
   core::geometry_design::GeometryDesignBuffer design;
   core::geometry_design::CamberSession camber;
+  StagingSource stagingSource{StagingSource::none};
+  std::optional<AddedLoadingSummary> loadingSummary;
 };
 
 struct WorkspaceData {
@@ -175,15 +189,33 @@ struct WorkspaceData {
   core::geometry_design::GeometryDesignBuffer design;
   core::geometry_design::CamberSession camber;
   std::optional<CleanCheckpoint> checkpoint;
+  StagingSource stagingSource{StagingSource::none};
+  std::optional<AddedLoadingSummary> loadingSummary;
   bool hasSource{false};
   bool dirty{false};
 };
+
+bool equalSummary(const std::optional<AddedLoadingSummary>& first,
+                  const std::optional<AddedLoadingSummary>& second) {
+  if (first.has_value() != second.has_value()) {
+    return false;
+  }
+  if (!first.has_value()) {
+    return true;
+  }
+  return nearlyEqual(first->deltaLiftCoefficient,
+                     second->deltaLiftCoefficient) &&
+         nearlyEqual(first->deltaMomentCoefficient,
+                     second->deltaMomentCoefficient);
+}
 
 bool equalCheckpoint(const WorkspaceData& data,
                      const CleanCheckpoint& checkpoint) {
   return equalGeometry(data.working, checkpoint.working) &&
          equalDesign(data.design, checkpoint.design) &&
-         equalCamber(data.camber, checkpoint.camber);
+         equalCamber(data.camber, checkpoint.camber) &&
+         data.stagingSource == checkpoint.stagingSource &&
+         equalSummary(data.loadingSummary, checkpoint.loadingSummary);
 }
 
 CleanCheckpoint currentCheckpoint(const WorkspaceData& data) {
@@ -191,6 +223,8 @@ CleanCheckpoint currentCheckpoint(const WorkspaceData& data) {
   checkpoint.working = data.working;
   checkpoint.design = data.design;
   checkpoint.camber = data.camber;
+  checkpoint.stagingSource = data.stagingSource;
+  checkpoint.loadingSummary = data.loadingSummary;
   return checkpoint;
 }
 
@@ -285,6 +319,8 @@ Result<void> buildState(WorkspaceData& data) {
 
   data.design = std::move(design);
   data.camber = std::move(camber);
+  data.stagingSource = StagingSource::none;
+  data.loadingSummary.reset();
   return Result<void>::ok();
 }
 
@@ -293,6 +329,265 @@ Result<void> requireGeometry(const WorkspaceData& data) {
     return fail(ErrorCategory::invalidState, "camberDesign.noGeometry",
                 "No geometry is available.");
   }
+  return Result<void>::ok();
+}
+
+bool inUnitInterval(double value) noexcept {
+  return value >= 0.0 && value <= 1.0;
+}
+
+bool finiteSummary(const AddedLoadingSummary& summary) noexcept {
+  return finite(summary.deltaLiftCoefficient) &&
+         finite(summary.deltaMomentCoefficient);
+}
+
+AddedLoadingSummary toPublicSummary(
+    const core::geometry_design::LoadingIntegrals& integrals) {
+  AddedLoadingSummary summary;
+  summary.deltaLiftCoefficient = integrals.clx;
+  summary.deltaMomentCoefficient = integrals.cmx;
+  return summary;
+}
+
+bool finiteSpan(std::span<const double> values) noexcept {
+  for (double value : values) {
+    if (!finite(value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+Result<void> validateCamberPoints(
+    std::span<const AddedCamberPoint> points) {
+  if (points.size() < 2) {
+    return fail(ErrorCategory::invalidArgument,
+                "camberDesign.invalidStations",
+                "At least two Added-Camber points are required.");
+  }
+  if (points.size() > core::camberTableCapacity) {
+    return fail(ErrorCategory::capacityExceeded,
+                "camberDesign.capacityExceeded",
+                "The Added-Camber point list exceeds the supported capacity.");
+  }
+  for (const AddedCamberPoint& point : points) {
+    if (!finite(point.x) || !finite(point.y)) {
+      return fail(ErrorCategory::invalidArgument,
+                  "camberDesign.nonFiniteParameter",
+                  "The Added-Camber points contain a non-finite value.");
+    }
+    if (!inUnitInterval(point.x)) {
+      return fail(ErrorCategory::invalidArgument,
+                  "camberDesign.invalidStations",
+                  "Added-Camber x/c must lie within [0,1].");
+    }
+  }
+  return Result<void>::ok();
+}
+
+Result<void> validateLoadingPoints(
+    std::span<const AddedLoadingPoint> points) {
+  if (points.size() < 2) {
+    return fail(ErrorCategory::invalidArgument,
+                "camberDesign.loadingTooFewPoints",
+                "At least two Added-Loading points are required.");
+  }
+  if (points.size() > core::camberTableCapacity) {
+    return fail(ErrorCategory::capacityExceeded,
+                "camberDesign.capacityExceeded",
+                "The Added-Loading point list exceeds the supported capacity.");
+  }
+
+  std::size_t leadingEdgeCount = 0;
+  std::size_t trailingEdgeCount = 0;
+  std::vector<double> stations;
+  stations.reserve(points.size());
+  for (const AddedLoadingPoint& point : points) {
+    if (!finite(point.x) || !finite(point.deltaCp)) {
+      return fail(ErrorCategory::invalidArgument,
+                  "camberDesign.nonFiniteParameter",
+                  "The Added-Loading points contain a non-finite value.");
+    }
+    if (!inUnitInterval(point.x)) {
+      return fail(ErrorCategory::invalidArgument,
+                  "camberDesign.invalidStations",
+                  "Added-Loading x/c must lie within [0,1].");
+    }
+    if (point.x == 0.0) {
+      ++leadingEdgeCount;
+    }
+    if (point.x == 1.0) {
+      ++trailingEdgeCount;
+    }
+    stations.push_back(point.x);
+  }
+
+  if (leadingEdgeCount != 1 || trailingEdgeCount != 1) {
+    return fail(ErrorCategory::invalidArgument,
+                "camberDesign.invalidStations",
+                "Added Loading requires exactly one x/c = 0 and one "
+                "x/c = 1 point.");
+  }
+
+  std::sort(stations.begin(), stations.end());
+  for (std::size_t index = 0; index < stations.size();) {
+    std::size_t end = index + 1;
+    while (end < stations.size() && stations[end] == stations[index]) {
+      ++end;
+    }
+    const double station = stations[index];
+    if (station != 0.0 && station != 1.0 &&
+        end - index > 2) {
+      return fail(ErrorCategory::invalidArgument,
+                  "camberDesign.loadingDuplicateX",
+                  "At most two identical interior Added-Loading x/c values "
+                  "are allowed.");
+    }
+    index = end;
+  }
+  return Result<void>::ok();
+}
+
+std::vector<core::geometry_design::CamberInputPoint> toCorePoints(
+    std::span<const AddedCamberPoint> points) {
+  std::vector<core::geometry_design::CamberInputPoint> converted;
+  converted.reserve(points.size());
+  for (const AddedCamberPoint& point : points) {
+    converted.push_back({point.x, point.y});
+  }
+  return converted;
+}
+
+std::vector<core::geometry_design::CamberInputPoint> toCoreLoadingPoints(
+    std::span<const AddedLoadingPoint> points) {
+  std::vector<core::geometry_design::CamberInputPoint> converted;
+  converted.reserve(points.size());
+  for (const AddedLoadingPoint& point : points) {
+    converted.push_back({point.x, point.deltaCp});
+  }
+  return converted;
+}
+
+AddedCamberPoint publicCamberPoint(
+    const core::geometry_design::CamberSession& session, double x,
+    double y) {
+  AddedCamberPoint point;
+  const double xOrigin = session.xcam.empty() ? 0.0 : session.xcam.front();
+  const double determinant =
+      session.xbch * session.xbch + session.ybch * session.ybch;
+  if (!(determinant > 0.0)) {
+    return point;
+  }
+  const double xGeo = x - xOrigin;
+  const double yGeo = y;
+  point.x = (xGeo * session.xbch + yGeo * session.ybch) / determinant;
+  point.y = (-xGeo * session.ybch + yGeo * session.xbch) / determinant;
+  return point;
+}
+
+AddedLoadingPoint publicLoadingPoint(
+    const core::geometry_design::CamberSession& session, double x,
+    double deltaCp) {
+  AddedLoadingPoint point;
+  const double xOrigin = session.xcam.empty() ? 0.0 : session.xcam.front();
+  if (!(session.xbch > 0.0)) {
+    return point;
+  }
+  point.x = (x - xOrigin) / session.xbch;
+  point.deltaCp = deltaCp;
+  return point;
+}
+
+std::vector<AddedCamberPoint> activeCamberInputPoints(
+    const core::geometry_design::CamberSession& session) {
+  std::vector<AddedCamberPoint> points;
+  points.reserve(session.ncadd);
+  for (std::size_t index = 0; index < session.ncadd; ++index) {
+    points.push_back(publicCamberPoint(session, session.xcadd[index],
+                                       session.ycadd[index]));
+  }
+  return points;
+}
+
+std::vector<AddedCamberPoint> derivedCamberPoints(
+    const core::geometry_design::CamberSession& session) {
+  std::vector<AddedCamberPoint> points;
+  points.reserve(session.ncam);
+  for (std::size_t index = 0; index < session.ncam; ++index) {
+    points.push_back(publicCamberPoint(session, session.xcam[index],
+                                       session.ycam[index]));
+  }
+  return points;
+}
+
+std::vector<AddedLoadingPoint> activeLoadingPoints(
+    const core::geometry_design::CamberSession& session) {
+  std::vector<AddedLoadingPoint> points;
+  points.reserve(session.npadd);
+  for (std::size_t index = 0; index < session.npadd; ++index) {
+    points.push_back(publicLoadingPoint(session, session.xpadd[index],
+                                        session.ypadd[index]));
+  }
+  return points;
+}
+
+Result<void> validateSessionState(
+    const core::geometry_design::CamberSession& session,
+    StagingSource source) {
+  if (session.ncam < 2 || session.xcam.size() != session.ncam ||
+      session.ycam.size() != session.ncam ||
+      session.ycamp.size() != session.ncam ||
+      session.pcam.size() != session.ncam ||
+      session.pcamp.size() != session.ncam ||
+      session.xcadd.size() != session.ncadd ||
+      session.ycadd.size() != session.ncadd ||
+      session.ycadddp.size() != session.ncadd ||
+      session.xpadd.size() != session.npadd ||
+      session.ypadd.size() != session.npadd ||
+      session.ypadddp.size() != session.npadd) {
+    return fail(ErrorCategory::internal, "camberDesign.internal",
+                "The CAMB staging state has inconsistent active lengths.");
+  }
+  if (session.ncadd > core::camberTableCapacity ||
+      session.npadd > core::camberTableCapacity) {
+    return fail(ErrorCategory::capacityExceeded,
+                "camberDesign.capacityExceeded",
+                "The CAMB staging state exceeds the supported capacity.");
+  }
+  if ((source == StagingSource::camberPoints && session.ncadd < 2) ||
+      (source == StagingSource::loadingPoints && session.npadd < 2)) {
+    return fail(ErrorCategory::invalidArgument,
+                "camberDesign.invalidStations",
+                "The staged definition has too few active stations.");
+  }
+  if (!finite(session.xbch) || !(session.xbch > 0.0) ||
+      !finite(session.ybch) || !finite(session.sbch) ||
+      !(session.sbch > 0.0) ||
+      !finiteSpan(session.xcam) || !finiteSpan(session.ycam) ||
+      !finiteSpan(session.ycamp) || !finiteSpan(session.pcam) ||
+      !finiteSpan(session.pcamp) || !finiteSpan(session.xcadd) ||
+      !finiteSpan(session.ycadd) || !finiteSpan(session.ycadddp) ||
+      !finiteSpan(session.xpadd) || !finiteSpan(session.ypadd) ||
+      !finiteSpan(session.ypadddp)) {
+    return fail(ErrorCategory::internal, "camberDesign.numericalFailure",
+                "The CAMB staging state contains a non-finite value.");
+  }
+  return Result<void>::ok();
+}
+
+Result<void> resetStaging(WorkspaceData& data) {
+  try {
+    data.camber = core::geometry_design::initCamberSession(
+        data.design, data.camber.xcmref);
+  } catch (const std::exception&) {
+    return fail(ErrorCategory::internal, "camberDesign.internal",
+                "The CAMB staging state could not be reset.");
+  } catch (...) {
+    return fail(ErrorCategory::internal, "camberDesign.internal",
+                "The CAMB staging state could not be reset.");
+  }
+  data.stagingSource = StagingSource::none;
+  data.loadingSummary.reset();
   return Result<void>::ok();
 }
 
@@ -357,6 +652,281 @@ CamberDesignOutput CamberDesignWorkspace::output() const {
     result.geometry = impl_->state.working;
   }
   return result;
+}
+
+Result<void>
+CamberDesignWorkspace::setAddedCamberFromCurrentCamberline() {
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return available;
+  }
+
+  WorkspaceData candidate = impl_->state;
+  const Result<void> reset = resetStaging(candidate);
+  if (reset.isErr()) {
+    return reset;
+  }
+
+  try {
+    core::geometry_design::setAddedCamberFromCamberline(candidate.camber,
+                                                        candidate.design);
+  } catch (const std::invalid_argument&) {
+    return fail(ErrorCategory::invalidArgument,
+                "camberDesign.numericalFailure",
+                "The current camber line cannot be staged.");
+  } catch (const std::exception&) {
+    return fail(ErrorCategory::internal,
+                "camberDesign.numericalFailure",
+                "The current camber line staging failed.");
+  } catch (...) {
+    return fail(ErrorCategory::internal, "camberDesign.internal",
+                "The current camber line staging failed.");
+  }
+
+  candidate.stagingSource = StagingSource::camberPoints;
+  candidate.loadingSummary.reset();
+  const Result<void> checked =
+      validateSessionState(candidate.camber, candidate.stagingSource);
+  if (checked.isErr()) {
+    return checked;
+  }
+
+  updateDirty(candidate);
+  impl_->state = std::move(candidate);
+  return Result<void>::ok();
+}
+
+Result<void> CamberDesignWorkspace::setAddedCamberFromPoints(
+    std::span<const AddedCamberPoint> points) {
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return available;
+  }
+  const Result<void> valid = validateCamberPoints(points);
+  if (valid.isErr()) {
+    return valid;
+  }
+
+  WorkspaceData candidate = impl_->state;
+  const Result<void> reset = resetStaging(candidate);
+  if (reset.isErr()) {
+    return reset;
+  }
+
+  const std::vector<core::geometry_design::CamberInputPoint> corePoints =
+      toCorePoints(points);
+  try {
+    core::geometry_design::inputAddedCamberPoints(candidate.camber,
+                                                  corePoints);
+  } catch (const std::invalid_argument&) {
+    return fail(ErrorCategory::invalidArgument,
+                "camberDesign.invalidStations",
+                "The Added-Camber points do not define a valid station set.");
+  } catch (const std::exception&) {
+    return fail(ErrorCategory::internal,
+                "camberDesign.numericalFailure",
+                "The Added-Camber staging failed.");
+  } catch (...) {
+    return fail(ErrorCategory::internal, "camberDesign.internal",
+                "The Added-Camber staging failed.");
+  }
+
+  candidate.stagingSource = StagingSource::camberPoints;
+  candidate.loadingSummary.reset();
+  const Result<void> checked =
+      validateSessionState(candidate.camber, candidate.stagingSource);
+  if (checked.isErr()) {
+    return checked;
+  }
+
+  updateDirty(candidate);
+  impl_->state = std::move(candidate);
+  return Result<void>::ok();
+}
+
+Result<AddedLoadingSummary>
+CamberDesignWorkspace::setAddedLoadingFromPoints(
+    std::span<const AddedLoadingPoint> points) {
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return Result<AddedLoadingSummary>::fail(available.error());
+  }
+  const Result<void> valid = validateLoadingPoints(points);
+  if (valid.isErr()) {
+    return Result<AddedLoadingSummary>::fail(valid.error());
+  }
+
+  WorkspaceData candidate = impl_->state;
+  const Result<void> reset = resetStaging(candidate);
+  if (reset.isErr()) {
+    return Result<AddedLoadingSummary>::fail(reset.error());
+  }
+
+  const std::vector<core::geometry_design::CamberInputPoint> corePoints =
+      toCoreLoadingPoints(points);
+  core::geometry_design::LoadingIntegrals integrals;
+  try {
+    integrals = core::geometry_design::inputAddedLoadingPoints(
+        candidate.camber, corePoints);
+  } catch (const std::invalid_argument&) {
+    return failAs<AddedLoadingSummary>(
+        ErrorCategory::invalidArgument, "camberDesign.invalidStations",
+        "The Added-Loading points do not define a valid station set.");
+  } catch (const std::exception&) {
+    return failAs<AddedLoadingSummary>(
+        ErrorCategory::internal, "camberDesign.numericalFailure",
+        "The Added-Loading staging failed.");
+  } catch (...) {
+    return failAs<AddedLoadingSummary>(
+        ErrorCategory::internal, "camberDesign.internal",
+        "The Added-Loading staging failed.");
+  }
+
+  if (candidate.camber.npadd != points.size()) {
+    return failAs<AddedLoadingSummary>(
+        ErrorCategory::internal, "camberDesign.internal",
+        "The staged Added Loading does not match the explicit points.");
+  }
+
+  const AddedLoadingSummary summary = toPublicSummary(integrals);
+  if (!finiteSummary(summary)) {
+    return failAs<AddedLoadingSummary>(
+        ErrorCategory::internal, "camberDesign.numericalFailure",
+        "The Added-Loading summary is not finite.");
+  }
+
+  candidate.stagingSource = StagingSource::loadingPoints;
+  candidate.loadingSummary = summary;
+  const Result<void> checked =
+      validateSessionState(candidate.camber, candidate.stagingSource);
+  if (checked.isErr()) {
+    return Result<AddedLoadingSummary>::fail(checked.error());
+  }
+
+  updateDirty(candidate);
+  impl_->state = std::move(candidate);
+  return Result<AddedLoadingSummary>::ok(summary);
+}
+
+Result<std::optional<AddedLoadingSummary>>
+CamberDesignWorkspace::scaleStagedAddition(double factor) {
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return Result<std::optional<AddedLoadingSummary>>::fail(
+        available.error());
+  }
+  if (!finite(factor)) {
+    return failAs<std::optional<AddedLoadingSummary>>(
+        ErrorCategory::invalidArgument, "camberDesign.nonFiniteParameter",
+        "The staging scale factor must be finite.");
+  }
+  if (impl_->state.stagingSource == StagingSource::none) {
+    return Result<std::optional<AddedLoadingSummary>>::ok(std::nullopt);
+  }
+  if (factor == 1.0) {
+    return Result<std::optional<AddedLoadingSummary>>::ok(
+        impl_->state.stagingSource == StagingSource::loadingPoints
+            ? impl_->state.loadingSummary
+            : std::nullopt);
+  }
+
+  WorkspaceData candidate = impl_->state;
+  core::geometry_design::LoadingIntegrals integrals;
+  try {
+    integrals = core::geometry_design::scaleAddedCamberAllActive(
+        candidate.camber, factor);
+  } catch (const std::invalid_argument&) {
+    return failAs<std::optional<AddedLoadingSummary>>(
+        ErrorCategory::invalidArgument, "camberDesign.numericalFailure",
+        "The staged definition cannot be scaled.");
+  } catch (const std::exception&) {
+    return failAs<std::optional<AddedLoadingSummary>>(
+        ErrorCategory::internal, "camberDesign.numericalFailure",
+        "The staging scale operation failed.");
+  } catch (...) {
+    return failAs<std::optional<AddedLoadingSummary>>(
+        ErrorCategory::internal, "camberDesign.internal",
+        "The staging scale operation failed.");
+  }
+
+  const AddedLoadingSummary summary = toPublicSummary(integrals);
+  if (!finiteSummary(summary)) {
+    return failAs<std::optional<AddedLoadingSummary>>(
+        ErrorCategory::internal, "camberDesign.numericalFailure",
+        "The scaled Added-Loading summary is not finite.");
+  }
+
+  const bool hasLoadingSummary =
+      candidate.stagingSource == StagingSource::loadingPoints;
+  if (hasLoadingSummary) {
+    candidate.loadingSummary = summary;
+  } else {
+    candidate.loadingSummary.reset();
+  }
+  const Result<void> checked =
+      validateSessionState(candidate.camber, candidate.stagingSource);
+  if (checked.isErr()) {
+    return Result<std::optional<AddedLoadingSummary>>::fail(
+        checked.error());
+  }
+
+  updateDirty(candidate);
+  impl_->state = std::move(candidate);
+  return Result<std::optional<AddedLoadingSummary>>::ok(
+      hasLoadingSummary
+          ? std::optional<AddedLoadingSummary>(summary)
+          : std::nullopt);
+}
+
+Result<void> CamberDesignWorkspace::clearStagedAddition() {
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return available;
+  }
+
+  WorkspaceData candidate = impl_->state;
+  const Result<void> reset = resetStaging(candidate);
+  if (reset.isErr()) {
+    return reset;
+  }
+  updateDirty(candidate);
+  impl_->state = std::move(candidate);
+  return Result<void>::ok();
+}
+
+bool CamberDesignWorkspace::hasStagedAddition() const noexcept {
+  return impl_ != nullptr &&
+         impl_->state.stagingSource != StagingSource::none;
+}
+
+std::vector<AddedCamberPoint>
+CamberDesignWorkspace::addedCamberPoints() const {
+  if (impl_ == nullptr ||
+      impl_->state.stagingSource == StagingSource::none) {
+    return {};
+  }
+  if (impl_->state.stagingSource == StagingSource::camberPoints) {
+    return activeCamberInputPoints(impl_->state.camber);
+  }
+  return derivedCamberPoints(impl_->state.camber);
+}
+
+std::vector<AddedLoadingPoint>
+CamberDesignWorkspace::addedLoadingPoints() const {
+  if (impl_ == nullptr ||
+      impl_->state.stagingSource != StagingSource::loadingPoints) {
+    return {};
+  }
+  return activeLoadingPoints(impl_->state.camber);
+}
+
+std::optional<AddedLoadingSummary>
+CamberDesignWorkspace::addedLoadingSummary() const {
+  if (impl_ == nullptr ||
+      impl_->state.stagingSource != StagingSource::loadingPoints) {
+    return std::nullopt;
+  }
+  return impl_->state.loadingSummary;
 }
 
 bool CamberDesignWorkspace::isDirty() const noexcept {

@@ -462,6 +462,86 @@ TEST(unit, GeometryDesignCamberSessionInppScalAdd2412) {
   CHECK_NEAR(s.ycam[100], 0.0, kFortranAbsTol, kFortranRelTol);
 }
 
+TEST(unit, GeometryDesignCamberSessionLoadingActiveLength) {
+  GeometryDesignBuffer b = designBuffer(2412);
+  CamberSession s = initCamberSession(b);
+  const CamberInputPoint pts[5] = {
+      {0.0, 0.0}, {0.5, 1.0}, {0.5, 2.0}, {0.8, 3.0}, {1.0, 0.0}};
+  const LoadingIntegrals r = inputAddedLoadingPoints(s, pts);
+  CHECK_EQ(s.npadd, 5u);
+  CHECK_EQ(s.xpadd.size(), 5u);
+  CHECK_EQ(s.ypadd.size(), 5u);
+  CHECK_EQ(s.ypadddp.size(), 5u);
+  CHECK_NEAR(s.xpadd[1], s.xpadd[2], 0.0, 0.0);
+  CHECK_NEAR(s.ypadd[1], 1.0, kFortranAbsTol, kFortranRelTol);
+  CHECK_NEAR(s.ypadd[2], 2.0, kFortranAbsTol, kFortranRelTol);
+  CHECK(std::isfinite(r.clx));
+  CHECK(std::isfinite(r.cmx));
+}
+
+TEST(unit, GeometryDesignCamberSessionLoadingThreeDuplicates) {
+  GeometryDesignBuffer b = designBuffer(2412);
+  CamberSession s = initCamberSession(b);
+  const CamberInputPoint pts[5] = {
+      {0.0, 0.0}, {0.5, 1.0}, {0.5, 2.0}, {0.5, 3.0}, {1.0, 0.0}};
+  (void)inputAddedLoadingPoints(s, pts);
+  CHECK_EQ(s.npadd, 4u);
+  CHECK_EQ(s.xpadd.size(), 4u);
+  CHECK_EQ(s.ypadd.size(), 4u);
+  CHECK_EQ(s.ypadddp.size(), 4u);
+  std::size_t count = 0;
+  for (double x : s.xpadd) {
+    if (std::abs(x - 0.5) < 1.0e-12) {
+      ++count;
+    }
+  }
+  CHECK_EQ(count, 2u);
+}
+
+TEST(unit, GeometryDesignCamberSessionCamberActiveLength) {
+  GeometryDesignBuffer b = designBuffer(2412);
+  CamberSession s = initCamberSession(b);
+  const CamberInputPoint pts[5] = {
+      {0.0, 0.0}, {0.5, 0.01}, {0.5, 0.02}, {0.5, 0.03}, {1.0, 0.0}};
+  inputAddedCamberPoints(s, pts);
+  CHECK_EQ(s.ncadd, 4u);
+  CHECK_EQ(s.xcadd.size(), 4u);
+  CHECK_EQ(s.ycadd.size(), 4u);
+  CHECK_EQ(s.ycadddp.size(), 4u);
+}
+
+TEST(unit, GeometryDesignCamberSessionScaleAllActiveLoading) {
+  GeometryDesignBuffer b = designBuffer(2412);
+  const CamberInputPoint pts[5] = {
+      {0.0, 0.0}, {0.2, 1.0}, {0.5, 2.0}, {0.8, 3.0}, {1.0, 0.0}};
+
+  CamberSession legacy = initCamberSession(b);
+  const LoadingIntegrals legacyBase = inputAddedLoadingPoints(legacy, pts);
+  const LoadingIntegrals legacyScaled = scaleAddedCamber(legacy, 2.0);
+  CHECK_NEAR(legacyScaled.clx, 2.0 * legacyBase.clx, kFortranAbsTol,
+             kFortranRelTol);
+  CHECK_NEAR(legacy.ypadd[2], 2.0, kFortranAbsTol, kFortranRelTol);
+  CHECK_NEAR(legacy.ypadd[3], 3.0, kFortranAbsTol, kFortranRelTol);
+
+  CamberSession consistent = initCamberSession(b);
+  const LoadingIntegrals base =
+      inputAddedLoadingPoints(consistent, pts);
+  const std::vector<double> before = consistent.ypadd;
+  const std::vector<double> beforeYcam = consistent.ycam;
+  const LoadingIntegrals scaled = scaleAddedCamberAllActive(consistent, 2.0);
+  CHECK_EQ(consistent.ypadd.size(), before.size());
+  for (std::size_t index = 0; index < before.size(); ++index) {
+    CHECK_NEAR(consistent.ypadd[index], 2.0 * before[index],
+               kFortranAbsTol, kFortranRelTol);
+  }
+  for (std::size_t index = 0; index < beforeYcam.size(); ++index) {
+    CHECK_NEAR(consistent.ycam[index], 2.0 * beforeYcam[index],
+               kFortranAbsTol, kFortranRelTol);
+  }
+  CHECK_NEAR(scaled.clx, 2.0 * base.clx, kFortranAbsTol, kFortranRelTol);
+  CHECK_NEAR(scaled.cmx, 2.0 * base.cmx, kFortranAbsTol, kFortranRelTol);
+}
+
 TEST(unit, GeometryDesignGdesSetBuffer2412) {
   // reference: gdes_ops_reference.txt GSE.
   const SplineProfile p = splinedNaca4(2412);

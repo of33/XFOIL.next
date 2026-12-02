@@ -33,7 +33,7 @@ xfoil/SessionTypes.h              GeometrySetResult / GeometrySetError
 xfoil/Types.h                     Point2D, Vector2D, Degrees, Radians
 xfoil/geometry/AirfoilGeometry.h  owning unpanelled coordinate value type
 xfoil/GeometryDesignWorkspace.h   owning GDES geometry-design workspace
-xfoil/CamberDesignWorkspace.h     owning Camber Design workspace foundation
+xfoil/CamberDesignWorkspace.h     owning Camber Design workspace and staging
 xfoil/gui/AnalysisWorkflowSetup.h owning GUI host setup/view value types
 xfoil/gui/Export.h                optional GUI visibility/import-export macro
 xfoil/gui/GuiState.h              optional GUI workflow state values
@@ -285,9 +285,11 @@ workflows.
 
 ## `xfoil::CamberDesignWorkspace`
 
-`CamberDesignWorkspace` is the public owning foundation for the Camber Design
-workflow. It is independent of `GeometryDesignWorkspace`, `XFoilSession` and
-the optional Qt widgets. The header is `xfoil/CamberDesignWorkspace.h`.
+`CamberDesignWorkspace` is the public owning Camber Design workspace. It owns
+the source geometry, an independent working geometry, private CAMB staging
+state and a clean checkpoint. It is independent of `GeometryDesignWorkspace`,
+`XFoilSession` and the optional Qt widgets. The header is
+`xfoil/CamberDesignWorkspace.h`.
 
 ```cpp
 #include "xfoil/CamberDesignWorkspace.h"
@@ -311,29 +313,132 @@ adoption.
 working geometry. It contains no panels, analysis results, staged CAMB arrays
 or reports. The value remains valid after the workspace is destroyed or moved.
 
+### Public staging values
+
+```cpp
+struct xfoil::AddedCamberPoint {
+  double x{};  // x/c
+  double y{};  // Added Camber y/c
+};
+
+struct xfoil::AddedLoadingPoint {
+  double x{};       // x/c
+  double deltaCp{}; // Cp_lower - Cp_upper
+};
+
+struct xfoil::AddedLoadingSummary {
+  double deltaLiftCoefficient{};
+  double deltaMomentCoefficient{};
+};
+```
+
+All values are dimensionless and must be finite. Public `x` values must lie in
+`[0,1]`; the API rejects values outside that interval instead of clamping or
+normalizing them. `AddedLoadingPoint::deltaCp` uses the historical XFOIL
+loading sign `Cp_lower - Cp_upper`; it is not a complete Cp distribution and
+carries no upper/lower surface data.
+
+### Staging operations
+
+```cpp
+Result<void> setAddedCamberFromCurrentCamberline();
+Result<void> setAddedCamberFromPoints(
+    std::span<const AddedCamberPoint> points);
+Result<AddedLoadingSummary> setAddedLoadingFromPoints(
+    std::span<const AddedLoadingPoint> points);
+Result<std::optional<AddedLoadingSummary>> scaleStagedAddition(double factor);
+Result<void> clearStagedAddition();
+
+bool hasStagedAddition() const noexcept;
+
+std::vector<AddedCamberPoint> addedCamberPoints() const;
+std::vector<AddedLoadingPoint> addedLoadingPoints() const;
+std::optional<AddedLoadingSummary> addedLoadingSummary() const;
+```
+
+The `set...` methods replace the active staged definition; they do not append
+to an old definition. The historical CLI commands remain cumulative, but this
+public value API is deterministic:
+
+- `setAddedCamberFromCurrentCamberline()` is the SETC path and stages the
+  current camber line.
+- `setAddedCamberFromPoints()` is the INPC path: sort ascending, FIXDUP
+  duplicate handling, SEGSPL and interpolation onto the private XCAM grid.
+  LE/TE endpoints are not required and incomplete coverage retains the
+  historical spline behavior.
+- `setAddedLoadingFromPoints()` is the INPP path. It requires exactly one
+  `x == 0` and exactly one `x == 1`; endpoint values may be non-zero and are
+  used unchanged. Missing or duplicate endpoint stations are rejected. At most
+  two identical interior `x` values are allowed as a slope break; more are a
+  structured error. The input is sorted with synchronous companion values.
+- A new loading definition replaces the old point definition and rebuilds the
+  generated Added Camber and `Delta CL` / `Delta CM` from the same CAMB kernels.
+- A new camber definition clears the old loading definition. A new loading
+  definition replaces the old camber point definition with the generated
+  camber.
+
+None of these operations changes the working geometry, the source geometry,
+paneling, analysis state or host transfer state.
+
+`scaleStagedAddition()` scales every active Added-Camber point and every active
+Added-Loading point, rebuilds the user splines and recomputes the summary from
+the complete active loading prefix. This intentionally differs from the legacy
+CLI `SCAL` quirk, which scales only up to `NCADD`. A factor of one is a no-op;
+a factor of zero keeps the definition but makes its numerical values neutral.
+
+`clearStagedAddition()` resets the staged definition to neutral. The public
+getters then return empty vectors and no loading summary.
+
+The owning getter `addedCamberPoints()` returns the active x/c,y/c point
+definition after SETC/INPC. After INPP it returns the generated CAMB Added
+Camber sampled on the private uniform XCAM grid (201 points). The getter
+`addedLoadingPoints()` returns the canonical active loading input points in
+ascending x order. `addedLoadingSummary()` is present only for an active
+loading definition.
+
+### Capacity and validation
+
+The public staging capacity is the existing CAMB table capacity, 4808 points.
+Lists above that capacity are rejected atomically. Inputs are validated before
+the core operation: geometry availability, minimum point count, finite values,
+`x/c` range, loading endpoint contract, duplicate contract and capacity.
+Failed operations leave source, working geometry, CAMB state, staged
+definitions, summary, checkpoint and dirty state unchanged.
+
+The active-length/FIXDUP path is corrected in the shared core: after duplicate
+reduction, all subsequent spline evaluation, getters and summary integration
+use only the active prefix; stale vector tails are never observed.
+
+### Dirty, checkpoint and reset
+
 `isDirty()` compares the complete dirty-relevant workspace state with the clean
-checkpoint. `markClean()` records the current complete state as the new
-checkpoint after a host transfer; it changes neither source nor working
-geometry. `resetToSource()` atomically rebuilds the working geometry and the
-private CAMB initialization state from the source and establishes a new clean
-checkpoint.
+checkpoint, including working geometry/name, staged Added-Camber and
+Added-Loading definitions and the active staging identity. `markClean()`
+records all of that state as the new checkpoint. `resetToSource()` rebuilds the
+working geometry and private CAMB state, clears the staged definition and
+establishes a clean checkpoint.
 
-The workspace initializes the private CAMB evaluation state from the adopted
-working geometry, including the current thickness/camber evaluation and empty
-added-camber/loading data. The CAMB point arrays, distributions, loading
-integrals, reports and operations are not public in this foundation slice.
-There is no `SETC`, `INPC`, `INPP`, `SCAL`, `CLR`, `ADD`, `RDAC`, `WRTT`,
-`WRTC`, `TFAC`, `TSET` or `HIGH` method yet.
+### Errors
 
-The public error codes include `camberDesign.noGeometry`,
-`camberDesign.emptyGeometry`, `camberDesign.nonFiniteGeometry`,
-`camberDesign.capacityExceeded`, `camberDesign.degenerateGeometry` and
-`camberDesign.internal`.
+Implemented stable codes include:
+
+```text
+camberDesign.noGeometry
+camberDesign.emptyGeometry
+camberDesign.nonFiniteGeometry
+camberDesign.nonFiniteParameter
+camberDesign.capacityExceeded
+camberDesign.degenerateGeometry
+camberDesign.invalidStations
+camberDesign.loadingTooFewPoints
+camberDesign.loadingDuplicateX
+camberDesign.numericalFailure
+camberDesign.internal
+```
 
 The workspace performs no file I/O, console I/O or GUI I/O. It does not depend
-on Qt or on an analysis session. It has no widget, workflow tab, transfer or
-CAMB-operation API. A later `Camber Design` widget and host transfer are
-separate slices.
+on Qt or on an analysis session. It has no widget, workflow tab, transfer, ADD,
+analysis-Cp conversion or file-based CAMB operation. Those are separate slices.
 
 ## Configuration
 

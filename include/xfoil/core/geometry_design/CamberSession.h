@@ -35,7 +35,7 @@
 // INPC (explicit keyboard points) -> inputAddedCamberPoints
 // INPP (explicit keyboard points) -> inputAddedLoadingPoints
 // CLR -> clearAddedCamber
-// SCAL -> scaleAddedCamber
+// SCAL -> scaleAddedCamber (legacy CLI) / scaleAddedCamberAllActive (public staging)
 // ADD -> applyAddedCamber
 //
 // The COMMON state (CR19: XCADD/YCADD/YCADDP, XPADD/YPADD/YPADDP,
@@ -163,7 +163,17 @@ CamberSession clearAddedCamber(const GeometryDesignBuffer& buffer,
 
 // Fortran: CAMB 'SCAL' (598-640): scales YCADD/YPADD/YCADDP/YPADDP
 // (1..NCADD) and YCAM/YCAMP/PCAM/PCAMP (1..NCAM); CLX/CMX recomputed.
+// This is the legacy CLI-compatible quirk: YPADD is scaled only up to
+// NCADD, not the full active NPADD.
 LoadingIntegrals scaleAddedCamber(CamberSession& session, double scal);
+
+// Consistent public staging variant of SCAL: scales every active
+// added-camber point (1..NCADD) and every active added-loading point
+// (1..NPADD), rebuilds both user-array splines and recomputes CLX/CMX from
+// the complete active loading prefix. XCAM/YCAM/YCAMP/PCAM/PCAMP are scaled
+// linearly as in CAMB.
+LoadingIntegrals scaleAddedCamberAllActive(CamberSession& session,
+                                           double scal);
 
 // Fortran: CAMB 'ADD' (643-683): accumulates the added camber on the
 // camber line of the buffer contour (SOPPS/SEVAL, YB update, SCALC/SEGSPL x2,

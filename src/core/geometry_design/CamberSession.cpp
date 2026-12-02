@@ -65,6 +65,14 @@ void interpolateLoading(CamberSession& s) {
   }
 }
 
+// FIXDUP reduces only the active length; it cannot resize the owning
+// vectors. The CAMB kernels must never see the stale tail after reduction.
+void truncateToActive(std::size_t count, std::vector<double>& x,
+                      std::vector<double>& y) {
+  x.resize(count);
+  y.resize(count);
+}
+
 // CAMB 514-522/623-632: CLX/CMX the Added Loading (Trapezoid via XCAM).
 LoadingIntegrals loadingIntegrals(const CamberSession& s) {
   LoadingIntegrals out;
@@ -204,6 +212,11 @@ void inputAddedCamberPoints(CamberSession& session,
   // CAMB 431-435: SORTDUP/FIXDUP, SEGSPL, Interpolation.
   static_cast<void>(math::sortDup(session.xcadd, session.ycadd));
   math::fixDup(session.ncadd, session.xcadd, session.ycadd);
+  truncateToActive(session.ncadd, session.xcadd, session.ycadd);
+  if (session.ncadd < 2) {
+    throw std::invalid_argument(
+        "inputAddedCamberPoints: at least 2 distinct points required");
+  }
   session.ycadddp.assign(session.ncadd, 0.0);
   math::segspl(session.ycadd, session.xcadd, session.ycadddp);
   interpolateCamber(session);
@@ -231,6 +244,11 @@ LoadingIntegrals inputAddedLoadingPoints(
   // CAMB 495-511: SORTDUP/FIXDUP, SEGSPL, Interpolation, CPCAM.
   static_cast<void>(math::sortDup(session.xpadd, session.ypadd));
   math::fixDup(session.npadd, session.xpadd, session.ypadd);
+  truncateToActive(session.npadd, session.xpadd, session.ypadd);
+  if (session.npadd < 2) {
+    throw std::invalid_argument(
+        "inputAddedLoadingPoints: at least 2 distinct points required");
+  }
   session.ypadddp.assign(session.npadd, 0.0);
   math::segspl(session.ypadd, session.xpadd, session.ypadddp);
   interpolateLoading(session);
@@ -318,6 +336,35 @@ LoadingIntegrals scaleAddedCamber(CamberSession& session, double scal) {
     session.pcamp[i] = session.pcamp[i] * scal;
   }
   // CAMB 623-633: CLX/CMX (Fortran prints only for!= 0).
+  return loadingIntegrals(session);
+}
+
+LoadingIntegrals scaleAddedCamberAllActive(CamberSession& session,
+                                           double scal) {
+  if (session.ncadd < 2 || session.npadd < 2) {
+    throw std::invalid_argument(
+        "scaleAddedCamberAllActive: active point counts must be >= 2");
+  }
+
+  for (std::size_t i = 0; i < session.ncadd; ++i) {
+    session.ycadd[i] = session.ycadd[i] * scal;
+  }
+  for (std::size_t i = 0; i < session.npadd; ++i) {
+    session.ypadd[i] = session.ypadd[i] * scal;
+  }
+
+  session.ycadddp.assign(session.ncadd, 0.0);
+  math::segspl(session.ycadd, session.xcadd, session.ycadddp);
+  session.ypadddp.assign(session.npadd, 0.0);
+  math::segspl(session.ypadd, session.xpadd, session.ypadddp);
+
+  for (std::size_t i = 0; i < session.ncam; ++i) {
+    session.ycam[i] = session.ycam[i] * scal;
+    session.ycamp[i] = session.ycamp[i] * scal;
+    session.pcam[i] = session.pcam[i] * scal;
+    session.pcamp[i] = session.pcamp[i] * scal;
+  }
+
   return loadingIntegrals(session);
 }
 

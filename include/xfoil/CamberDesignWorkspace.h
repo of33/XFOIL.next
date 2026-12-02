@@ -22,18 +22,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // File: include/xfoil/CamberDesignWorkspace.h
-// Public owning Camber Design workspace foundation. It contains the source
-// geometry, an independent working geometry, the clean checkpoint and the
-// private CAMB initialization state. It exposes no CAMB operations, no
-// internal types, no file I/O, no console I/O and no GUI state.
+// Public owning Camber Design workspace. It contains the source geometry, an
+// independent working geometry, the private CAMB staging state and the clean
+// checkpoint. It exposes the CAMB SETC/INPC/INPP/SCAL/CLR staging contract as
+// ordinary value operations; it exposes no raw CAMB arrays, active-prefix
+// lengths, internal spline state, ADD, file I/O, console I/O or GUI state.
 //
 // The workspace is independent of GeometryDesignWorkspace, XFoilSession and
-// the optional Qt widgets. The CAMB point arrays, distributions, reports and
-// operations are intentionally not part of this first public slice.
+// the optional Qt widgets.
 
 #pragma once
 
 #include <memory>
+#include <optional>
+#include <span>
+#include <vector>
 
 #include "xfoil/Export.h"
 #include "xfoil/Result.h"
@@ -45,6 +48,31 @@ namespace xfoil {
 // It contains no panels, analysis results, staged CAMB arrays or reports.
 struct CamberDesignOutput {
   geometry::AirfoilGeometry geometry;
+};
+
+// One explicit Added-Camber input point. x and y are dimensionless
+// normalized chord coordinates (x/c and y/c). The public contract requires
+// finite values and x in [0,1]; the core maps x/c into the CAMB chordline
+// coordinate system without silently normalizing the geometry.
+struct AddedCamberPoint {
+  double x{};
+  double y{};
+};
+
+// One explicit Added-Loading input point. x is x/c and deltaCp is the
+// historical loading definition Cp_lower - Cp_upper. Both are dimensionless;
+// finite values and x in [0,1] are required. This type is not a complete Cp
+// distribution and contains no upper/lower surface data.
+struct AddedLoadingPoint {
+  double x{};
+  double deltaCp{};
+};
+
+// Delta CL and delta CM produced by the existing CAMB XCAM-grid integration.
+// The moment reference is the CAMB session value, currently x/c = 0.25.
+struct AddedLoadingSummary {
+  double deltaLiftCoefficient{};
+  double deltaMomentCoefficient{};
 };
 
 class XFOIL_API CamberDesignWorkspace {
@@ -84,20 +112,91 @@ class XFOIL_API CamberDesignWorkspace {
   [[nodiscard]]
   CamberDesignOutput output() const;
 
+  // Replaces the staged Added Camber with the current camber line of the
+  // working geometry. The working geometry and source are unchanged. Any
+  // previous Added-Loading definition is cleared because it is no longer the
+  // active staged definition.
+  [[nodiscard]]
+  Result<void> setAddedCamberFromCurrentCamberline();
+
+  // Replaces the staged Added Camber with explicit x/c,y/c points. The core
+  // applies the canonical INPC preprocessing: sort ascending, FIXDUP
+  // duplicate handling, SEGSPL and interpolation onto the private XCAM grid.
+  // LE/TE points are not required and incomplete coverage retains the
+  // historical spline/extrapolation behavior. The working geometry and source
+  // are unchanged; any previous Added-Loading definition is cleared.
+  [[nodiscard]]
+  Result<void> setAddedCamberFromPoints(
+      std::span<const AddedCamberPoint> points);
+
+  // Replaces the staged Added Loading with explicit x/c,deltaCp points and
+  // rebuilds the canonical Added Camber plus Delta CL/CM from the same CAMB
+  // kernels. Exactly one point must have x == 0 and exactly one must have
+  // x == 1; their values are used as given. Missing or duplicate endpoint
+  // stations, more than two identical interior x values, non-finite values and
+  // x outside [0,1] are rejected. The input is sorted; companion values are
+  // permuted synchronously. The working geometry and source are unchanged; any
+  // previous Added-Camber point definition is replaced by the derived camber.
+  [[nodiscard]]
+  Result<AddedLoadingSummary> setAddedLoadingFromPoints(
+      std::span<const AddedLoadingPoint> points);
+
+  // Scales every active staged Added-Camber point and every active staged
+  // Added-Loading point, rebuilds the user splines and recomputes the summary
+  // from the complete active loading prefix. This intentionally differs from
+  // the legacy CLI SCAL quirk, which scales only up to NCADD. A factor of one
+  // is a no-op. A factor of zero keeps the point definitions but makes their
+  // numerical values neutral; hasStagedAddition() still reflects the presence
+  // of the definition. If there is no staged addition, this is a successful
+  // no-op and returns no summary.
+  [[nodiscard]]
+  Result<std::optional<AddedLoadingSummary>> scaleStagedAddition(
+      double factor);
+
+  // Resets Added Camber and Added Loading to the neutral state. Source and
+  // working geometry are unchanged. The public getters become empty and the
+  // loading summary is absent.
+  [[nodiscard]]
+  Result<void> clearStagedAddition();
+
+  // True when an Added-Camber or Added-Loading definition is staged. The
+  // neutral CAMB baseline is not reported as a staged addition.
+  [[nodiscard]]
+  bool hasStagedAddition() const noexcept;
+
+  // Owning canonical Added-Camber points. After SETC/INPC this is the active
+  // x/c,y/c point definition in canonical sorted/FIXDUP order. After INPP it is
+  // the generated CAMB Added Camber sampled on the private uniform XCAM grid,
+  // returned as x/c,y/c points. Neutral state returns an empty vector.
+  [[nodiscard]]
+  std::vector<AddedCamberPoint> addedCamberPoints() const;
+
+  // Owning canonical active Added-Loading input points in ascending x order.
+  // Neutral or camber-only state returns an empty vector.
+  [[nodiscard]]
+  std::vector<AddedLoadingPoint> addedLoadingPoints() const;
+
+  // Summary from the active Added-Loading definition, if one is staged.
+  // Camber-only and neutral states return no value.
+  [[nodiscard]]
+  std::optional<AddedLoadingSummary> addedLoadingSummary() const;
+
   // True when the complete dirty-relevant workspace state differs from the
   // clean checkpoint. An empty workspace is clean.
   [[nodiscard]]
   bool isDirty() const noexcept;
 
   // Host transfer commit. Records the current complete dirty-relevant
-  // workspace state as the clean checkpoint. Source and working geometry
+  // workspace state, including staged Added Camber/Loading and the active
+  // staging identity, as the clean checkpoint. Source and working geometry
   // remain unchanged.
   [[nodiscard]]
   Result<void> markClean();
 
   // Rebuilds the working geometry and the private CAMB initialization state
-  // from the source. The source is unchanged. This is a source reset, not an
-  // undo or checkpoint reset.
+  // from the source, clears Added Camber/Loading and establishes a clean
+  // checkpoint. The source is unchanged. This is a source reset, not an undo
+  // or checkpoint reset.
   [[nodiscard]]
   Result<void> resetToSource();
 

@@ -33,11 +33,25 @@ TEST(unit, CamberDesignWorkspaceHeaderIsSelfSufficient) {
   xfoil::CamberDesignWorkspace workspace;
   CHECK_FALSE(workspace.hasGeometry());
   CHECK_FALSE(workspace.isDirty());
+  CHECK_FALSE(workspace.hasStagedAddition());
   CHECK(workspace.sourceGeometry().empty());
   CHECK(workspace.workingGeometry().empty());
   CHECK(workspace.output().geometry.empty());
+  CHECK(workspace.addedCamberPoints().empty());
+  CHECK(workspace.addedLoadingPoints().empty());
+  CHECK_FALSE(workspace.addedLoadingSummary().has_value());
   CHECK(workspace.markClean().isErr());
   CHECK(workspace.resetToSource().isErr());
+  CHECK(workspace.setAddedCamberFromCurrentCamberline().isErr());
+  CHECK(workspace.scaleStagedAddition(1.0).isErr());
+  CHECK(workspace.clearStagedAddition().isErr());
+
+  const xfoil::AddedCamberPoint camber{0.25, 0.01};
+  const xfoil::AddedLoadingPoint loading{0.25, 0.5};
+  const xfoil::AddedLoadingSummary summary{0.5, -0.1};
+  CHECK(camber.x == 0.25);
+  CHECK(loading.deltaCp == 0.5);
+  CHECK(summary.deltaLiftCoefficient == 0.5);
 }
 
 // End: tests/core/CamberDesignWorkspaceHeaderProbe.cpp
