@@ -24,9 +24,11 @@
 // File: include/xfoil/CamberDesignWorkspace.h
 // Public owning Camber Design workspace. It contains the source geometry, an
 // independent working geometry, the private CAMB staging state and the clean
-// checkpoint. It exposes the CAMB SETC/INPC/INPP/SCAL/CLR staging contract as
-// ordinary value operations; it exposes no raw CAMB arrays, active-prefix
-// lengths, internal spline state, ADD, file I/O, console I/O or GUI state.
+// checkpoint. It exposes the CAMB SETC/INPC/INPP/SCAL/CLR/ADD contract,
+// owning thickness/camber and staging reports, and the shared TFAC/TSET/HIGH
+// geometry operations as ordinary value operations; it exposes no raw CAMB
+// arrays, active-prefix lengths, internal spline state, file I/O, console I/O
+// or GUI state.
 //
 // The workspace is independent of GeometryDesignWorkspace, XFoilSession and
 // the optional Qt widgets.
@@ -39,6 +41,7 @@
 #include <vector>
 
 #include "xfoil/Export.h"
+#include "xfoil/QuestionableInputPolicy.h"
 #include "xfoil/Result.h"
 #include "xfoil/geometry/AirfoilGeometry.h"
 
@@ -73,6 +76,53 @@ struct AddedLoadingPoint {
 struct AddedLoadingSummary {
   double deltaLiftCoefficient{};
   double deltaMomentCoefficient{};
+};
+
+// One point of the canonical camber distribution. x is the x/c station and
+// y is the camber-line ordinate y/c after the canonical LE re-origination.
+struct CamberDistributionPoint {
+  double x{};
+  double y{};
+};
+
+// One point of the canonical thickness distribution. x is the x/c station and
+// thickness is the historical GETCAM half-thickness
+// |y_upper - y_lower| / 2 in chord units, not the full thickness.
+struct ThicknessDistributionPoint {
+  double x{};
+  double thickness{};
+};
+
+// One canonical maximum. value uses the same units as the distribution,
+// including the GETCAM half-thickness convention for the thickness maximum.
+struct CamberExtremum {
+  double value{};
+  double x{};
+};
+
+// Owning read-only thickness/camber report of the current working geometry.
+// The thickness and camber distributions have independent canonical x grids
+// (the core may reduce each grid independently). No spline or derivative
+// arrays are exposed.
+struct CamberThicknessReport {
+  std::vector<ThicknessDistributionPoint> thickness;
+  std::vector<CamberDistributionPoint> camber;
+  CamberExtremum maximumThickness;
+  CamberExtremum maximumCamber;
+};
+
+// Active public staging identity.
+enum class CamberStagingKind { none, addedCamber, addedLoading };
+
+// Owning snapshot of the active staged CAMB definition. addedCamber contains
+// the active camber-point definition for addedCamber and the generated Added
+// Camber for addedLoading, matching addedCamberPoints(). loadingSummary is
+// present only for addedLoading.
+struct CamberStagingReport {
+  CamberStagingKind kind{CamberStagingKind::none};
+  std::vector<AddedCamberPoint> addedCamber;
+  std::vector<AddedLoadingPoint> addedLoading;
+  std::optional<AddedLoadingSummary> loadingSummary;
 };
 
 class XFOIL_API CamberDesignWorkspace {
@@ -180,6 +230,57 @@ class XFOIL_API CamberDesignWorkspace {
   // Camber-only and neutral states return no value.
   [[nodiscard]]
   std::optional<AddedLoadingSummary> addedLoadingSummary() const;
+
+  // Owning thickness/camber distribution and maxima report of the current
+  // working geometry. The operation is read-only and does not change dirty
+  // or checkpoint state. The returned value remains valid after the
+  // workspace is destroyed or moved.
+  [[nodiscard]]
+  Result<CamberThicknessReport> camberThicknessReport() const;
+
+  // Owning atomic snapshot of the active staging identity and definitions.
+  [[nodiscard]]
+  CamberStagingReport camberStagingReport() const;
+
+  // Convenience alias for camberStagingReport().
+  [[nodiscard]]
+  CamberStagingReport stagingReport() const {
+    return camberStagingReport();
+  }
+
+  // Historical CAMB ADD. Applies the active staged Added Camber to the
+  // camber line of the working geometry, leaves the source and name
+  // unchanged, preserves the point count and does not close an open trailing
+  // edge. On success the complete staging state is cleared. A workspace with
+  // no effective staged definition returns camberDesign.noStagedAddition.
+  [[nodiscard]]
+  Result<void> applyStagedAddition();
+
+  // Historical GDES/CAMB TFAC. Both values are relative factors, not
+  // percentages. The same core kernel as GeometryDesignWorkspace is used.
+  // A staged definition is preserved and refreshed against the new geometry
+  // reference and XCAM grid.
+  [[nodiscard]]
+  Result<void> scaleThicknessCamber(double thicknessFactor,
+                                    double camberFactor);
+
+  // Historical GDES/CAMB TSET. maximumThickness is the full maximum
+  // thickness; maximumCamber is the maximum camber-line ordinate. With
+  // reject, a questionable factor returns camberDesign.confirmationRequired
+  // and leaves the workspace unchanged. With accept, the same operation is
+  // attempted after host confirmation. A nonzero camber target on a
+  // near-symmetric geometry returns camberDesign.symmetricCamberTarget.
+  [[nodiscard]]
+  Result<void> setThicknessCamberTargets(
+      double maximumThickness, double maximumCamber,
+      QuestionableInputPolicy policy);
+
+  // Historical GDES/CAMB HIGH. The values are x positions in the current
+  // working-geometry chord coordinate. Non-positive values preserve the
+  // canonical keep-current-maximum behavior.
+  [[nodiscard]]
+  Result<void> moveHighPoints(double thicknessHighPoint,
+                              double camberHighPoint);
 
   // True when the complete dirty-relevant workspace state differs from the
   // clean checkpoint. An empty workspace is clean.

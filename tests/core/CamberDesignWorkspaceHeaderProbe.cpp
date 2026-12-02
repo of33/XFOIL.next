@@ -45,13 +45,31 @@ TEST(unit, CamberDesignWorkspaceHeaderIsSelfSufficient) {
   CHECK(workspace.setAddedCamberFromCurrentCamberline().isErr());
   CHECK(workspace.scaleStagedAddition(1.0).isErr());
   CHECK(workspace.clearStagedAddition().isErr());
+  CHECK(workspace.camberThicknessReport().isErr());
+  CHECK(workspace.applyStagedAddition().isErr());
+  CHECK(workspace.scaleThicknessCamber(1.0, 1.0).isErr());
+  CHECK(workspace.setThicknessCamberTargets(
+             0.12, 0.02, xfoil::QuestionableInputPolicy::reject)
+            .isErr());
+  CHECK(workspace.moveHighPoints(0.3, 0.4).isErr());
+  CHECK(workspace.camberStagingReport().kind ==
+        xfoil::CamberStagingKind::none);
+  CHECK(workspace.stagingReport().kind ==
+        xfoil::CamberStagingKind::none);
 
   const xfoil::AddedCamberPoint camber{0.25, 0.01};
   const xfoil::AddedLoadingPoint loading{0.25, 0.5};
   const xfoil::AddedLoadingSummary summary{0.5, -0.1};
+  const xfoil::CamberDistributionPoint camberPoint{0.25, 0.01};
+  const xfoil::ThicknessDistributionPoint thicknessPoint{0.25, 0.06};
+  const xfoil::CamberExtremum extremum{0.02, 0.4};
   CHECK(camber.x == 0.25);
   CHECK(loading.deltaCp == 0.5);
   CHECK(summary.deltaLiftCoefficient == 0.5);
+  CHECK(camberPoint.x == 0.25);
+  CHECK(thicknessPoint.thickness == 0.06);
+  CHECK(extremum.value == 0.02);
+  CHECK(extremum.x == 0.4);
 }
 
 // End: tests/core/CamberDesignWorkspaceHeaderProbe.cpp

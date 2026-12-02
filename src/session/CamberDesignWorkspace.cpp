@@ -32,13 +32,16 @@
 #include <cmath>
 #include <exception>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "xfoil/Limits.h"
 #include "xfoil/core/geometry/GeometryParameters.h"
 #include "xfoil/core/geometry_design/CamberSession.h"
+#include "xfoil/core/geometry_design/CamberThickness.h"
 #include "xfoil/core/geometry_design/GeometryDesignBuffer.h"
+#include "xfoil/core/geometry_design/ThicknessCamberOps.h"
 #include "xfoil/core/math/Spline.h"
 
 namespace xfoil {
@@ -591,6 +594,183 @@ Result<void> resetStaging(WorkspaceData& data) {
   return Result<void>::ok();
 }
 
+CamberStagingKind publicStagingKind(StagingSource source) noexcept {
+  switch (source) {
+    case StagingSource::camberPoints:
+      return CamberStagingKind::addedCamber;
+    case StagingSource::loadingPoints:
+      return CamberStagingKind::addedLoading;
+    case StagingSource::none:
+      break;
+  }
+  return CamberStagingKind::none;
+}
+
+CamberStagingReport makeStagingReport(const WorkspaceData& data) {
+  CamberStagingReport report;
+  report.kind = publicStagingKind(data.stagingSource);
+  switch (data.stagingSource) {
+    case StagingSource::camberPoints:
+      report.addedCamber = activeCamberInputPoints(data.camber);
+      break;
+    case StagingSource::loadingPoints:
+      report.addedCamber = derivedCamberPoints(data.camber);
+      report.addedLoading = activeLoadingPoints(data.camber);
+      report.loadingSummary = data.loadingSummary;
+      break;
+    case StagingSource::none:
+      break;
+  }
+  return report;
+}
+
+Result<void> syncWorkingFromDesign(WorkspaceData& data) {
+  const std::size_t count = data.design.x.size();
+  if (count < 3 || count != data.design.y.size()) {
+    return fail(ErrorCategory::internal, "camberDesign.internal",
+                "The design buffer has an inconsistent point count.");
+  }
+  std::vector<Point2D> points;
+  points.reserve(count);
+  for (std::size_t index = 0; index < count; ++index) {
+    if (!finite(data.design.x[index]) || !finite(data.design.y[index])) {
+      return fail(ErrorCategory::numericalFailure,
+                  "camberDesign.numericalFailure",
+                  "The design buffer contains a non-finite coordinate.");
+    }
+    points.push_back(Point2D{data.design.x[index], data.design.y[index]});
+  }
+  const std::string name{data.working.name()};
+  const geometry::GeometryAssignmentResult assigned =
+      data.working.assign(name, points);
+  if (!assigned.success()) {
+    return fail(ErrorCategory::invalidArgument,
+                "camberDesign.nonFiniteGeometry",
+                "The updated working geometry is not a valid contour.");
+  }
+  return Result<void>::ok();
+}
+
+Result<void> refreshStagedState(WorkspaceData& data) {
+  try {
+    core::geometry_design::refreshCamberSession(data.design, data.camber);
+  } catch (const std::exception&) {
+    return fail(ErrorCategory::internal,
+                "camberDesign.numericalFailure",
+                "The CAMB reference state could not be refreshed.");
+  } catch (...) {
+    return fail(ErrorCategory::internal, "camberDesign.internal",
+                "The CAMB reference state could not be refreshed.");
+  }
+
+  if (data.stagingSource == StagingSource::loadingPoints) {
+    core::geometry_design::LoadingIntegrals integrals;
+    try {
+      integrals =
+          core::geometry_design::scaleAddedCamberAllActive(data.camber, 1.0);
+    } catch (const std::exception&) {
+      return fail(ErrorCategory::numericalFailure,
+                  "camberDesign.numericalFailure",
+                  "The staged loading summary could not be refreshed.");
+    } catch (...) {
+      return fail(ErrorCategory::internal, "camberDesign.internal",
+                  "The staged loading summary could not be refreshed.");
+    }
+    const AddedLoadingSummary summary = toPublicSummary(integrals);
+    if (!finiteSummary(summary)) {
+      return fail(ErrorCategory::numericalFailure,
+                  "camberDesign.numericalFailure",
+                  "The refreshed loading summary is not finite.");
+    }
+    data.loadingSummary = summary;
+  } else {
+    data.loadingSummary.reset();
+  }
+
+  return validateSessionState(data.camber, data.stagingSource);
+}
+
+Result<void> validateDesignForReport(
+    const core::geometry_design::GeometryDesignBuffer& design) {
+  const std::size_t count = design.x.size();
+  if (count < 3 || design.y.size() != count || design.s.size() != count ||
+      design.xp.size() != count || design.yp.size() != count) {
+    return fail(ErrorCategory::internal, "camberDesign.internal",
+                "The private design buffer is inconsistent.");
+  }
+  for (std::size_t index = 0; index < count; ++index) {
+    if (!finite(design.x[index]) || !finite(design.y[index])) {
+      return fail(ErrorCategory::numericalFailure,
+                  "camberDesign.numericalFailure",
+                  "The private design buffer contains a non-finite "
+                  "coordinate.");
+    }
+  }
+  return Result<void>::ok();
+}
+
+Result<CamberThicknessReport> makeThicknessCamberReport(
+    const core::geometry_design::GeometryDesignBuffer& design) {
+  const Result<void> valid = validateDesignForReport(design);
+  if (valid.isErr()) {
+    return Result<CamberThicknessReport>::fail(valid.error());
+  }
+
+  core::geometry_design::ThicknessCamberReport source;
+  try {
+    source = core::geometry_design::reportThicknessCamber(design);
+  } catch (const std::invalid_argument&) {
+    return failAs<CamberThicknessReport>(
+        ErrorCategory::invalidArgument, "camberDesign.degenerateGeometry",
+        "The working geometry cannot produce a thickness/camber report.");
+  } catch (const std::exception&) {
+    return failAs<CamberThicknessReport>(
+        ErrorCategory::internal, "camberDesign.numericalFailure",
+        "The thickness/camber report failed.");
+  } catch (...) {
+    return failAs<CamberThicknessReport>(
+        ErrorCategory::internal, "camberDesign.internal",
+        "The thickness/camber report failed.");
+  }
+
+  const auto& distribution = source.distribution;
+  if (distribution.ncm != distribution.xcm.size() ||
+      distribution.ncm != distribution.ycm.size() ||
+      distribution.ntk != distribution.xtk.size() ||
+      distribution.ntk != distribution.ytk.size()) {
+    return failAs<CamberThicknessReport>(
+        ErrorCategory::internal, "camberDesign.internal",
+        "The thickness/camber report has inconsistent active lengths.");
+  }
+  if (!finiteSpan(distribution.xcm) || !finiteSpan(distribution.ycm) ||
+      !finiteSpan(distribution.xtk) || !finiteSpan(distribution.ytk) ||
+      !finite(source.camberMax.x) || !finite(source.camberMax.y) ||
+      !finite(source.thickMax.x) || !finite(source.thickMax.y)) {
+    return failAs<CamberThicknessReport>(
+        ErrorCategory::numericalFailure, "camberDesign.numericalFailure",
+        "The thickness/camber report contains a non-finite value.");
+  }
+
+  CamberThicknessReport report;
+  report.thickness.reserve(distribution.ntk);
+  for (std::size_t index = 0; index < distribution.ntk; ++index) {
+    report.thickness.push_back(
+        ThicknessDistributionPoint{distribution.xtk[index],
+                                   distribution.ytk[index]});
+  }
+  report.camber.reserve(distribution.ncm);
+  for (std::size_t index = 0; index < distribution.ncm; ++index) {
+    report.camber.push_back(
+        CamberDistributionPoint{distribution.xcm[index],
+                                distribution.ycm[index]});
+  }
+  report.maximumThickness =
+      CamberExtremum{source.thickMax.y, source.thickMax.x};
+  report.maximumCamber =
+      CamberExtremum{source.camberMax.y, source.camberMax.x};
+  return Result<CamberThicknessReport>::ok(std::move(report));
+}
+
 }  // namespace
 
 class CamberDesignWorkspace::Impl {
@@ -927,6 +1107,249 @@ CamberDesignWorkspace::addedLoadingSummary() const {
     return std::nullopt;
   }
   return impl_->state.loadingSummary;
+}
+
+Result<CamberThicknessReport>
+CamberDesignWorkspace::camberThicknessReport() const {
+  if (impl_ == nullptr) {
+    return failAs<CamberThicknessReport>(
+        ErrorCategory::invalidState, "camberDesign.noGeometry",
+        "No geometry is available.");
+  }
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return Result<CamberThicknessReport>::fail(available.error());
+  }
+  return makeThicknessCamberReport(impl_->state.design);
+}
+
+CamberStagingReport CamberDesignWorkspace::camberStagingReport() const {
+  if (impl_ == nullptr) {
+    return {};
+  }
+  return makeStagingReport(impl_->state);
+}
+
+Result<void> CamberDesignWorkspace::applyStagedAddition() {
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return available;
+  }
+  if (impl_->state.stagingSource == StagingSource::none) {
+    return fail(ErrorCategory::invalidState,
+                "camberDesign.noStagedAddition",
+                "No Added Camber or Added Loading is staged.");
+  }
+
+  WorkspaceData candidate = impl_->state;
+  const Result<void> before =
+      validateSessionState(candidate.camber, candidate.stagingSource);
+  if (before.isErr()) {
+    return before;
+  }
+
+  core::geometry_design::AddedCamberResult applied;
+  try {
+    const core::Result<core::geometry_design::AddedCamberResult> result =
+        core::geometry_design::applyAddedCamber(candidate.camber,
+                                                candidate.design);
+    if (result.isErr()) {
+      return fail(ErrorCategory::invalidState,
+                  "camberDesign.operationFailed",
+                  result.error().message.c_str());
+    }
+    applied = result.value();
+  } catch (const std::exception&) {
+    return fail(ErrorCategory::numericalFailure,
+                "camberDesign.numericalFailure",
+                "The staged addition could not be applied.");
+  } catch (...) {
+    return fail(ErrorCategory::internal, "camberDesign.internal",
+                "The staged addition could not be applied.");
+  }
+  (void)applied;
+
+  const Result<void> synced = syncWorkingFromDesign(candidate);
+  if (synced.isErr()) {
+    return synced;
+  }
+  if (candidate.camber.ncam < 2 ||
+      !finite(candidate.design.metrics.chord) ||
+      !(candidate.design.metrics.chord > 0.0)) {
+    return fail(ErrorCategory::numericalFailure,
+                "camberDesign.numericalFailure",
+                "The staged addition produced an invalid geometry.");
+  }
+
+  const Result<void> checked =
+      validateSessionState(candidate.camber, StagingSource::none);
+  if (checked.isErr()) {
+    return checked;
+  }
+
+  candidate.stagingSource = StagingSource::none;
+  candidate.loadingSummary.reset();
+  updateDirty(candidate);
+  impl_->state = std::move(candidate);
+  return Result<void>::ok();
+}
+
+Result<void> CamberDesignWorkspace::scaleThicknessCamber(
+    double thicknessFactor, double camberFactor) {
+  if (!finite(thicknessFactor) || !finite(camberFactor)) {
+    return fail(ErrorCategory::invalidArgument,
+                "camberDesign.nonFiniteParameter",
+                "The thickness and camber factors must be finite.");
+  }
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return available;
+  }
+
+  WorkspaceData candidate = impl_->state;
+  try {
+    const core::Result<core::geometry_design::ScaleResult> result =
+        core::geometry_design::scaleThicknessCamber(
+            candidate.design, thicknessFactor, camberFactor);
+    if (result.isErr()) {
+      return fail(ErrorCategory::invalidState,
+                  "camberDesign.operationFailed",
+                  result.error().message.c_str());
+    }
+  } catch (const std::exception&) {
+    return fail(ErrorCategory::numericalFailure,
+                "camberDesign.numericalFailure",
+                "The thickness/camber scaling failed.");
+  } catch (...) {
+    return fail(ErrorCategory::internal, "camberDesign.internal",
+                "The thickness/camber scaling failed.");
+  }
+
+  const Result<void> synced = syncWorkingFromDesign(candidate);
+  if (synced.isErr()) {
+    return synced;
+  }
+  const Result<void> refreshed = refreshStagedState(candidate);
+  if (refreshed.isErr()) {
+    return refreshed;
+  }
+
+  updateDirty(candidate);
+  impl_->state = std::move(candidate);
+  return Result<void>::ok();
+}
+
+Result<void> CamberDesignWorkspace::setThicknessCamberTargets(
+    double maximumThickness, double maximumCamber,
+    QuestionableInputPolicy policy) {
+  if (!finite(maximumThickness) || !finite(maximumCamber)) {
+    return fail(ErrorCategory::invalidArgument,
+                "camberDesign.nonFiniteParameter",
+                "The maximum thickness and camber values must be finite.");
+  }
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return available;
+  }
+
+  WorkspaceData candidate = impl_->state;
+  core::geometry_design::ThicknessCamberReport current;
+  try {
+    current = core::geometry_design::reportThicknessCamber(candidate.design);
+  } catch (const std::exception&) {
+    return fail(ErrorCategory::numericalFailure,
+                "camberDesign.numericalFailure",
+                "The current thickness/camber state could not be evaluated.");
+  } catch (...) {
+    return fail(ErrorCategory::internal, "camberDesign.internal",
+                "The current thickness/camber state could not be evaluated.");
+  }
+  if (std::abs(maximumCamber) > 1.0e-12 &&
+      std::abs(current.camberMax.y) <= 1.0e-4) {
+    return fail(ErrorCategory::invalidState,
+                "camberDesign.symmetricCamberTarget",
+                "A nonzero camber target requires a cambered geometry; use a "
+                "cambered airfoil or add camber first.");
+  }
+
+  try {
+    const bool applyQuestionable =
+        policy == QuestionableInputPolicy::accept;
+    const core::Result<core::geometry_design::SetTargetsResult> result =
+        core::geometry_design::setThicknessCamberTargets(
+            candidate.design, maximumThickness, maximumCamber,
+            applyQuestionable);
+    if (result.isErr()) {
+      return fail(ErrorCategory::invalidState,
+                  "camberDesign.operationFailed",
+                  result.error().message.c_str());
+    }
+    if (result.value().abortedQuestionable) {
+      return fail(ErrorCategory::invalidState,
+                  "camberDesign.confirmationRequired",
+                  "The requested thickness or camber scaling requires "
+                  "confirmation.");
+    }
+  } catch (const std::exception&) {
+    return fail(ErrorCategory::numericalFailure,
+                "camberDesign.numericalFailure",
+                "The thickness/camber target operation failed.");
+  } catch (...) {
+    return fail(ErrorCategory::internal, "camberDesign.internal",
+                "The thickness/camber target operation failed.");
+  }
+
+  const Result<void> synced = syncWorkingFromDesign(candidate);
+  if (synced.isErr()) {
+    return synced;
+  }
+  const Result<void> refreshed = refreshStagedState(candidate);
+  if (refreshed.isErr()) {
+    return refreshed;
+  }
+
+  updateDirty(candidate);
+  impl_->state = std::move(candidate);
+  return Result<void>::ok();
+}
+
+Result<void> CamberDesignWorkspace::moveHighPoints(
+    double thicknessHighPoint, double camberHighPoint) {
+  if (!finite(thicknessHighPoint) || !finite(camberHighPoint)) {
+    return fail(ErrorCategory::invalidArgument,
+                "camberDesign.nonFiniteParameter",
+                "The high-point positions must be finite.");
+  }
+  const Result<void> available = requireGeometry(impl_->state);
+  if (available.isErr()) {
+    return available;
+  }
+
+  WorkspaceData candidate = impl_->state;
+  try {
+    (void)core::geometry_design::moveHighPoints(
+        candidate.design, thicknessHighPoint, camberHighPoint);
+  } catch (const std::exception&) {
+    return fail(ErrorCategory::numericalFailure,
+                "camberDesign.numericalFailure",
+                "The high-point operation failed.");
+  } catch (...) {
+    return fail(ErrorCategory::internal, "camberDesign.internal",
+                "The high-point operation failed.");
+  }
+
+  const Result<void> synced = syncWorkingFromDesign(candidate);
+  if (synced.isErr()) {
+    return synced;
+  }
+  const Result<void> refreshed = refreshStagedState(candidate);
+  if (refreshed.isErr()) {
+    return refreshed;
+  }
+
+  updateDirty(candidate);
+  impl_->state = std::move(candidate);
+  return Result<void>::ok();
 }
 
 bool CamberDesignWorkspace::isDirty() const noexcept {

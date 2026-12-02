@@ -40,16 +40,11 @@
 #include <vector>
 
 #include "xfoil/Export.h"
+#include "xfoil/QuestionableInputPolicy.h"
 #include "xfoil/Result.h"
 #include "xfoil/geometry/AirfoilGeometry.h"
 
 namespace xfoil {
-
-// Historical GDES TSET confirmation policy. reject is the default library
-// policy and reports a structured confirmationRequired error; accept applies
-// the same operation after the host has obtained confirmation. The policy is
-// not stored in the workspace and has no global effect.
-enum class QuestionableInputPolicy { reject, accept };
 
 // Historical GDES CADD spline-parameter mode. uniform selects the canonical
 // ISPL=1 uniform parameterization; arcLength selects the canonical ISPL=2

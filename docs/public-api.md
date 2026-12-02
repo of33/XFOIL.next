@@ -33,6 +33,7 @@ xfoil/SessionTypes.h              GeometrySetResult / GeometrySetError
 xfoil/Types.h                     Point2D, Vector2D, Degrees, Radians
 xfoil/geometry/AirfoilGeometry.h  owning unpanelled coordinate value type
 xfoil/GeometryDesignWorkspace.h   owning GDES geometry-design workspace
+xfoil/QuestionableInputPolicy.h   shared TSET confirmation policy value
 xfoil/CamberDesignWorkspace.h     owning Camber Design workspace and staging
 xfoil/CamberDesignConversion.h    Analysis surface Cp to loading draft
 xfoil/gui/AnalysisWorkflowSetup.h owning GUI host setup/view value types
@@ -397,6 +398,128 @@ Camber sampled on the private uniform XCAM grid (201 points). The getter
 ascending x order. `addedLoadingSummary()` is present only for an active
 loading definition.
 
+### Thickness/camber report
+
+```cpp
+struct xfoil::CamberDistributionPoint {
+  double x{};  // x/c
+  double y{};  // camber-line y/c after canonical LE re-origination
+};
+
+struct xfoil::ThicknessDistributionPoint {
+  double x{};         // x/c
+  double thickness{}; // GETCAM half-thickness |y_upper-y_lower|/2
+};
+
+struct xfoil::CamberExtremum {
+  double value{};  // same units as the distribution
+  double x{};      // x/c position
+};
+
+struct xfoil::CamberThicknessReport {
+  std::vector<xfoil::ThicknessDistributionPoint> thickness;
+  std::vector<xfoil::CamberDistributionPoint> camber;
+  xfoil::CamberExtremum maximumThickness;
+  xfoil::CamberExtremum maximumCamber;
+};
+
+Result<xfoil::CamberThicknessReport> camberThicknessReport() const;
+```
+
+`camberThicknessReport()` evaluates the current working geometry through the
+existing GETCAM/GETMAX kernels. The returned vectors are owning and use the
+canonical sorted distributions. Thickness and camber have independent canonical
+x grids, so the report keeps separate point types. `maximumThickness.value` is
+the historical GETCAM half-thickness maximum, not the full
+thickness-to-chord ratio; `maximumCamber.value` is the camber-line maximum.
+The report is read-only: it does not change geometry, staging, dirty state or
+the clean checkpoint. Repeated calls return the same values, and the owning
+report remains valid after the workspace is destroyed or moved.
+
+### Staging snapshot
+
+```cpp
+enum class xfoil::CamberStagingKind {
+  none,
+  addedCamber,
+  addedLoading
+};
+
+struct xfoil::CamberStagingReport {
+  xfoil::CamberStagingKind kind{xfoil::CamberStagingKind::none};
+  std::vector<xfoil::AddedCamberPoint> addedCamber;
+  std::vector<xfoil::AddedLoadingPoint> addedLoading;
+  std::optional<xfoil::AddedLoadingSummary> loadingSummary;
+};
+
+xfoil::CamberStagingReport camberStagingReport() const;
+xfoil::CamberStagingReport stagingReport() const;  // convenience alias
+```
+
+The staging report is an owning atomic snapshot. For `addedCamber`,
+`addedCamber` contains the active point definition. For `addedLoading`,
+`addedCamber` contains the generated Added Camber and `addedLoading` contains
+the active loading points. The getters remain available; the snapshot does not
+introduce a second mutable state source.
+
+### ADD
+
+```cpp
+Result<void> applyStagedAddition();
+```
+
+`applyStagedAddition()` is the historical CAMB ADD. It requires an effective
+staged Added-Camber or Added-Loading definition; a neutral workspace returns
+`camberDesign.noStagedAddition`. The operation applies the staged camber to the
+camber line of the current working geometry through the existing core kernel.
+The source geometry and name are unchanged. The working point count and the
+open-trailing-edge contract are preserved; no extra closure, panelization,
+analysis or host transfer is performed. On success the complete staging state
+is cleared, the loading summary becomes absent, and the new working geometry is
+immediately available through `workingGeometry()` and `output()`. The operation
+uses a complete candidate copy, so a failed ADD leaves source, working, staged
+definitions, private CAMB state, checkpoint and dirty state unchanged. A
+numerically neutral but explicitly staged definition is still a valid ADD
+input.
+
+### TFAC, TSET and HIGH
+
+```cpp
+Result<void> scaleThicknessCamber(double thicknessFactor,
+                                  double camberFactor);
+
+Result<void> setThicknessCamberTargets(
+    double maximumThickness, double maximumCamber,
+    xfoil::QuestionableInputPolicy policy);
+
+Result<void> moveHighPoints(double thicknessHighPoint,
+                            double camberHighPoint);
+```
+
+These methods use the same confirmed core kernels as
+`GeometryDesignWorkspace`; there is no second numerical implementation and the
+Camber workspace does not call into or share state with the GDES workspace.
+They mutate only the working geometry; source and name stay unchanged.
+
+- `scaleThicknessCamber()` is TFAC. The factors are relative, not percentages.
+- `setThicknessCamberTargets()` is TSET. `maximumThickness` is the requested
+  full maximum thickness and `maximumCamber` the requested maximum camber-line
+  ordinate. Rejecting a questionable factor returns
+  `camberDesign.confirmationRequired` without mutation. Accept retries the same
+  operation after host confirmation. A nonzero camber target on a near-symmetric
+  geometry returns `camberDesign.symmetricCamberTarget` instead of opening a
+  confirmation or applying an extreme factor.
+- `moveHighPoints()` is HIGH. Values are x positions in the current
+  working-geometry chord coordinate. Non-positive values retain the canonical
+  keep-current-maximum behavior.
+
+After a successful TFAC/TSET/HIGH, the CAMB geometry reference, XCAM grid and
+spline state are refreshed against the new working geometry while the staged
+Added-Camber/Added-Loading definitions remain present, matching the historical
+`LCLEAR = false` path. Public getters remain consistent, and an active loading
+summary is recomputed from the same complete active loading prefix. Operations
+are atomic; invalid or non-finite parameters leave the workspace unchanged.
+
 ### Capacity and validation
 
 The public staging capacity is the existing CAMB table capacity, 4808 points.
@@ -413,11 +536,13 @@ use only the active prefix; stale vector tails are never observed.
 ### Dirty, checkpoint and reset
 
 `isDirty()` compares the complete dirty-relevant workspace state with the clean
-checkpoint, including working geometry/name, staged Added-Camber and
-Added-Loading definitions and the active staging identity. `markClean()`
-records all of that state as the new checkpoint. `resetToSource()` rebuilds the
-working geometry and private CAMB state, clears the staged definition and
-establishes a clean checkpoint.
+checkpoint, including working geometry/name, the complete private CAMB
+evaluation state, staged Added-Camber and Added-Loading definitions, the active
+staging identity and the loading summary. `markClean()` records all of that
+state as the new checkpoint. ADD, TFAC, TSET and HIGH keep the workspace dirty
+until the resulting complete state is committed or equals the checkpoint.
+`resetToSource()` rebuilds the working geometry and private CAMB state, clears
+the staged definition and establishes a new clean source checkpoint.
 
 ### Errors
 
@@ -433,6 +558,10 @@ camberDesign.degenerateGeometry
 camberDesign.invalidStations
 camberDesign.loadingTooFewPoints
 camberDesign.loadingDuplicateX
+camberDesign.noStagedAddition
+camberDesign.confirmationRequired
+camberDesign.symmetricCamberTarget
+camberDesign.operationFailed
 camberDesign.numericalFailure
 camberDesign.internal
 ```

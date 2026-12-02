@@ -112,6 +112,24 @@ void expectError(const Result<void>& result, ErrorCategory category) {
   }
 }
 
+void expectErrorCode(const Result<void>& result, ErrorCategory category,
+                     const char* code) {
+  CHECK(result.isErr());
+  if (result.isErr()) {
+    CHECK(result.error().category == category);
+    CHECK_EQ(result.error().code, std::string{code});
+    CHECK(!result.error().message.empty());
+  }
+}
+
+double trailingEdgeGap(const AirfoilGeometry& geometry) {
+  const auto coordinates = geometry.coordinates();
+  if (coordinates.size() < 2) {
+    return 0.0;
+  }
+  return std::abs(coordinates.front().y - coordinates.back().y);
+}
+
 }  // namespace
 
 TEST(unit, CamberDesignWorkspaceEmptyState) {
@@ -737,4 +755,375 @@ TEST(unit, CamberDesignWorkspaceNeutralAndOneScale) {
     CHECK_NEAR(workspace.addedLoadingSummary()->deltaLiftCoefficient,
                beforeSummary->deltaLiftCoefficient, 0.0, 0.0);
   }
+}
+
+TEST(unit, CamberDesignWorkspaceThicknessCamberReportKnownGeometry) {
+  CamberDesignWorkspace workspace;
+  const AirfoilGeometry source = makeNaca(2412);
+  CHECK(workspace.adopt(source).isOk());
+  const auto beforeWorking = workspace.workingGeometry();
+  const auto beforeSource = workspace.sourceGeometry();
+
+  const Result<xfoil::CamberThicknessReport> result =
+      workspace.camberThicknessReport();
+  CHECK(result.isOk());
+  if (result.isErr()) {
+    return;
+  }
+  const xfoil::CamberThicknessReport& report = result.value();
+  CHECK(report.thickness.size() >= 3u);
+  CHECK(report.camber.size() >= 3u);
+
+  double maximumThickness = -1.0;
+  for (std::size_t index = 0; index < report.thickness.size(); ++index) {
+    CHECK(report.thickness[index].x >= -1.0e-6);
+    CHECK(report.thickness[index].x <= 1.0 + 1.0e-6);
+    CHECK(report.thickness[index].thickness >= 0.0);
+    CHECK(std::isfinite(report.thickness[index].thickness));
+    CHECK(std::isfinite(report.thickness[index].x));
+    if (index > 0) {
+      CHECK(report.thickness[index - 1].x <= report.thickness[index].x);
+    }
+    if (report.thickness[index].thickness > maximumThickness) {
+      maximumThickness = report.thickness[index].thickness;
+    }
+  }
+  for (std::size_t index = 0; index < report.camber.size(); ++index) {
+    CHECK(report.camber[index].x >= -1.0e-6);
+    CHECK(report.camber[index].x <= 1.0 + 1.0e-6);
+    CHECK(std::isfinite(report.camber[index].y));
+    CHECK(std::isfinite(report.camber[index].x));
+    if (index > 0) {
+      CHECK(report.camber[index - 1].x <= report.camber[index].x);
+    }
+  }
+
+  CHECK(report.maximumThickness.value > 0.05);
+  CHECK(report.maximumThickness.value < 0.07);
+  CHECK(report.maximumThickness.x >= 0.0);
+  CHECK(report.maximumThickness.x <= 1.0);
+  CHECK_NEAR(report.maximumThickness.value, maximumThickness, 1.0e-5,
+             1.0e-5);
+  CHECK(report.maximumCamber.value > 0.015);
+  CHECK(report.maximumCamber.value < 0.03);
+  CHECK(report.maximumCamber.x >= 0.0);
+  CHECK(report.maximumCamber.x <= 1.0);
+
+  const Result<xfoil::CamberThicknessReport> repeated =
+      workspace.camberThicknessReport();
+  CHECK(repeated.isOk());
+  if (repeated.isOk()) {
+    CHECK_EQ(repeated.value().thickness.size(), report.thickness.size());
+    CHECK_EQ(repeated.value().camber.size(), report.camber.size());
+    CHECK_NEAR(repeated.value().maximumThickness.value,
+               report.maximumThickness.value, 0.0, 0.0);
+    CHECK_NEAR(repeated.value().maximumCamber.value,
+               report.maximumCamber.value, 0.0, 0.0);
+  }
+  CHECK(equalCoordinates(workspace.workingGeometry(), beforeWorking));
+  CHECK(equalCoordinates(workspace.sourceGeometry(), beforeSource));
+  CHECK_FALSE(workspace.isDirty());
+  CHECK_FALSE(workspace.hasStagedAddition());
+  CHECK(workspace.camberStagingReport().kind ==
+        xfoil::CamberStagingKind::none);
+}
+
+TEST(unit, CamberDesignWorkspaceReportIsOwning) {
+  xfoil::CamberThicknessReport report;
+  {
+    CamberDesignWorkspace workspace;
+    CHECK(workspace.adopt(makeNaca(4415)).isOk());
+    const Result<xfoil::CamberThicknessReport> result =
+        workspace.camberThicknessReport();
+    CHECK(result.isOk());
+    if (result.isOk()) {
+      report = result.value();
+    }
+  }
+  CHECK(report.thickness.size() >= 3u);
+  CHECK(report.camber.size() >= 3u);
+  CHECK(report.maximumThickness.value > 0.0);
+  CHECK(report.maximumCamber.value > 0.0);
+}
+
+TEST(unit, CamberDesignWorkspaceStagingReportSnapshots) {
+  CamberDesignWorkspace workspace;
+  CHECK(workspace.adopt(makeNaca(2412)).isOk());
+
+  xfoil::CamberStagingReport staging = workspace.camberStagingReport();
+  CHECK(staging.kind == xfoil::CamberStagingKind::none);
+  CHECK(staging.addedCamber.empty());
+  CHECK(staging.addedLoading.empty());
+  CHECK_FALSE(staging.loadingSummary.has_value());
+
+  const std::vector<xfoil::AddedCamberPoint> camber = {
+      {0.0, 0.0}, {0.5, 0.01}, {1.0, 0.0}};
+  CHECK(workspace.setAddedCamberFromPoints(camber).isOk());
+  staging = workspace.camberStagingReport();
+  CHECK(staging.kind == xfoil::CamberStagingKind::addedCamber);
+  CHECK_EQ(staging.addedCamber.size(), camber.size());
+  CHECK(staging.addedLoading.empty());
+  CHECK_FALSE(staging.loadingSummary.has_value());
+
+  const std::vector<xfoil::AddedLoadingPoint> loading = {
+      {0.0, 0.0}, {0.5, 0.5}, {1.0, 0.0}};
+  CHECK(workspace.setAddedLoadingFromPoints(loading).isOk());
+  staging = workspace.camberStagingReport();
+  CHECK(staging.kind == xfoil::CamberStagingKind::addedLoading);
+  CHECK_EQ(staging.addedCamber.size(), 201u);
+  CHECK_EQ(staging.addedLoading.size(), loading.size());
+  CHECK(staging.loadingSummary.has_value());
+  CHECK(workspace.stagingReport().kind ==
+        xfoil::CamberStagingKind::addedLoading);
+}
+
+TEST(unit, CamberDesignWorkspaceReportKeepsCheckpointAndStaging) {
+  CamberDesignWorkspace workspace;
+  CHECK(workspace.adopt(makeNaca(2412)).isOk());
+  const std::vector<xfoil::AddedLoadingPoint> loading = {
+      {0.0, 0.0}, {0.5, 0.5}, {1.0, 0.0}};
+  CHECK(workspace.setAddedLoadingFromPoints(loading).isOk());
+  CHECK(workspace.markClean().isOk());
+  CHECK_FALSE(workspace.isDirty());
+  const auto staging = workspace.camberStagingReport();
+
+  CHECK(workspace.camberThicknessReport().isOk());
+  CHECK_FALSE(workspace.isDirty());
+  const auto after = workspace.camberStagingReport();
+  CHECK(after.kind == staging.kind);
+  CHECK_EQ(after.addedCamber.size(), staging.addedCamber.size());
+  CHECK_EQ(after.addedLoading.size(), staging.addedLoading.size());
+  CHECK(after.loadingSummary.has_value());
+  CHECK(staging.loadingSummary.has_value());
+  CHECK_NEAR(after.loadingSummary->deltaLiftCoefficient,
+             staging.loadingSummary->deltaLiftCoefficient, 0.0, 0.0);
+}
+
+TEST(unit, CamberDesignWorkspaceAddRequiresStaging) {
+  CamberDesignWorkspace workspace;
+  CHECK(workspace.adopt(makeNaca(2412)).isOk());
+  const auto before = workspace.workingGeometry();
+  expectErrorCode(workspace.applyStagedAddition(),
+                  ErrorCategory::invalidState,
+                  "camberDesign.noStagedAddition");
+  CHECK(equalCoordinates(workspace.workingGeometry(), before));
+  CHECK_FALSE(workspace.isDirty());
+}
+
+TEST(unit, CamberDesignWorkspaceAddCurrentCamber) {
+  CamberDesignWorkspace workspace;
+  const AirfoilGeometry source = makeNaca(2412);
+  CHECK(workspace.adopt(source).isOk());
+  const auto before = workspace.workingGeometry();
+  const std::string name{workspace.workingGeometry().name()};
+  const std::size_t count = workspace.workingGeometry().pointCount();
+
+  CHECK(workspace.setAddedCamberFromCurrentCamberline().isOk());
+  CHECK(workspace.applyStagedAddition().isOk());
+  const auto after = workspace.workingGeometry();
+  CHECK_FALSE(equalCoordinates(after, before));
+  CHECK_EQ(after.pointCount(), count);
+  CHECK_EQ(std::string{after.name()}, name);
+  CHECK(equalCoordinates(workspace.sourceGeometry(), source));
+  CHECK_FALSE(workspace.hasStagedAddition());
+  CHECK_FALSE(workspace.addedLoadingSummary().has_value());
+  CHECK(workspace.camberStagingReport().kind ==
+        xfoil::CamberStagingKind::none);
+  CHECK(workspace.isDirty());
+  CHECK(equalCoordinates(workspace.output().geometry, after));
+}
+
+TEST(unit, CamberDesignWorkspaceAddPointCamberAndLoading) {
+  CamberDesignWorkspace workspace;
+  const AirfoilGeometry source = makeNaca(2412);
+  CHECK(workspace.adopt(source).isOk());
+
+  const std::vector<xfoil::AddedCamberPoint> camber = {
+      {0.0, 0.0}, {0.3, 0.02}, {1.0, 0.0}};
+  CHECK(workspace.setAddedCamberFromPoints(camber).isOk());
+  const auto camberBefore = workspace.workingGeometry();
+  CHECK(workspace.applyStagedAddition().isOk());
+  CHECK_FALSE(equalCoordinates(workspace.workingGeometry(), camberBefore));
+  CHECK_FALSE(workspace.hasStagedAddition());
+  CHECK(equalCoordinates(workspace.sourceGeometry(), source));
+
+  const std::vector<xfoil::AddedLoadingPoint> loading = {
+      {0.0, 0.0}, {0.4, 0.8}, {1.0, 0.0}};
+  CHECK(workspace.setAddedLoadingFromPoints(loading).isOk());
+  const auto loadingBefore = workspace.workingGeometry();
+  CHECK(workspace.addedLoadingSummary().has_value());
+  CHECK(workspace.applyStagedAddition().isOk());
+  CHECK_FALSE(equalCoordinates(workspace.workingGeometry(), loadingBefore));
+  CHECK_FALSE(workspace.hasStagedAddition());
+  CHECK_FALSE(workspace.addedLoadingSummary().has_value());
+  CHECK(equalCoordinates(workspace.sourceGeometry(), source));
+  CHECK(workspace.isDirty());
+}
+
+TEST(unit, CamberDesignWorkspaceAddZeroScaledStagingIsApplied) {
+  CamberDesignWorkspace workspace;
+  CHECK(workspace.adopt(makeNaca(2412)).isOk());
+  const std::vector<xfoil::AddedCamberPoint> camber = {
+      {0.0, 0.01}, {1.0, -0.01}};
+  CHECK(workspace.setAddedCamberFromPoints(camber).isOk());
+  CHECK(workspace.scaleStagedAddition(0.0).isOk());
+  CHECK(workspace.hasStagedAddition());
+  CHECK(workspace.markClean().isOk());
+  CHECK(workspace.applyStagedAddition().isOk());
+  CHECK_FALSE(workspace.hasStagedAddition());
+  CHECK(workspace.isDirty());
+}
+
+TEST(unit, CamberDesignWorkspaceAddPreservesOpenTrailingEdge) {
+  AirfoilGeometry source = makeNaca(2412);
+  std::vector<Point2D> points(source.coordinates().begin(),
+                              source.coordinates().end());
+  points.front().y += 0.002;
+  points.back().y -= 0.002;
+  CHECK(source.assign("open trailing edge", points).success());
+  const double beforeGap = trailingEdgeGap(source);
+  CHECK(beforeGap > 0.001);
+
+  CamberDesignWorkspace workspace;
+  CHECK(workspace.adopt(source).isOk());
+  const std::size_t count = source.pointCount();
+  CHECK(workspace.setAddedCamberFromCurrentCamberline().isOk());
+  CHECK(workspace.applyStagedAddition().isOk());
+  const auto after = workspace.workingGeometry();
+  CHECK_EQ(after.pointCount(), count);
+  CHECK(trailingEdgeGap(after) > 0.001);
+}
+
+TEST(unit, CamberDesignWorkspaceScaleThicknessCamberKeepsStaging) {
+  CamberDesignWorkspace workspace;
+  const AirfoilGeometry source = makeNaca(2412);
+  CHECK(workspace.adopt(source).isOk());
+  const std::vector<xfoil::AddedCamberPoint> camber = {
+      {0.0, 0.0}, {0.5, 0.01}, {1.0, 0.0}};
+  CHECK(workspace.setAddedCamberFromPoints(camber).isOk());
+  const auto before = workspace.workingGeometry();
+  const std::string name{workspace.workingGeometry().name()};
+
+  CHECK(workspace.scaleThicknessCamber(1.2, 0.8).isOk());
+  CHECK_FALSE(equalCoordinates(workspace.workingGeometry(), before));
+  CHECK(equalCoordinates(workspace.sourceGeometry(), source));
+  CHECK_EQ(std::string{workspace.workingGeometry().name()}, name);
+  CHECK(workspace.camberStagingReport().kind ==
+        xfoil::CamberStagingKind::addedCamber);
+  CHECK(!workspace.camberStagingReport().addedCamber.empty());
+  CHECK_FALSE(workspace.addedLoadingSummary().has_value());
+  CHECK(workspace.isDirty());
+
+  const std::vector<xfoil::AddedLoadingPoint> loading = {
+      {0.0, 0.0}, {0.5, 0.4}, {1.0, 0.0}};
+  CHECK(workspace.setAddedLoadingFromPoints(loading).isOk());
+  const auto loadingPoints = workspace.addedLoadingPoints();
+  CHECK(workspace.scaleThicknessCamber(0.9, 1.1).isOk());
+  CHECK(workspace.camberStagingReport().kind ==
+        xfoil::CamberStagingKind::addedLoading);
+  CHECK_EQ(workspace.addedLoadingPoints().size(), loadingPoints.size());
+  CHECK(workspace.addedLoadingSummary().has_value());
+  CHECK(equalCoordinates(workspace.sourceGeometry(), source));
+}
+
+TEST(unit, CamberDesignWorkspaceTsetPolicyAndSymmetricTarget) {
+  CamberDesignWorkspace workspace;
+  const AirfoilGeometry source = makeNaca(2412);
+  CHECK(workspace.adopt(source).isOk());
+  const auto before = workspace.workingGeometry();
+
+  expectErrorCode(
+      workspace.setThicknessCamberTargets(
+          30.0, 0.03, xfoil::QuestionableInputPolicy::reject),
+      ErrorCategory::invalidState, "camberDesign.confirmationRequired");
+  CHECK(equalCoordinates(workspace.workingGeometry(), before));
+  CHECK_FALSE(workspace.isDirty());
+
+  CHECK(workspace.setThicknessCamberTargets(
+             30.0, 0.03, xfoil::QuestionableInputPolicy::accept)
+            .isOk());
+  CHECK_FALSE(equalCoordinates(workspace.workingGeometry(), before));
+  CHECK(equalCoordinates(workspace.sourceGeometry(), source));
+  CHECK(workspace.isDirty());
+
+  CamberDesignWorkspace symmetric;
+  const AirfoilGeometry symmetricSource = makeNaca(12);
+  CHECK(symmetric.adopt(symmetricSource).isOk());
+  const auto symmetricBefore = symmetric.workingGeometry();
+  expectErrorCode(
+      symmetric.setThicknessCamberTargets(
+          0.15, 0.03, xfoil::QuestionableInputPolicy::accept),
+      ErrorCategory::invalidState,
+      "camberDesign.symmetricCamberTarget");
+  CHECK(equalCoordinates(symmetric.workingGeometry(), symmetricBefore));
+  CHECK_FALSE(symmetric.isDirty());
+}
+
+TEST(unit, CamberDesignWorkspaceTsetAndHighKeepLoadingStaging) {
+  CamberDesignWorkspace workspace;
+  CHECK(workspace.adopt(makeNaca(2412)).isOk());
+  const std::vector<xfoil::AddedLoadingPoint> loading = {
+      {0.0, 0.0}, {0.5, 0.5}, {1.0, 0.0}};
+  CHECK(workspace.setAddedLoadingFromPoints(loading).isOk());
+  const auto pointCount = workspace.addedLoadingPoints().size();
+
+  CHECK(workspace.setThicknessCamberTargets(
+             0.15, 0.02, xfoil::QuestionableInputPolicy::reject)
+            .isOk());
+  CHECK(workspace.camberStagingReport().kind ==
+        xfoil::CamberStagingKind::addedLoading);
+  CHECK_EQ(workspace.addedLoadingPoints().size(), pointCount);
+  CHECK(workspace.addedLoadingSummary().has_value());
+
+  const auto beforeHigh = workspace.workingGeometry();
+  CHECK(workspace.moveHighPoints(0.4, 0.35).isOk());
+  CHECK_FALSE(equalCoordinates(workspace.workingGeometry(), beforeHigh));
+  CHECK(workspace.camberStagingReport().kind ==
+        xfoil::CamberStagingKind::addedLoading);
+  CHECK_EQ(workspace.addedLoadingPoints().size(), pointCount);
+  CHECK(workspace.addedLoadingSummary().has_value());
+  CHECK(workspace.isDirty());
+}
+
+TEST(unit, CamberDesignWorkspaceGeometryOperationsRejectNonFinite) {
+  CamberDesignWorkspace workspace;
+  CHECK(workspace.adopt(makeNaca(2412)).isOk());
+  const auto before = workspace.workingGeometry();
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  expectError(workspace.scaleThicknessCamber(nan, 1.0),
+              ErrorCategory::invalidArgument);
+  expectError(workspace.setThicknessCamberTargets(
+                  0.15, nan, xfoil::QuestionableInputPolicy::reject),
+              ErrorCategory::invalidArgument);
+  expectError(workspace.moveHighPoints(nan, 0.3),
+              ErrorCategory::invalidArgument);
+  CHECK(equalCoordinates(workspace.workingGeometry(), before));
+  CHECK_FALSE(workspace.isDirty());
+}
+
+TEST(unit, CamberDesignWorkspaceCheckpointAcrossAddAndGeometry) {
+  CamberDesignWorkspace workspace;
+  const AirfoilGeometry source = makeNaca(2412);
+  CHECK(workspace.adopt(source).isOk());
+  const std::vector<xfoil::AddedCamberPoint> camber = {
+      {0.0, 0.0}, {0.5, 0.01}, {1.0, 0.0}};
+  CHECK(workspace.setAddedCamberFromPoints(camber).isOk());
+  CHECK(workspace.applyStagedAddition().isOk());
+  CHECK(workspace.markClean().isOk());
+  CHECK_FALSE(workspace.isDirty());
+
+  CHECK(workspace.scaleThicknessCamber(1.1, 1.0).isOk());
+  CHECK(workspace.isDirty());
+  const auto failedBefore = workspace.workingGeometry();
+  expectError(workspace.moveHighPoints(
+                  std::numeric_limits<double>::quiet_NaN(), 0.3),
+              ErrorCategory::invalidArgument);
+  CHECK(equalCoordinates(workspace.workingGeometry(), failedBefore));
+  CHECK(workspace.isDirty());
+
+  CHECK(workspace.resetToSource().isOk());
+  CHECK_FALSE(workspace.isDirty());
+  CHECK(equalCoordinates(workspace.workingGeometry(), source));
+  CHECK_FALSE(workspace.hasStagedAddition());
+  CHECK(workspace.camberThicknessReport().isOk());
 }

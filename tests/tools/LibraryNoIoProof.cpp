@@ -357,10 +357,36 @@ bool runApiWorkflow(const xfoil::geometry::AirfoilGeometry& memoryGeometry) {
     return false;
   }
   const auto scaled = camber.scaleStagedAddition(2.0);
+  const auto report = camber.camberThicknessReport();
+  const auto staging = camber.camberStagingReport();
   if (scaled.isErr() || !scaled.value().has_value() ||
+      report.isErr() || report.value().thickness.empty() ||
+      report.value().camber.empty() ||
+      staging.kind != xfoil::CamberStagingKind::addedLoading ||
+      staging.addedLoading.empty() ||
+      !staging.loadingSummary.has_value() ||
+      camber.scaleThicknessCamber(1.01, 0.99).isErr() ||
       camber.clearStagedAddition().isErr() ||
       camber.hasStagedAddition() || camber.markClean().isErr() ||
       camber.resetToSource().isErr()) {
+    return false;
+  }
+  const auto sourceReport = camber.camberThicknessReport();
+  if (sourceReport.isErr() ||
+      camber.setThicknessCamberTargets(
+               2.0 * sourceReport.value().maximumThickness.value,
+               sourceReport.value().maximumCamber.value,
+               xfoil::QuestionableInputPolicy::reject)
+            .isErr() ||
+      camber.moveHighPoints(0.3, 0.4).isErr()) {
+    return false;
+  }
+  const std::vector<xfoil::AddedCamberPoint> camberPoints = {
+      {0.0, 0.0}, {0.5, 0.01}, {1.0, 0.0}};
+  if (camber.setAddedCamberFromPoints(camberPoints).isErr() ||
+      camber.applyStagedAddition().isErr() ||
+      camber.hasStagedAddition() || !camber.isDirty() ||
+      camber.markClean().isErr() || camber.resetToSource().isErr()) {
     return false;
   }
 

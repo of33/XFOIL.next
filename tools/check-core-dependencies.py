@@ -622,6 +622,7 @@ SESSION_ALLOWED_PUBLIC_HEADERS = (
     "xfoil/CamberDesignConversion.h",
     "xfoil/CamberDesignWorkspace.h",
     "xfoil/GeometryDesignWorkspace.h",
+    "xfoil/QuestionableInputPolicy.h",
     "xfoil/XFoilSession.h",
 )
 
