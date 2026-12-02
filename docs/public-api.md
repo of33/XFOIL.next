@@ -34,6 +34,7 @@ xfoil/Types.h                     Point2D, Vector2D, Degrees, Radians
 xfoil/geometry/AirfoilGeometry.h  owning unpanelled coordinate value type
 xfoil/GeometryDesignWorkspace.h   owning GDES geometry-design workspace
 xfoil/CamberDesignWorkspace.h     owning Camber Design workspace and staging
+xfoil/CamberDesignConversion.h    Analysis surface Cp to loading draft
 xfoil/gui/AnalysisWorkflowSetup.h owning GUI host setup/view value types
 xfoil/gui/Export.h                optional GUI visibility/import-export macro
 xfoil/gui/GuiState.h              optional GUI workflow state values
@@ -439,6 +440,78 @@ camberDesign.internal
 The workspace performs no file I/O, console I/O or GUI I/O. It does not depend
 on Qt or on an analysis session. It has no widget, workflow tab, transfer, ADD,
 analysis-Cp conversion or file-based CAMB operation. Those are separate slices.
+
+## `xfoil::addedLoadingFromSurfaceDistribution`
+
+Header:
+
+```cpp
+#include "xfoil/CamberDesignConversion.h"
+```
+
+Public values and function:
+
+```cpp
+struct xfoil::AddedLoadingDraft {
+  std::vector<xfoil::AddedLoadingPoint> points;
+};
+
+xfoil::Result<xfoil::AddedLoadingDraft>
+xfoil::addedLoadingFromSurfaceDistribution(
+    const xfoil::SurfaceDistribution& distribution);
+```
+
+This is a pure, no-I/O conversion from an owning Analysis surface Cp
+distribution to an owning editable loading draft. It does not read or modify
+a session, workspace, GUI selection, file or environment state. The input is
+not changed.
+
+Accepted input is the current `SurfaceDistribution` contract:
+
+- `x`, `y` and `cp` have equal length;
+- no wake nodes;
+- contour order upper TE, upper side, shared LE, lower side, lower TE;
+- finite normalized x/y/cp;
+- `x/c` in `[0,1]`;
+- at least one usable station on each side;
+- exact TE endpoints at `x/c = 1`;
+- exactly one leading-edge separation point.
+
+Both `SurfaceDistributionKind::inviscid` and
+`SurfaceDistributionKind::viscous` are accepted. The function does not inspect
+analysis convergence, selection, busy state or geometry identity.
+
+The output is the sorted exact union of the upper/lower interior `x/c` stations,
+with explicit endpoints. The shared LE station is represented by the mandated
+endpoint `x/c = 0`, `deltaCp = 0`; an analysis panel LE node may have a small
+positive `x` and is not emitted as a second interior point. The TE is one point
+at `x/c = 1` with `deltaCp = Cp_lower_TE - Cp_upper_TE`. Exact cross-side
+duplicates are included once; near-duplicates remain separate. There is no
+uniform resampling or 201-point XCAM table.
+
+Interior Cp values use the historical XFOIL Cp-along-contour spline and
+separate upper/lower `SINVRT` inversion (`SPLINE`/`SPLINA`, `SINVRT`, `SEVAL`).
+No extrapolation or end-segment continuation is allowed. A failed inversion,
+non-finite Cp, missing coverage or inconsistent contour is a structured error.
+The public capacity is the existing CAMB table capacity, 4808 points.
+
+Implemented error codes:
+
+```text
+camberConversion.invalidDistribution
+camberConversion.nonFiniteCp
+camberConversion.missingSide
+camberConversion.incompleteCoverage
+camberConversion.interpolationFailed
+camberConversion.capacityExceeded
+camberConversion.numericalFailure
+```
+
+The returned draft is fully owned by the caller. It can be edited and later
+applied explicitly through
+`CamberDesignWorkspace::setAddedLoadingFromPoints()`. The conversion itself
+does not apply the draft, change the working geometry, run `ADD`, or perform
+any GUI/host action.
 
 ## Configuration
 

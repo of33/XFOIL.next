@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "xfoil/AnalysisConfig.h"
+#include "xfoil/CamberDesignConversion.h"
 #include "xfoil/CamberDesignWorkspace.h"
 #include "xfoil/AnalysisRequest.h"
 #include "xfoil/Analyze.h"
@@ -71,6 +72,19 @@ int main() {
       camber.clearStagedAddition().isErr() ||
       camber.hasStagedAddition() || camber.markClean().isErr() ||
       camber.resetToSource().isErr()) {
+    return 1;
+  }
+
+  xfoil::SurfaceDistribution conversionInput;
+  conversionInput.kind = xfoil::SurfaceDistributionKind::inviscid;
+  conversionInput.x = {1.0, 0.5, 0.0, 0.5, 1.0};
+  conversionInput.y = {0.02, 0.05, 0.0, -0.05, -0.02};
+  conversionInput.cp = {-1.0, -2.0, -2.0, -1.0, -1.0};
+  const xfoil::Result<xfoil::AddedLoadingDraft> draft =
+      xfoil::addedLoadingFromSurfaceDistribution(conversionInput);
+  if (draft.isErr() || draft.value().points.size() != 3u ||
+      draft.value().points.front().x != 0.0 ||
+      draft.value().points.back().x != 1.0) {
     return 1;
   }
 

@@ -135,6 +135,7 @@ SESSION_SRCS := \
 	src/core/AnalysisConfig.cpp \
 	src/core/XFoilFacade.cpp \
 	src/session/Analyze.cpp \
+	src/session/CamberDesignConversion.cpp \
 	src/session/CamberDesignWorkspace.cpp \
 	src/session/GeometryDesignWorkspace.cpp \
 	src/session/PublicSession.cpp \
@@ -346,6 +347,7 @@ CORE_TEST_SRCS := \
 	tests/core/SessionStateHeaderProbe.cpp \
 	tests/core/SessionOpsHeaderProbe.cpp \
 	tests/core/XFoilSessionHeaderProbe.cpp \
+	tests/core/CamberDesignConversionHeaderProbe.cpp \
 	tests/core/CamberDesignWorkspaceHeaderProbe.cpp \
 	tests/core/GeometryDesignWorkspaceHeaderProbe.cpp \
 	tests/core/XcpDerivationTests.cpp \
@@ -430,6 +432,7 @@ TEST_SRCS := \
 	tests/unit/CambIoCodecTests.cpp \
 	tests/unit/CliFortranTextTests.cpp \
 	tests/unit/ProductInfoTests.cpp \
+	tests/unit/CamberDesignConversionTests.cpp \
 	tests/unit/CamberDesignWorkspaceTests.cpp \
 	tests/unit/GeometryDesignWorkspaceTests.cpp \
 	tests/unit/LicenseHeaderGateTests.cpp \
