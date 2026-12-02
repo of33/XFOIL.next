@@ -701,10 +701,12 @@ class XFoilAnalysisWidgetG6bTests : public QObject {
     auto* targetTabs = child<QTabWidget>(widget, "analysisTargetTabs");
     QVERIFY(operating->layout() != nullptr);
     QVERIFY(target->layout() != nullptr);
-    QCOMPARE(operating->layout()->count(), 1);
-    QCOMPARE(target->layout()->count(), 1);
+    QCOMPARE(operating->layout()->count(), 2);
+    QCOMPARE(target->layout()->count(), 2);
     QCOMPARE(operating->layout()->itemAt(0)->widget(), conditionTabs);
     QCOMPARE(target->layout()->itemAt(0)->widget(), targetTabs);
+    QVERIFY(operating->layout()->itemAt(1)->spacerItem() != nullptr);
+    QVERIFY(target->layout()->itemAt(1)->spacerItem() != nullptr);
   }
 
   void minimumSizeKeepsDefinitionsReadableWithoutClipping() {
