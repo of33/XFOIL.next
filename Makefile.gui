@@ -208,6 +208,8 @@ GUI_ARCHIVE_OBJS := \
 	$(GUI_OBJ_DIR)/moc_XFoilAnalysisWidget.o \
 	$(GUI_OBJ_DIR)/XFoilGeometryDesignWidget.o \
 	$(GUI_OBJ_DIR)/moc_XFoilGeometryDesignWidget.o \
+	$(GUI_OBJ_DIR)/XFoilCamberDesignWidget.o \
+	$(GUI_OBJ_DIR)/moc_XFoilCamberDesignWidget.o \
 	$(GUI_OBJ_DIR)/model/GuiDefinitionModel.o \
 	$(GUI_OBJ_DIR)/model/GuiPolarManager.o \
 	$(GUI_OBJ_DIR)/model/GuiResultSelectionModel.o \
@@ -220,6 +222,8 @@ GUI_ARCHIVE_OBJS := \
 	$(GUI_OBJ_DIR)/plots/GeometryPlotView.o \
 	$(GUI_OBJ_DIR)/plots/GeometryDesignPlotView.o \
 	$(GUI_OBJ_DIR)/plots/GeometryDesignReportPlotView.o \
+	$(GUI_OBJ_DIR)/plots/CamberDistributionPlotView.o \
+	$(GUI_OBJ_DIR)/plots/CamberStagingPlotView.o \
 	$(GUI_OBJ_DIR)/plots/GuiPointPresentation.o \
 	$(GUI_OBJ_DIR)/plots/InteractivePlotController.o \
 	$(GUI_OBJ_DIR)/plots/ResultPlotView.o \
@@ -265,6 +269,8 @@ GUI_TEST_OBJS := \
 	$(GUI_OBJ_DIR)/tests/XFoilAnalysisWidgetShellTests.o \
 	$(GUI_OBJ_DIR)/tests/XFoilGeometryDesignWidgetTests.o \
 	$(GUI_OBJ_DIR)/tests/XFoilGeometryDesignWidgetG5Tests.o \
+	$(GUI_OBJ_DIR)/tests/XFoilCamberDesignWidgetTests.o \
+	$(GUI_OBJ_DIR)/tests/CamberPlotViewTests.o \
 	$(GUI_OBJ_DIR)/tests/app/GuiFileAdaptersTests.o \
 	$(GUI_OBJ_DIR)/tests/app/ApplicationMetadataTests.o \
 	$(GUI_OBJ_DIR)/tests/app/MainWindowTests.o \
@@ -375,6 +381,9 @@ $(GUI_GEN_DIR)/moc_GuiAnalysisWorker.cpp: src/gui/worker/GuiAnalysisWorker.h | $
 $(GUI_GEN_DIR)/moc_XFoilGeometryDesignWidget.cpp: include/xfoil/gui/XFoilGeometryDesignWidget.h | $(GUI_GEN_DIR) $(GUI_STAMP)
 	$(QT_MOC) $(GUI_MOC_FLAGS) $< -o $@
 
+$(GUI_GEN_DIR)/moc_XFoilCamberDesignWidget.cpp: include/xfoil/gui/XFoilCamberDesignWidget.h | $(GUI_GEN_DIR) $(GUI_STAMP)
+	$(QT_MOC) $(GUI_MOC_FLAGS) $< -o $@
+
 $(GUI_GEN_DIR)/moc_GuiGeometryDesignWorker.cpp: src/gui/worker/GuiGeometryDesignWorker.h | $(GUI_GEN_DIR) $(GUI_STAMP)
 	$(QT_MOC) $(GUI_MOC_FLAGS) $< -o $@
 
@@ -417,6 +426,15 @@ $(GUI_OBJ_DIR)/XFoilGeometryDesignWidget.o: \
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
 
+$(GUI_OBJ_DIR)/XFoilCamberDesignWidget.o: \
+		src/gui/XFoilCamberDesignWidget.cpp \
+		include/xfoil/gui/XFoilCamberDesignWidget.h \
+		src/gui/plots/CamberDistributionPlotView.h \
+		src/gui/plots/CamberStagingPlotView.h \
+		src/gui/plots/GeometryDesignPlotView.h | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
+
 $(GUI_OBJ_DIR)/worker/GuiGeometryDesignWorker.o: \
 		src/gui/worker/GuiGeometryDesignWorker.cpp \
 		src/gui/worker/GuiGeometryDesignWorker.h | $(GUI_STAMP)
@@ -428,6 +446,10 @@ $(GUI_OBJ_DIR)/moc_GuiGeometryDesignWorker.o: $(GUI_GEN_DIR)/moc_GuiGeometryDesi
 	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
 
 $(GUI_OBJ_DIR)/moc_XFoilGeometryDesignWidget.o: $(GUI_GEN_DIR)/moc_XFoilGeometryDesignWidget.cpp | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/moc_XFoilCamberDesignWidget.o: $(GUI_GEN_DIR)/moc_XFoilCamberDesignWidget.cpp | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
 
@@ -490,6 +512,22 @@ $(GUI_OBJ_DIR)/plots/GeometryDesignPlotView.o: \
 $(GUI_OBJ_DIR)/plots/GeometryDesignReportPlotView.o: \
 		src/gui/plots/GeometryDesignReportPlotView.cpp \
 		src/gui/plots/GeometryDesignReportPlotView.h \
+		src/gui/plots/InteractivePlotController.h | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/plots/CamberDistributionPlotView.o: \
+		src/gui/plots/CamberDistributionPlotView.cpp \
+		src/gui/plots/CamberDistributionPlotView.h \
+		src/gui/plots/CamberPlotStyle.h \
+		src/gui/plots/InteractivePlotController.h | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/plots/CamberStagingPlotView.o: \
+		src/gui/plots/CamberStagingPlotView.cpp \
+		src/gui/plots/CamberStagingPlotView.h \
+		src/gui/plots/CamberPlotStyle.h \
 		src/gui/plots/InteractivePlotController.h | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
@@ -682,6 +720,21 @@ $(GUI_OBJ_DIR)/tests/XFoilGeometryDesignWidgetG5Tests.o: \
 		tests/gui/XFoilGeometryDesignWidgetG5Tests.cpp \
 		include/xfoil/gui/XFoilGeometryDesignWidget.h \
 		$(GUI_GEN_DIR)/XFoilGeometryDesignWidgetG5Tests.moc | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/tests/XFoilCamberDesignWidgetTests.o: \
+		tests/gui/XFoilCamberDesignWidgetTests.cpp \
+		include/xfoil/gui/XFoilCamberDesignWidget.h \
+		$(GUI_GEN_DIR)/XFoilCamberDesignWidgetTests.moc | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/tests/CamberPlotViewTests.o: \
+		tests/gui/CamberPlotViewTests.cpp \
+		src/gui/plots/CamberDistributionPlotView.h \
+		src/gui/plots/CamberStagingPlotView.h \
+		$(GUI_GEN_DIR)/CamberPlotViewTests.moc | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
 

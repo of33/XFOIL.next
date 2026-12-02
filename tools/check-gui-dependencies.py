@@ -98,6 +98,7 @@ PUBLIC_ALLOWED_EXACT = {
     "xfoil/Session.h",
     "xfoil/SessionOptions.h",
     "xfoil/GeometryDesignWorkspace.h",
+    "xfoil/CamberDesignWorkspace.h",
     "xfoil/geometry/AirfoilGeometry.h",
 }
 PUBLIC_ALLOWED_PREFIXES = (

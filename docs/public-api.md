@@ -41,6 +41,7 @@ xfoil/gui/Export.h                optional GUI visibility/import-export macro
 xfoil/gui/GuiState.h              optional GUI workflow state values
 xfoil/gui/XFoilAnalysisWidget.h   optional Qt Analysis widget surface
 xfoil/gui/XFoilGeometryDesignWidget.h optional Qt GDES widget shell
+xfoil/gui/XFoilCamberDesignWidget.h optional Qt Camber Design widget shell
 xfoil/Limits.h                    canonical capacity constants (no API surface)
 ```
 
@@ -1364,6 +1365,46 @@ solid contour. The view option affects only the plot and never the workspace
 or dirty state. Hinge metadata from `GeometryDesignOutput` is rendered when
 present. Pan, wheel zoom and right-click fit use the shared plot interaction
 contract.
+
+`xfoil::gui::XFoilCamberDesignWidget` is the optional embeddable Camber
+Design shell:
+
+```cpp
+#include "xfoil/gui/XFoilCamberDesignWidget.h"
+
+xfoil::gui::XFoilCamberDesignWidget camber;
+auto adopted = camber.setGeometry(std::move(geometry));
+if (adopted.isErr()) { /* adopted.error() */ }
+```
+
+It is an owning `QWidget` with one private `CamberDesignWorkspace` and no
+worker, thread, analysis session, GDES session, MainWindow integration or file
+I/O. `setGeometry()` adopts an owning geometry value through the workspace
+contract; success leaves source and working geometry equal and the workspace
+clean. `hasGeometry()`, `geometry()`, `output()` and `isDirty()` are snapshot
+queries. `resetToSource()` follows the workspace reset contract and keeps the
+view-only source option and splitter positions. `setShowSourceAirfoil()` and
+`showSourceAirfoil()` control only the source overlay; they never change the
+workspace, dirty state or source geometry.
+
+The compact upper header shows the airfoil name, working point count,
+`Clean`/`Modified`/`No airfoil` state, staging kind (`None`, `Added Camber`,
+`Added Loading`), reset and the source overlay option. It contains no
+operation forms. The lower result area keeps four read-only views visible at
+the same time: Geometry on the left, Thickness/Camber at the upper right,
+Added Camber and Added Loading at the lower right. Geometry reuses the GDES
+source/working plot convention. Thickness/Camber is derived only from
+`CamberThicknessReport`; the plotted `Half thickness` is the GETCAM
+half-thickness, not the TSET full maximum. The staging plots consume only
+`CamberStagingReport`; the Added Loading view shows the existing
+`Delta CL`/`Delta CM` summary when present. Added Camber and Added Loading
+share only their x/c range; their y ranges remain independent. No plot is
+copied into a second workspace.
+
+CDES-4 does not expose staging operations, a worker, progress/cancel, host
+transfer, MainWindow tab, file I/O or packaging. It starts no operation on
+construction or `show()`, and all view changes are side-effect free with
+respect to the workspace dirty state.
 
 GDES-6 adds explicit host transfer between Analysis and Geometry Design. The
 host takes an owning `output()` snapshot, rejects a transfer while Analysis is
