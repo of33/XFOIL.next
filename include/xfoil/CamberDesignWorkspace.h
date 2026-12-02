@@ -86,15 +86,14 @@ struct CamberDistributionPoint {
 };
 
 // One point of the canonical thickness distribution. x is the x/c station and
-// thickness is the historical GETCAM half-thickness
+// halfThickness is the historical GETCAM half-thickness
 // |y_upper - y_lower| / 2 in chord units, not the full thickness.
 struct ThicknessDistributionPoint {
   double x{};
-  double thickness{};
+  double halfThickness{};
 };
 
-// One canonical maximum. value uses the same units as the distribution,
-// including the GETCAM half-thickness convention for the thickness maximum.
+// One canonical maximum. value uses the same units as the distribution.
 struct CamberExtremum {
   double value{};
   double x{};
@@ -102,12 +101,14 @@ struct CamberExtremum {
 
 // Owning read-only thickness/camber report of the current working geometry.
 // The thickness and camber distributions have independent canonical x grids
-// (the core may reduce each grid independently). No spline or derivative
-// arrays are exposed.
+// (the core may reduce each grid independently). maximumHalfThickness uses the
+// same half-thickness unit as ThicknessDistributionPoint; it is not the full
+// maximum thickness accepted by setThicknessCamberTargets(). No spline or
+// derivative arrays are exposed.
 struct CamberThicknessReport {
   std::vector<ThicknessDistributionPoint> thickness;
   std::vector<CamberDistributionPoint> camber;
-  CamberExtremum maximumThickness;
+  CamberExtremum maximumHalfThickness;
   CamberExtremum maximumCamber;
 };
 
@@ -242,12 +243,6 @@ class XFOIL_API CamberDesignWorkspace {
   [[nodiscard]]
   CamberStagingReport camberStagingReport() const;
 
-  // Convenience alias for camberStagingReport().
-  [[nodiscard]]
-  CamberStagingReport stagingReport() const {
-    return camberStagingReport();
-  }
-
   // Historical CAMB ADD. Applies the active staged Added Camber to the
   // camber line of the working geometry, leaves the source and name
   // unchanged, preserves the point count and does not close an open trailing
@@ -264,15 +259,16 @@ class XFOIL_API CamberDesignWorkspace {
   Result<void> scaleThicknessCamber(double thicknessFactor,
                                     double camberFactor);
 
-  // Historical GDES/CAMB TSET. maximumThickness is the full maximum
-  // thickness; maximumCamber is the maximum camber-line ordinate. With
-  // reject, a questionable factor returns camberDesign.confirmationRequired
-  // and leaves the workspace unchanged. With accept, the same operation is
-  // attempted after host confirmation. A nonzero camber target on a
-  // near-symmetric geometry returns camberDesign.symmetricCamberTarget.
+  // Historical GDES/CAMB TSET. maximumFullThickness is the requested full
+  // maximum thickness (twice the report half-thickness); maximumCamber is the
+  // maximum camber-line ordinate. With reject, a questionable factor returns
+  // camberDesign.confirmationRequired and leaves the workspace unchanged.
+  // With accept, the same operation is attempted after host confirmation. A
+  // nonzero camber target on a near-symmetric geometry returns
+  // camberDesign.symmetricCamberTarget.
   [[nodiscard]]
   Result<void> setThicknessCamberTargets(
-      double maximumThickness, double maximumCamber,
+      double maximumFullThickness, double maximumCamber,
       QuestionableInputPolicy policy);
 
   // Historical GDES/CAMB HIGH. The values are x positions in the current

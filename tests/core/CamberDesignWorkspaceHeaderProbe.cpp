@@ -54,8 +54,6 @@ TEST(unit, CamberDesignWorkspaceHeaderIsSelfSufficient) {
   CHECK(workspace.moveHighPoints(0.3, 0.4).isErr());
   CHECK(workspace.camberStagingReport().kind ==
         xfoil::CamberStagingKind::none);
-  CHECK(workspace.stagingReport().kind ==
-        xfoil::CamberStagingKind::none);
 
   const xfoil::AddedCamberPoint camber{0.25, 0.01};
   const xfoil::AddedLoadingPoint loading{0.25, 0.5};
@@ -67,7 +65,7 @@ TEST(unit, CamberDesignWorkspaceHeaderIsSelfSufficient) {
   CHECK(loading.deltaCp == 0.5);
   CHECK(summary.deltaLiftCoefficient == 0.5);
   CHECK(camberPoint.x == 0.25);
-  CHECK(thicknessPoint.thickness == 0.06);
+  CHECK(thicknessPoint.halfThickness == 0.06);
   CHECK(extremum.value == 0.02);
   CHECK(extremum.x == 0.4);
 }

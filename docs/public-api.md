@@ -407,8 +407,8 @@ struct xfoil::CamberDistributionPoint {
 };
 
 struct xfoil::ThicknessDistributionPoint {
-  double x{};         // x/c
-  double thickness{}; // GETCAM half-thickness |y_upper-y_lower|/2
+  double x{};              // x/c
+  double halfThickness{};  // GETCAM |y_upper-y_lower|/2
 };
 
 struct xfoil::CamberExtremum {
@@ -419,7 +419,7 @@ struct xfoil::CamberExtremum {
 struct xfoil::CamberThicknessReport {
   std::vector<xfoil::ThicknessDistributionPoint> thickness;
   std::vector<xfoil::CamberDistributionPoint> camber;
-  xfoil::CamberExtremum maximumThickness;
+  xfoil::CamberExtremum maximumHalfThickness;
   xfoil::CamberExtremum maximumCamber;
 };
 
@@ -429,9 +429,12 @@ Result<xfoil::CamberThicknessReport> camberThicknessReport() const;
 `camberThicknessReport()` evaluates the current working geometry through the
 existing GETCAM/GETMAX kernels. The returned vectors are owning and use the
 canonical sorted distributions. Thickness and camber have independent canonical
-x grids, so the report keeps separate point types. `maximumThickness.value` is
-the historical GETCAM half-thickness maximum, not the full
-thickness-to-chord ratio; `maximumCamber.value` is the camber-line maximum.
+x grids, so the report keeps separate point types. `maximumHalfThickness.value`
+and every `ThicknessDistributionPoint::halfThickness` are the historical
+GETCAM half-thickness values, not the full thickness-to-chord ratio. The TSET
+target uses the full maximum thickness and is named
+`maximumFullThickness` in the method declaration. `maximumCamber.value` is the
+camber-line maximum.
 The report is read-only: it does not change geometry, staging, dirty state or
 the clean checkpoint. Repeated calls return the same values, and the owning
 report remains valid after the workspace is destroyed or moved.
@@ -453,7 +456,6 @@ struct xfoil::CamberStagingReport {
 };
 
 xfoil::CamberStagingReport camberStagingReport() const;
-xfoil::CamberStagingReport stagingReport() const;  // convenience alias
 ```
 
 The staging report is an owning atomic snapshot. For `addedCamber`,
@@ -489,7 +491,7 @@ Result<void> scaleThicknessCamber(double thicknessFactor,
                                   double camberFactor);
 
 Result<void> setThicknessCamberTargets(
-    double maximumThickness, double maximumCamber,
+    double maximumFullThickness, double maximumCamber,
     xfoil::QuestionableInputPolicy policy);
 
 Result<void> moveHighPoints(double thicknessHighPoint,
@@ -502,9 +504,10 @@ Camber workspace does not call into or share state with the GDES workspace.
 They mutate only the working geometry; source and name stay unchanged.
 
 - `scaleThicknessCamber()` is TFAC. The factors are relative, not percentages.
-- `setThicknessCamberTargets()` is TSET. `maximumThickness` is the requested
-  full maximum thickness and `maximumCamber` the requested maximum camber-line
-  ordinate. Rejecting a questionable factor returns
+- `setThicknessCamberTargets()` is TSET. `maximumFullThickness` is the
+  requested full maximum thickness and `maximumCamber` the requested maximum
+  camber-line ordinate. The report maximum is deliberately half of this
+  value. Rejecting a questionable factor returns
   `camberDesign.confirmationRequired` without mutation. Accept retries the same
   operation after host confirmation. A nonzero camber target on a near-symmetric
   geometry returns `camberDesign.symmetricCamberTarget` instead of opening a

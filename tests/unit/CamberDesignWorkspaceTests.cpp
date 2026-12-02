@@ -774,18 +774,18 @@ TEST(unit, CamberDesignWorkspaceThicknessCamberReportKnownGeometry) {
   CHECK(report.thickness.size() >= 3u);
   CHECK(report.camber.size() >= 3u);
 
-  double maximumThickness = -1.0;
+  double maximumHalfThickness = -1.0;
   for (std::size_t index = 0; index < report.thickness.size(); ++index) {
     CHECK(report.thickness[index].x >= -1.0e-6);
     CHECK(report.thickness[index].x <= 1.0 + 1.0e-6);
-    CHECK(report.thickness[index].thickness >= 0.0);
-    CHECK(std::isfinite(report.thickness[index].thickness));
+    CHECK(report.thickness[index].halfThickness >= 0.0);
+    CHECK(std::isfinite(report.thickness[index].halfThickness));
     CHECK(std::isfinite(report.thickness[index].x));
     if (index > 0) {
       CHECK(report.thickness[index - 1].x <= report.thickness[index].x);
     }
-    if (report.thickness[index].thickness > maximumThickness) {
-      maximumThickness = report.thickness[index].thickness;
+    if (report.thickness[index].halfThickness > maximumHalfThickness) {
+      maximumHalfThickness = report.thickness[index].halfThickness;
     }
   }
   for (std::size_t index = 0; index < report.camber.size(); ++index) {
@@ -798,12 +798,16 @@ TEST(unit, CamberDesignWorkspaceThicknessCamberReportKnownGeometry) {
     }
   }
 
-  CHECK(report.maximumThickness.value > 0.05);
-  CHECK(report.maximumThickness.value < 0.07);
-  CHECK(report.maximumThickness.x >= 0.0);
-  CHECK(report.maximumThickness.x <= 1.0);
-  CHECK_NEAR(report.maximumThickness.value, maximumThickness, 1.0e-5,
+  CHECK(report.maximumHalfThickness.value > 0.05);
+  CHECK(report.maximumHalfThickness.value < 0.07);
+  CHECK(report.maximumHalfThickness.x >= 0.0);
+  CHECK(report.maximumHalfThickness.x <= 1.0);
+  CHECK_NEAR(report.maximumHalfThickness.value, maximumHalfThickness, 1.0e-5,
              1.0e-5);
+  // NACA 2412 has a full design thickness near 0.12; the report deliberately
+  // exposes the GETCAM half-thickness.
+  CHECK(2.0 * report.maximumHalfThickness.value > 0.11);
+  CHECK(2.0 * report.maximumHalfThickness.value < 0.13);
   CHECK(report.maximumCamber.value > 0.015);
   CHECK(report.maximumCamber.value < 0.03);
   CHECK(report.maximumCamber.x >= 0.0);
@@ -815,8 +819,8 @@ TEST(unit, CamberDesignWorkspaceThicknessCamberReportKnownGeometry) {
   if (repeated.isOk()) {
     CHECK_EQ(repeated.value().thickness.size(), report.thickness.size());
     CHECK_EQ(repeated.value().camber.size(), report.camber.size());
-    CHECK_NEAR(repeated.value().maximumThickness.value,
-               report.maximumThickness.value, 0.0, 0.0);
+    CHECK_NEAR(repeated.value().maximumHalfThickness.value,
+               report.maximumHalfThickness.value, 0.0, 0.0);
     CHECK_NEAR(repeated.value().maximumCamber.value,
                report.maximumCamber.value, 0.0, 0.0);
   }
@@ -842,7 +846,7 @@ TEST(unit, CamberDesignWorkspaceReportIsOwning) {
   }
   CHECK(report.thickness.size() >= 3u);
   CHECK(report.camber.size() >= 3u);
-  CHECK(report.maximumThickness.value > 0.0);
+  CHECK(report.maximumHalfThickness.value > 0.0);
   CHECK(report.maximumCamber.value > 0.0);
 }
 
@@ -873,7 +877,7 @@ TEST(unit, CamberDesignWorkspaceStagingReportSnapshots) {
   CHECK_EQ(staging.addedCamber.size(), 201u);
   CHECK_EQ(staging.addedLoading.size(), loading.size());
   CHECK(staging.loadingSummary.has_value());
-  CHECK(workspace.stagingReport().kind ==
+  CHECK(workspace.camberStagingReport().kind ==
         xfoil::CamberStagingKind::addedLoading);
 }
 

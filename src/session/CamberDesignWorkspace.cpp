@@ -764,7 +764,7 @@ Result<CamberThicknessReport> makeThicknessCamberReport(
         CamberDistributionPoint{distribution.xcm[index],
                                 distribution.ycm[index]});
   }
-  report.maximumThickness =
+  report.maximumHalfThickness =
       CamberExtremum{source.thickMax.y, source.thickMax.x};
   report.maximumCamber =
       CamberExtremum{source.camberMax.y, source.camberMax.x};
@@ -1240,9 +1240,9 @@ Result<void> CamberDesignWorkspace::scaleThicknessCamber(
 }
 
 Result<void> CamberDesignWorkspace::setThicknessCamberTargets(
-    double maximumThickness, double maximumCamber,
+    double maximumFullThickness, double maximumCamber,
     QuestionableInputPolicy policy) {
-  if (!finite(maximumThickness) || !finite(maximumCamber)) {
+  if (!finite(maximumFullThickness) || !finite(maximumCamber)) {
     return fail(ErrorCategory::invalidArgument,
                 "camberDesign.nonFiniteParameter",
                 "The maximum thickness and camber values must be finite.");
@@ -1277,7 +1277,7 @@ Result<void> CamberDesignWorkspace::setThicknessCamberTargets(
         policy == QuestionableInputPolicy::accept;
     const core::Result<core::geometry_design::SetTargetsResult> result =
         core::geometry_design::setThicknessCamberTargets(
-            candidate.design, maximumThickness, maximumCamber,
+            candidate.design, maximumFullThickness, maximumCamber,
             applyQuestionable);
     if (result.isErr()) {
       return fail(ErrorCategory::invalidState,

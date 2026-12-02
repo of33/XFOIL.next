@@ -374,7 +374,7 @@ bool runApiWorkflow(const xfoil::geometry::AirfoilGeometry& memoryGeometry) {
   const auto sourceReport = camber.camberThicknessReport();
   if (sourceReport.isErr() ||
       camber.setThicknessCamberTargets(
-               2.0 * sourceReport.value().maximumThickness.value,
+               2.0 * sourceReport.value().maximumHalfThickness.value,
                sourceReport.value().maximumCamber.value,
                xfoil::QuestionableInputPolicy::reject)
             .isErr() ||
