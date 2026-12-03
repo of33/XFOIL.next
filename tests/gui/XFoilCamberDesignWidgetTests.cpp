@@ -32,6 +32,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QGroupBox>
@@ -296,6 +297,45 @@ class XFoilCamberDesignWidgetTests : public QObject {
              beforeData);
     QVERIFY(widget.hasGeometry());
     QVERIFY(!widget.isDirty());
+  }
+
+  void scaleModeIsViewOnlyAndDefaultsToProportional() {
+    XFoilCamberDesignWidget widget;
+    QVERIFY(widget.setGeometry(makeNaca(2412)).isOk());
+    widget.resize(1200, 800);
+    widget.show();
+    QCoreApplication::processEvents();
+
+    auto* mode = widget.findChild<QComboBox*>(
+        QStringLiteral("scaleModeCombo"));
+    QVERIFY(mode != nullptr);
+    QCOMPARE(mode->count(), 2);
+    QCOMPARE(mode->currentIndex(), 0);
+    QCOMPARE(mode->currentText(), QStringLiteral("Proportional"));
+    QCOMPARE(mode->itemText(1), QStringLiteral("Maximum Y scale"));
+
+    QCustomPlot* plot = plotOf(widget, "geometryDesignPlot");
+    const QCPRange proportionalX = plot->xAxis->range();
+    const QCPRange proportionalY = plot->yAxis->range();
+    const AirfoilGeometry before = *widget.geometry();
+
+    mode->setCurrentIndex(1);
+    QCoreApplication::processEvents();
+    QVERIFY(!widget.isDirty());
+    QCOMPARE(widget.geometry()->coordinates().front().x,
+             before.coordinates().front().x);
+    QVERIFY(plot->xAxis->range().lower != proportionalX.lower ||
+            plot->xAxis->range().upper != proportionalX.upper ||
+            plot->yAxis->range().lower != proportionalY.lower ||
+            plot->yAxis->range().upper != proportionalY.upper);
+
+    mode->setCurrentIndex(0);
+    QCoreApplication::processEvents();
+    QVERIFY(!widget.isDirty());
+    QCOMPARE(plot->xAxis->range().lower, proportionalX.lower);
+    QCOMPARE(plot->xAxis->range().upper, proportionalX.upper);
+    QCOMPARE(plot->yAxis->range().lower, proportionalY.lower);
+    QCOMPARE(plot->yAxis->range().upper, proportionalY.upper);
   }
 
   void sourceViewAndResetPreserveViewState() {

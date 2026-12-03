@@ -85,6 +85,15 @@ GuiCamberDesignWorker::resetToSource() {
   return Result<CamberDesignWorkerSnapshot>::ok(snapshot());
 }
 
+Result<CamberDesignWorkerSnapshot>
+GuiCamberDesignWorker::markClean() {
+  const Result<void> marked = workspace_.markClean();
+  if (marked.isErr()) {
+    return Result<CamberDesignWorkerSnapshot>::fail(marked.error());
+  }
+  return Result<CamberDesignWorkerSnapshot>::ok(snapshot());
+}
+
 Result<CamberDesignWorkerSnapshot> GuiCamberDesignWorker::apply(
     const CamberDesignOperation& operation) {
   Result<void> result = Result<void>::ok();

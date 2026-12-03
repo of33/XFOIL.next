@@ -236,7 +236,7 @@ class XFoilCamberDesignWidgetOpsTests : public QObject {
     QCOMPARE(statusSpy.last().at(0).toString(),
              QStringLiteral("Applied"));
     QCOMPARE(labelText(widget, "stagingValueLabel"),
-             QStringLiteral("Added Camber"));
+             QStringLiteral("Camber"));
     QVERIFY(equalCoordinates(*widget.geometry(), before));
     QVERIFY(widget.isDirty());
     QVERIFY(graphOf(plotOf(widget, "addedCamberPlot"), "addedCamberGraph")
@@ -281,7 +281,7 @@ class XFoilCamberDesignWidgetOpsTests : public QObject {
     const AirfoilGeometry before = *widget.geometry();
     stageLoading(widget);
     QCOMPARE(labelText(widget, "stagingValueLabel"),
-             QStringLiteral("Added Loading"));
+             QStringLiteral("Loading"));
     QCOMPARE(widget.statusMessage(),
              QStringLiteral("Loading applied"));
     QVERIFY(equalCoordinates(*widget.geometry(), before));
@@ -312,7 +312,7 @@ class XFoilCamberDesignWidgetOpsTests : public QObject {
     button(widget, "stagingScaleButton")->click();
     QTRY_VERIFY_WITH_TIMEOUT(!widget.isBusy(), 5000);
     QCOMPARE(widget.statusMessage(),
-             QStringLiteral("Staging scaled"));
+             QStringLiteral("Added camber scaled"));
     QVERIFY(plotOf(widget, "addedLoadingPlot")->yAxis->range().upper >
             loadingUpperBefore + 0.1);
     QVERIFY(equalCoordinates(*widget.geometry(), stagedGeometry));
@@ -323,7 +323,7 @@ class XFoilCamberDesignWidgetOpsTests : public QObject {
     button(widget, "stagingClearButton")->click();
     QTRY_VERIFY_WITH_TIMEOUT(!widget.isBusy(), 5000);
     QCOMPARE(widget.statusMessage(),
-             QStringLiteral("Staging cleared"));
+             QStringLiteral("Added camber cleared"));
     QCOMPARE(labelText(widget, "stagingValueLabel"),
              QStringLiteral("None"));
     QCOMPARE(graphOf(plotOf(widget, "addedLoadingPlot"),
@@ -339,7 +339,7 @@ class XFoilCamberDesignWidgetOpsTests : public QObject {
     button(widget, "stagingAddButton")->click();
     QTRY_VERIFY_WITH_TIMEOUT(!widget.isBusy(), 5000);
     QCOMPARE(widget.statusMessage(),
-             QStringLiteral("Added to working geometry"));
+             QStringLiteral("Added camber applied to working geometry"));
     QCOMPARE(labelText(widget, "stagingValueLabel"),
              QStringLiteral("None"));
     QVERIFY(!equalCoordinates(*widget.geometry(), beforeAdd));
@@ -369,7 +369,7 @@ class XFoilCamberDesignWidgetOpsTests : public QObject {
     QVERIFY(plotOf(widget, "camberThicknessPlot")->yAxis->range().upper >
             distributionUpperBefore);
     QCOMPARE(labelText(widget, "stagingValueLabel"),
-             QStringLiteral("Added Loading"));
+             QStringLiteral("Loading"));
 
     QVERIFY(widget.resetToSource().isOk());
     const AirfoilGeometry clean = *widget.geometry();

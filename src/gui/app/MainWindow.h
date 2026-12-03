@@ -22,9 +22,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // File: src/gui/app/MainWindow.h
-// Thin standalone application shell. The workflowTabs host is the central
-// widget; its single Analysis page owns the XFoilAnalysisWidget. File dialogs,
-// settings and recent files remain app responsibilities.
+// Thin standalone application shell. The workflowTabs host contains the
+// Analysis, Geometry Design and Camber Design pages and coordinates their
+// explicit owning transfers. File dialogs, settings and recent files remain
+// app responsibilities.
 
 #pragma once
 
@@ -47,6 +48,7 @@ class QWidget;
 
 namespace xfoil::gui {
 class XFoilAnalysisWidget;
+class XFoilCamberDesignWidget;
 class XFoilGeometryDesignWidget;
 }
 
@@ -70,6 +72,9 @@ class MainWindow : public QMainWindow {
         int minimum, int maximum)>
         askInt;
     std::function<bool(const QString& title, const QString& text)> confirm;
+    std::function<bool(const QString& title, const QString& text,
+                       const QString& objectName)>
+        confirmNamed;
     std::function<void(const QString& title, const QString& text)> showError;
     std::function<void(const QString& title, const QString& text)> showInfo;
     QString settingsFile;
@@ -114,6 +119,10 @@ class MainWindow : public QMainWindow {
   void updateTransferActions();
   void transferToGeometryDesign();
   void transferToAnalysis();
+  void transferToCamberDesign();
+  void transferCamberToAnalysis();
+  void transferCamberToGeometryDesign();
+  void createLoadingDraftFromAnalysis();
 
   [[nodiscard]]
   std::optional<QString> chooseFile(
@@ -128,6 +137,9 @@ class MainWindow : public QMainWindow {
                             int initial, int minimum, int maximum) const;
   [[nodiscard]]
   bool confirm(const QString& title, const QString& text) const;
+  [[nodiscard]]
+  bool confirmNamed(const QString& title, const QString& text,
+                    const QString& objectName) const;
   void showError(const QString& title, const QString& text) const;
   void showInfo(const QString& title, const QString& text) const;
 
@@ -135,8 +147,11 @@ class MainWindow : public QMainWindow {
   QTabWidget* workflowTabs_{};
   XFoilAnalysisWidget* widget_{};
   XFoilGeometryDesignWidget* geometryWidget_{};
+  XFoilCamberDesignWidget* camberWidget_{};
   QPushButton* editInGeometryDesignButton_{};
+  QPushButton* editInCamberDesignButton_{};
   QPushButton* useInAnalysisButton_{};
+  QPushButton* useInGeometryDesignButton_{};
   QAction* loadAirfoilAction_{};
   QAction* saveAirfoilAction_{};
   QAction* exportDxfAction_{};

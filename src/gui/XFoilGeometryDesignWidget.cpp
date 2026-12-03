@@ -96,6 +96,23 @@ QString valueText(double value) {
   return QLocale().toString(value, 'g', 12);
 }
 
+bool sameGeometryCoordinates(
+    const geometry::AirfoilGeometry& first,
+    const geometry::AirfoilGeometry& second) {
+  if (first.name() != second.name() ||
+      first.pointCount() != second.pointCount()) {
+    return false;
+  }
+  const auto a = first.coordinates();
+  const auto b = second.coordinates();
+  for (std::size_t index = 0; index < a.size(); ++index) {
+    if (a[index].x != b[index].x || a[index].y != b[index].y) {
+      return false;
+    }
+  }
+  return true;
+}
+
 class NameActivationFilter : public QObject {
  public:
   explicit NameActivationFilter(QObject* parent) : QObject(parent) {}
@@ -1314,7 +1331,11 @@ class XFoilGeometryDesignWidget::Impl {
       }
     }
     airfoilNameLabel_->setEnabled(hasGeometry && !busy_);
-    resetButton_->setEnabled(hasGeometry && !busy_ && snapshot_.dirty);
+    resetButton_->setEnabled(
+        hasGeometry && !busy_ &&
+        (snapshot_.dirty ||
+         !sameGeometryCoordinates(snapshot_.source,
+                                  snapshot_.output.geometry)));
     showSourceCheckBox_->setEnabled(hasGeometry && !busy_);
   }
 

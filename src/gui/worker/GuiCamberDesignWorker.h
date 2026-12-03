@@ -91,6 +91,8 @@ class GuiCamberDesignWorker : public QObject {
   [[nodiscard]]
   Result<CamberDesignWorkerSnapshot> resetToSource();
   [[nodiscard]]
+  Result<CamberDesignWorkerSnapshot> markClean();
+  [[nodiscard]]
   CamberDesignWorkerSnapshot snapshot() const;
 
  public slots:

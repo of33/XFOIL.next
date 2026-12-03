@@ -60,6 +60,7 @@
 #include <QWidget>
 
 #include "CamberDraftDialog.h"
+#include "xfoil/CamberDesignConversion.h"
 #include "plots/CamberDistributionPlotView.h"
 #include "plots/CamberStagingPlotView.h"
 #include "plots/GeometryDesignPlotView.h"
@@ -92,12 +93,41 @@ Error workerFailureError() {
                   "The camber-design worker did not return a result.");
 }
 
+Error noGeometryError() {
+  return Error::make(ErrorCategory::invalidState, "gui.cdesNoGeometry",
+                     "Camber Design has no airfoil geometry.",
+                     "cdes");
+}
+
+Error draftOpenError() {
+  return Error::make(ErrorCategory::invalidState, "gui.cdesDraftOpen",
+                     "A camber-design draft editor is already open.",
+                     "cdes");
+}
+
+bool sameGeometryCoordinates(
+    const geometry::AirfoilGeometry& first,
+    const geometry::AirfoilGeometry& second) {
+  if (first.name() != second.name() ||
+      first.pointCount() != second.pointCount()) {
+    return false;
+  }
+  const auto a = first.coordinates();
+  const auto b = second.coordinates();
+  for (std::size_t index = 0; index < a.size(); ++index) {
+    if (a[index].x != b[index].x || a[index].y != b[index].y) {
+      return false;
+    }
+  }
+  return true;
+}
+
 QString stagingText(CamberStagingKind kind) {
   switch (kind) {
     case CamberStagingKind::addedCamber:
-      return QStringLiteral("Added Camber");
+      return QStringLiteral("Camber");
     case CamberStagingKind::addedLoading:
-      return QStringLiteral("Added Loading");
+      return QStringLiteral("Loading");
     case CamberStagingKind::none:
       break;
   }
@@ -113,11 +143,12 @@ QString successText(CamberDesignOperationKind kind) {
     case CamberDesignOperationKind::setLoadingPoints:
       return QStringLiteral("Loading applied");
     case CamberDesignOperationKind::scaleStagedAddition:
-      return QStringLiteral("Staging scaled");
+      return QStringLiteral("Added camber scaled");
     case CamberDesignOperationKind::clearStagedAddition:
-      return QStringLiteral("Staging cleared");
+      return QStringLiteral("Added camber cleared");
     case CamberDesignOperationKind::applyStagedAddition:
-      return QStringLiteral("Added to working geometry");
+      return QStringLiteral(
+          "Added camber applied to working geometry");
     case CamberDesignOperationKind::setCurrentCamberline:
     case CamberDesignOperationKind::setCamberPoints:
     case CamberDesignOperationKind::scaleThicknessCamber:
@@ -320,7 +351,7 @@ class XFoilCamberDesignWidget::Impl {
         QStringLiteral("stateValueLabel"));
     row->addWidget(stateValueLabel_);
 
-    row->addWidget(new QLabel(QStringLiteral("Staging:"), header));
+    row->addWidget(new QLabel(QStringLiteral("Added camber:"), header));
     stagingValueLabel_ = new QLabel(QStringLiteral("None"), header);
     stagingValueLabel_->setObjectName(
         QStringLiteral("stagingValueLabel"));
@@ -344,6 +375,19 @@ class XFoilCamberDesignWidget::Impl {
         QStringLiteral("Show the unchanged source contour behind the "
                        "working airfoil."));
     row->addWidget(showSourceCheckBox_);
+
+    scaleModeCombo_ = new QComboBox(header);
+    scaleModeCombo_->setObjectName(QStringLiteral("scaleModeCombo"));
+    scaleModeCombo_->addItem(QStringLiteral("Proportional"));
+    scaleModeCombo_->addItem(QStringLiteral("Maximum Y scale"));
+    scaleModeCombo_->setCurrentIndex(0);
+    scaleModeCombo_->setMinimumWidth(120);
+    scaleModeCombo_->setMaximumWidth(150);
+    scaleModeCombo_->setMaximumHeight(22);
+    scaleModeCombo_->setToolTip(
+        QStringLiteral("Y-axis view: keep X and Y proportional, or maximize "
+                       "the Y range for detail."));
+    row->addWidget(scaleModeCombo_);
 
     workspaceLayout->addWidget(header);
   }
@@ -392,6 +436,13 @@ class XFoilCamberDesignWidget::Impl {
     loadingFormula->setStyleSheet(
         QStringLiteral("color: #4b4b4b;"));
     addedLoadingLayout->addWidget(loadingFormula);
+    createLoadingFromAnalysisButton_ = new QPushButton(
+        QStringLiteral("Create from Analysis Cp\u2026"),
+        addedLoadingGroup_);
+    createLoadingFromAnalysisButton_->setObjectName(
+        QStringLiteral("createLoadingFromAnalysisButton"));
+    createLoadingFromAnalysisButton_->setMaximumHeight(22);
+    addedLoadingLayout->addWidget(createLoadingFromAnalysisButton_);
     addedLoadingEditButton_ = new QPushButton(
         QStringLiteral("Edit loading\u2026"), addedLoadingGroup_);
     addedLoadingEditButton_->setObjectName(
@@ -506,7 +557,7 @@ class XFoilCamberDesignWidget::Impl {
   void buildStagingGroup() {
     stagingGroup_ = makeOperationGroup(
         QStringLiteral("stagingGroup"),
-        QStringLiteral("Staging"), operationsRow_);
+        QStringLiteral("Apply Added Camber"), operationsRow_);
     auto* layout = new QVBoxLayout(stagingGroup_);
     layout->setContentsMargins(4, 3, 4, 4);
     layout->setSpacing(3);
@@ -525,17 +576,17 @@ class XFoilCamberDesignWidget::Impl {
     layout->addLayout(form);
 
     stagingScaleButton_ = new QPushButton(
-        QStringLiteral("Scale staged addition"), stagingGroup_);
+        QStringLiteral("Scale Added Camber"), stagingGroup_);
     stagingScaleButton_->setObjectName(
         QStringLiteral("stagingScaleButton"));
     stagingScaleButton_->setMaximumHeight(22);
     stagingClearButton_ = new QPushButton(
-        QStringLiteral("Clear staged addition"), stagingGroup_);
+        QStringLiteral("Clear Added Camber"), stagingGroup_);
     stagingClearButton_->setObjectName(
         QStringLiteral("stagingClearButton"));
     stagingClearButton_->setMaximumHeight(22);
     stagingAddButton_ = new QPushButton(
-        QStringLiteral("Add to working geometry"), stagingGroup_);
+        QStringLiteral("Apply to Working Geometry"), stagingGroup_);
     stagingAddButton_->setObjectName(
         QStringLiteral("stagingAddButton"));
     stagingAddButton_->setMaximumHeight(22);
@@ -582,6 +633,18 @@ class XFoilCamberDesignWidget::Impl {
                      owner_, [this]() { openCamberDraft(); });
     QObject::connect(addedLoadingEditButton_, &QPushButton::clicked,
                      owner_, [this]() { openLoadingDraft(); });
+    QObject::connect(scaleModeCombo_, QOverload<int>::of(
+                         &QComboBox::currentIndexChanged),
+                     owner_, [this](int index) {
+                       geometryPlot_->setScaleMode(
+                           index == 0
+                               ? GeometryDesignPlotView::ScaleMode::proportional
+                               : GeometryDesignPlotView::ScaleMode::maximizeY);
+                     });
+    QObject::connect(createLoadingFromAnalysisButton_,
+                     &QPushButton::clicked, owner_, [this]() {
+                       Q_EMIT owner_->createLoadingFromAnalysisRequested();
+                     });
     QObject::connect(geometryOperationCombo_,
                      qOverload<int>(&QComboBox::currentIndexChanged),
                      owner_, [this](int index) {
@@ -907,10 +970,62 @@ class XFoilCamberDesignWidget::Impl {
       initial = {CamberDraftPoint{0.0, 0.0},
                  CamberDraftPoint{1.0, 0.0}};
     }
+    openLoadingDraftWithPoints(initial, {});
+  }
+
+  void openLoadingDraftWithPoints(
+      const std::vector<CamberDraftPoint>& initial,
+      const QString& originHint) {
     auto* dialog = new CamberDraftDialog(
         CamberDraftDialog::Kind::addedLoading, owner_);
     dialog->setInitialPoints(initial);
+    dialog->setOriginHint(originHint);
     openDraft(dialog);
+  }
+
+  Result<void> openAddedLoadingDraft(const AddedLoadingDraft& draft,
+                                     const QString& originHint) {
+    if (const Result<void> check = checkSynchronousCall();
+        check.isErr()) {
+      return check;
+    }
+    if (!snapshot_.hasGeometry) {
+      return Result<void>::fail(noGeometryError());
+    }
+    if (activeDraft_ != nullptr) {
+      return Result<void>::fail(draftOpenError());
+    }
+    std::vector<CamberDraftPoint> initial;
+    initial.reserve(draft.points.size());
+    for (const AddedLoadingPoint& point : draft.points) {
+      initial.push_back(CamberDraftPoint{point.x, point.deltaCp});
+    }
+    openLoadingDraftWithPoints(initial, originHint);
+    return Result<void>::ok();
+  }
+
+  Result<void> markTransferredClean() {
+    if (const Result<void> check = checkSynchronousCall();
+        check.isErr()) {
+      return check;
+    }
+    const auto result = invokeWorker([this]() {
+      return worker_->markClean();
+    });
+    if (!result.has_value()) {
+      return Result<void>::fail(workerFailureError());
+    }
+    if (result->isErr()) {
+      return Result<void>::fail(result->error());
+    }
+    applySnapshot(result->value(), false, false);
+    setStatus(QStringLiteral("Transferred"));
+    return Result<void>::ok();
+  }
+
+  [[nodiscard]]
+  bool hasStagedAddition() const noexcept {
+    return snapshot_.staging.kind != CamberStagingKind::none;
   }
 
   void openDraft(CamberDraftDialog* dialog) {
@@ -1078,11 +1193,16 @@ class XFoilCamberDesignWidget::Impl {
     }
     const bool hasGeometry = snapshot_.hasGeometry;
     const bool staged = hasStaging(snapshot_.staging);
-    resetButton_->setEnabled(hasGeometry && !busy_ && snapshot_.dirty);
+    resetButton_->setEnabled(
+        hasGeometry && !busy_ &&
+        (snapshot_.dirty || snapshot_.staging.kind != CamberStagingKind::none ||
+         !sameGeometryCoordinates(snapshot_.source,
+                                  snapshot_.output.geometry)));
     showSourceCheckBox_->setEnabled(hasGeometry && !busy_);
     addedCamberCurrentButton_->setEnabled(hasGeometry && !busy_);
     addedCamberEditButton_->setEnabled(hasGeometry && !busy_);
     addedLoadingEditButton_->setEnabled(hasGeometry && !busy_);
+    createLoadingFromAnalysisButton_->setEnabled(hasGeometry && !busy_);
     geometryOperationCombo_->setEnabled(hasGeometry && !busy_);
     geometryOperationStack_->setEnabled(hasGeometry && !busy_);
     geometryApplyButton_->setEnabled(
@@ -1097,6 +1217,7 @@ class XFoilCamberDesignWidget::Impl {
   }
 
   void setBusy(bool busy) {
+    const bool changed = busy_ != busy;
     busy_ = busy;
     if (!busy && activeButton_ != nullptr) {
       activeButton_->setText(activeButtonText_);
@@ -1104,6 +1225,9 @@ class XFoilCamberDesignWidget::Impl {
       activeButtonText_.clear();
     }
     refreshActionStates();
+    if (changed) {
+      Q_EMIT owner_->busyChanged(busy);
+    }
   }
 
   void setStatus(const QString& text, const QString& code = {}) {
@@ -1164,6 +1288,7 @@ class XFoilCamberDesignWidget::Impl {
   QLabel* stagingValueLabel_{};
   QLabel* distributionLegend_{};
   QCheckBox* showSourceCheckBox_{};
+  QComboBox* scaleModeCombo_{};
   QPushButton* resetButton_{};
   QWidget* operationsRow_{};
   QGroupBox* addedCamberGroup_{};
@@ -1172,6 +1297,7 @@ class XFoilCamberDesignWidget::Impl {
   QGroupBox* stagingGroup_{};
   QPushButton* addedCamberCurrentButton_{};
   QPushButton* addedCamberEditButton_{};
+  QPushButton* createLoadingFromAnalysisButton_{};
   QPushButton* addedLoadingEditButton_{};
   QComboBox* geometryOperationCombo_{};
   QStackedWidget* geometryOperationStack_{};
@@ -1240,12 +1366,31 @@ bool XFoilCamberDesignWidget::isDirty() const noexcept {
   return impl_ != nullptr && impl_->snapshot_.dirty;
 }
 
+bool XFoilCamberDesignWidget::hasStagedAddition() const noexcept {
+  return impl_ != nullptr && impl_->hasStagedAddition();
+}
+
 bool XFoilCamberDesignWidget::isBusy() const noexcept {
   return impl_ != nullptr && impl_->busy_;
 }
 
 QString XFoilCamberDesignWidget::statusMessage() const {
   return impl_ == nullptr ? QString() : impl_->statusText_;
+}
+
+Result<void> XFoilCamberDesignWidget::openAddedLoadingDraft(
+    const AddedLoadingDraft& draft, const QString& originHint) {
+  if (impl_ == nullptr) {
+    return Result<void>::fail(workerUnavailableError());
+  }
+  return impl_->openAddedLoadingDraft(draft, originHint);
+}
+
+Result<void> XFoilCamberDesignWidget::markTransferredClean() {
+  if (impl_ == nullptr) {
+    return Result<void>::fail(workerUnavailableError());
+  }
+  return impl_->markTransferredClean();
 }
 
 Result<void> XFoilCamberDesignWidget::resetToSource() {

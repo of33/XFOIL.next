@@ -279,6 +279,7 @@ GUI_TEST_OBJS := \
 	$(GUI_OBJ_DIR)/tests/app/GuiFileAdaptersTests.o \
 	$(GUI_OBJ_DIR)/tests/app/ApplicationMetadataTests.o \
 	$(GUI_OBJ_DIR)/tests/app/MainWindowTests.o \
+	$(GUI_OBJ_DIR)/tests/CDES6WorkflowTests.o \
 	$(GUI_APP_COMMON_OBJS)
 GUI_LINKCHECK := $(GUI_TEST_DIR)/$(GUI_VARIANT)/gui-link-check$(GUI_EXE_SUFFIX)
 ifeq ($(GUI_EXE_SUFFIX),.exe)
@@ -796,6 +797,14 @@ $(GUI_OBJ_DIR)/tests/app/MainWindowTests.o: \
 		tests/gui/app/MainWindowTests.cpp \
 		src/gui/app/AppIcon.h \
 		$(GUI_GEN_DIR)/MainWindowTests.moc | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/tests/CDES6WorkflowTests.o: \
+		tests/gui/CDES6WorkflowTests.cpp \
+		src/gui/app/MainWindow.h \
+		include/xfoil/gui/XFoilCamberDesignWidget.h \
+		$(GUI_GEN_DIR)/CDES6WorkflowTests.moc | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
 

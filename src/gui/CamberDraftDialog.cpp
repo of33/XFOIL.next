@@ -83,6 +83,13 @@ CamberDraftDialog::CamberDraftDialog(Kind kind, QWidget* parent)
     formulaLabel_->hide();
   }
 
+  originLabel_ = new QLabel(this);
+  originLabel_->setObjectName(QStringLiteral("draftOriginLabel"));
+  originLabel_->setWordWrap(true);
+  originLabel_->setStyleSheet(QStringLiteral("color: #4b4b4b;"));
+  originLabel_->hide();
+  layout->addWidget(originLabel_);
+
   table_ = new QTableWidget(0, 2, this);
   table_->setObjectName(kind_ == Kind::addedCamber
                             ? QStringLiteral("camberDraftTable")
@@ -188,6 +195,11 @@ void CamberDraftDialog::setApplyError(const QString& message) {
 
 void CamberDraftDialog::clearApplyError() {
   revalidate();
+}
+
+void CamberDraftDialog::setOriginHint(const QString& message) {
+  originLabel_->setText(message);
+  originLabel_->setVisible(!message.isEmpty());
 }
 
 std::optional<std::vector<CamberDraftPoint>>

@@ -144,6 +144,7 @@ SOURCE_FORBIDDEN_TEXT = (
 APP_ALLOWED_INCLUDE_EXACT = {
     "qcustomplot.h",
     "xfoil/AnalysisData.h",
+    "xfoil/CamberDesignConversion.h",
     "xfoil/Diagnostic.h",
     "xfoil/PolarData.h",
     "xfoil/PolarText.h",

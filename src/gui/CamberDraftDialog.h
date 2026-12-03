@@ -61,6 +61,7 @@ class CamberDraftDialog : public QDialog {
   void setApplying(bool applying);
   void setApplyError(const QString& message);
   void clearApplyError();
+  void setOriginHint(const QString& message);
 
   [[nodiscard]]
   std::optional<std::vector<CamberDraftPoint>> validatedPoints() const;
@@ -129,6 +130,7 @@ class CamberDraftDialog : public QDialog {
   QPushButton* cancelButton_{};
   QLabel* validationLabel_{};
   QLabel* formulaLabel_{};
+  QLabel* originLabel_{};
   std::function<void(const std::vector<CamberDraftPoint>&)> applyHandler_;
   std::optional<std::vector<CamberDraftPoint>> validated_;
   bool applying_{false};

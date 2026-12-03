@@ -56,6 +56,7 @@ int runCamberDraftDialogTests(int argc, char** argv);
 int runGuiFileAdaptersTests(int argc, char** argv);
 int runApplicationMetadataTests(int argc, char** argv);
 int runMainWindowTests(int argc, char** argv);
+int runCDES6WorkflowTests(int argc, char** argv);
 
 int main(int argc, char** argv) {
   QApplication application(argc, argv);
@@ -90,6 +91,7 @@ int main(int argc, char** argv) {
   failures += runGuiFileAdaptersTests(argc, argv);
   failures += runApplicationMetadataTests(argc, argv);
   failures += runMainWindowTests(argc, argv);
+  failures += runCDES6WorkflowTests(argc, argv);
   return failures == 0 ? 0 : 1;
 }
 

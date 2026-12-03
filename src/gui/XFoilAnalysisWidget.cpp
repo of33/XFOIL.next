@@ -2758,6 +2758,17 @@ class XFoilAnalysisWidget::Impl {
   }
 
   [[nodiscard]]
+  std::optional<OperatingPointData> selectedOperatingPoint() const {
+    const std::optional<GuiPointEntry> selected =
+        selectionModel_.currentPoint();
+    if (!selected.has_value() || !selected->enabled ||
+        !selected->operatingPoint.has_value()) {
+      return std::nullopt;
+    }
+    return selected->operatingPoint;
+  }
+
+  [[nodiscard]]
   std::optional<PressureExportData> selectedPressureExport() const {
     const std::optional<GuiPointEntry> selected =
         selectionModel_.currentPoint();
@@ -3484,6 +3495,11 @@ std::optional<PolarData> XFoilAnalysisWidget::selectedComparisonPolar() const {
 
 std::optional<PressureExportData> XFoilAnalysisWidget::selectedPressureExport() const {
   return impl_->selectedPressureExport();
+}
+
+std::optional<OperatingPointData>
+XFoilAnalysisWidget::selectedOperatingPoint() const {
+  return impl_->selectedOperatingPoint();
 }
 
 bool XFoilAnalysisWidget::hasCurrentCp() const noexcept {

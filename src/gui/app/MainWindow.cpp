@@ -56,9 +56,12 @@
 #include "app/AppIcon.h"
 #include "app/GuiFileAdapters.h"
 #include "app/ProductInfo.h"
+#include "xfoil/AnalysisData.h"
+#include "xfoil/CamberDesignConversion.h"
 #include "xfoil/PolarData.h"
 #include "qcustomplot.h"
 #include "xfoil/gui/XFoilAnalysisWidget.h"
+#include "xfoil/gui/XFoilCamberDesignWidget.h"
 #include "xfoil/gui/XFoilGeometryDesignWidget.h"
 
 namespace xfoil::gui::app {
@@ -141,6 +144,28 @@ std::filesystem::path toPath(const QString& path) {
   return std::filesystem::path(path.toStdString());
 }
 
+bool sameGeometry(const xfoil::geometry::AirfoilGeometry& first,
+                  const xfoil::geometry::AirfoilGeometry& second) {
+  if (first.name() != second.name() ||
+      first.pointCount() != second.pointCount()) {
+    return false;
+  }
+  const auto a = first.coordinates();
+  const auto b = second.coordinates();
+  for (std::size_t index = 0; index < a.size(); ++index) {
+    if (a[index].x != b[index].x || a[index].y != b[index].y) {
+      return false;
+    }
+  }
+  return true;
+}
+
+QString surfaceKindText(xfoil::SurfaceDistributionKind kind) {
+  return kind == xfoil::SurfaceDistributionKind::viscous
+             ? QStringLiteral("viscous")
+             : QStringLiteral("inviscid");
+}
+
 }  // namespace
 
 MainWindow::MainWindow(QWidget* parent)
@@ -196,6 +221,7 @@ MainWindow::MainWindow(Dependencies dependencies, QWidget* parent)
       return value;
     };
   }
+  const bool customConfirm = static_cast<bool>(dependencies_.confirm);
   if (!dependencies_.confirm) {
     dependencies_.confirm = [this](const QString& title,
                                    const QString& text) {
@@ -204,6 +230,25 @@ MainWindow::MainWindow(Dependencies dependencies, QWidget* parent)
                  QMessageBox::Yes | QMessageBox::No,
                  QMessageBox::No) == QMessageBox::Yes;
     };
+  }
+  if (!dependencies_.confirmNamed) {
+    if (customConfirm) {
+      dependencies_.confirmNamed =
+          [this](const QString& title, const QString& text,
+                 const QString&) {
+            return dependencies_.confirm(title, text);
+          };
+    } else {
+      dependencies_.confirmNamed =
+          [this](const QString& title, const QString& text,
+                 const QString& objectName) {
+            QMessageBox dialog(QMessageBox::Question, title, text,
+                               QMessageBox::Yes | QMessageBox::No, this);
+            dialog.setObjectName(objectName);
+            dialog.setDefaultButton(QMessageBox::No);
+            return dialog.exec() == QMessageBox::Yes;
+          };
+    }
   }
   if (!dependencies_.showError) {
     dependencies_.showError = [this](const QString& title,
@@ -261,8 +306,10 @@ MainWindow::MainWindow(Dependencies dependencies, QWidget* parent)
   workflowTabs_->setObjectName(QStringLiteral("workflowTabs"));
   widget_ = new XFoilAnalysisWidget(workflowTabs_);
   geometryWidget_ = new XFoilGeometryDesignWidget(workflowTabs_);
+  camberWidget_ = new XFoilCamberDesignWidget(workflowTabs_);
   workflowTabs_->addTab(widget_, QStringLiteral("Analysis"));
   workflowTabs_->addTab(geometryWidget_, QStringLiteral("Geometry Design"));
+  workflowTabs_->addTab(camberWidget_, QStringLiteral("Camber Design"));
   workflowTabs_->setCurrentIndex(0);
   setCentralWidget(workflowTabs_);
   createTransferBar();
@@ -274,6 +321,16 @@ MainWindow::MainWindow(Dependencies dependencies, QWidget* parent)
           [this](const QString& message) {
             statusBar()->showMessage(message);
           });
+  connect(camberWidget_,
+          &XFoilCamberDesignWidget::statusMessageChanged, this,
+          [this](const QString& message) {
+            statusBar()->showMessage(message);
+          });
+  connect(camberWidget_, &XFoilCamberDesignWidget::busyChanged, this,
+          [this](bool) { updateTransferActions(); });
+  connect(camberWidget_,
+          &XFoilCamberDesignWidget::createLoadingFromAnalysisRequested,
+          this, [this]() { createLoadingDraftFromAnalysis(); });
 
   connect(widget_, &XFoilAnalysisWidget::airfoilImportRequested, this,
           [this]() { openFileDialog(); });
@@ -508,43 +565,78 @@ void MainWindow::createTransferBar() {
   layout->setContentsMargins(4, 0, 4, 0);
   layout->setSpacing(4);
 
-  editInGeometryDesignButton_ =
-      new QPushButton(QStringLiteral("Edit in Geometry Design"), bar);
-  editInGeometryDesignButton_->setObjectName(
-      QStringLiteral("editInGeometryDesignButton"));
-  editInGeometryDesignButton_->setAutoDefault(false);
   useInAnalysisButton_ =
       new QPushButton(QStringLiteral("Use in Analysis"), bar);
   useInAnalysisButton_->setObjectName(
       QStringLiteral("useInAnalysisButton"));
   useInAnalysisButton_->setAutoDefault(false);
-  layout->addWidget(editInGeometryDesignButton_);
+  useInGeometryDesignButton_ =
+      new QPushButton(QStringLiteral("Use in Geometry Design"), bar);
+  useInGeometryDesignButton_->setObjectName(
+      QStringLiteral("useInGeometryDesignButton"));
+  useInGeometryDesignButton_->setAutoDefault(false);
+  editInGeometryDesignButton_ =
+      new QPushButton(QStringLiteral("Edit in Geometry Design"), bar);
+  editInGeometryDesignButton_->setObjectName(
+      QStringLiteral("editInGeometryDesignButton"));
+  editInGeometryDesignButton_->setAutoDefault(false);
+  editInCamberDesignButton_ =
+      new QPushButton(QStringLiteral("Edit in Camber Design"), bar);
+  editInCamberDesignButton_->setObjectName(
+      QStringLiteral("editInCamberDesignButton"));
+  editInCamberDesignButton_->setAutoDefault(false);
+
   layout->addWidget(useInAnalysisButton_);
+  layout->addWidget(useInGeometryDesignButton_);
+  layout->addWidget(editInGeometryDesignButton_);
+  layout->addWidget(editInCamberDesignButton_);
 
   connect(editInGeometryDesignButton_, &QPushButton::clicked, this,
           [this](bool) { transferToGeometryDesign(); });
+  connect(editInCamberDesignButton_, &QPushButton::clicked, this,
+          [this](bool) { transferToCamberDesign(); });
   connect(useInAnalysisButton_, &QPushButton::clicked, this,
           [this](bool) { transferToAnalysis(); });
+  connect(useInGeometryDesignButton_, &QPushButton::clicked, this,
+          [this](bool) { transferCamberToGeometryDesign(); });
   workflowTabs_->setCornerWidget(bar, Qt::TopRightCorner);
   useInAnalysisButton_->hide();
+  useInGeometryDesignButton_->hide();
 }
 
 void MainWindow::updateTransferActions() {
-  if (editInGeometryDesignButton_ == nullptr ||
-      useInAnalysisButton_ == nullptr || workflowTabs_ == nullptr) {
+  if (workflowTabs_ == nullptr || editInGeometryDesignButton_ == nullptr ||
+      editInCamberDesignButton_ == nullptr ||
+      useInAnalysisButton_ == nullptr ||
+      useInGeometryDesignButton_ == nullptr) {
     return;
   }
   const bool onAnalysis = workflowTabs_->currentWidget() == widget_;
   const bool onGeometryDesign =
       workflowTabs_->currentWidget() == geometryWidget_;
+  const bool onCamber = workflowTabs_->currentWidget() == camberWidget_;
+
   editInGeometryDesignButton_->setVisible(onAnalysis);
-  useInAnalysisButton_->setVisible(onGeometryDesign);
+  editInCamberDesignButton_->setVisible(onAnalysis || onGeometryDesign);
+  useInAnalysisButton_->setVisible(onGeometryDesign || onCamber);
+  useInGeometryDesignButton_->setVisible(onCamber);
+
   editInGeometryDesignButton_->setEnabled(
       onAnalysis && widget_ != nullptr && widget_->geometry().has_value() &&
       !widget_->isRunning());
+  editInCamberDesignButton_->setEnabled(
+      ((onAnalysis && widget_ != nullptr &&
+        widget_->geometry().has_value() && !widget_->isRunning()) ||
+       (onGeometryDesign && geometryWidget_ != nullptr &&
+        geometryWidget_->hasGeometry() && !geometryWidget_->isBusy())));
   useInAnalysisButton_->setEnabled(
-      onGeometryDesign && geometryWidget_ != nullptr &&
-      geometryWidget_->hasGeometry() && !geometryWidget_->isBusy());
+      ((onGeometryDesign && geometryWidget_ != nullptr &&
+        geometryWidget_->hasGeometry() && !geometryWidget_->isBusy()) ||
+       (onCamber && camberWidget_ != nullptr &&
+        camberWidget_->hasGeometry() && !camberWidget_->isBusy())));
+  useInGeometryDesignButton_->setEnabled(
+      onCamber && camberWidget_ != nullptr &&
+      camberWidget_->hasGeometry() && !camberWidget_->isBusy());
 }
 
 void MainWindow::transferToGeometryDesign() {
@@ -561,11 +653,19 @@ void MainWindow::transferToGeometryDesign() {
                              "before transferring."));
     return;
   }
+  if (geometryWidget_->isBusy()) {
+    showError(QStringLiteral("Transfer to Geometry Design"),
+              QStringLiteral("Geometry Design is busy; wait for the active "
+                             "operation to finish."));
+    return;
+  }
   if (geometryWidget_->hasGeometry() && geometryWidget_->isDirty() &&
-      !confirm(QStringLiteral("Replace Geometry Design"),
-               QStringLiteral("The Geometry Design workspace has unsaved "
-                              "changes. Replace it with the Analysis "
-                              "geometry?"))) {
+      !confirmNamed(
+          QStringLiteral("Replace Geometry Design"),
+          QStringLiteral("The Geometry Design workspace has unsaved "
+                         "changes. Replace it with the Analysis geometry?"),
+          QStringLiteral("replaceGeometryDesignDialog"))) {
+    statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
     return;
   }
   if (const Result<void> result = geometryWidget_->setGeometry(*geometry);
@@ -575,12 +675,86 @@ void MainWindow::transferToGeometryDesign() {
     return;
   }
   workflowTabs_->setCurrentWidget(geometryWidget_);
-  statusBar()->showMessage(QStringLiteral("Analysis geometry transferred to "
-                                          "Geometry Design"));
+  statusBar()->showMessage(
+      QStringLiteral("Analysis geometry transferred to Geometry Design"));
+  updateAppActions();
+}
+
+void MainWindow::transferToCamberDesign() {
+  const bool fromAnalysis = workflowTabs_->currentWidget() == widget_;
+  const bool fromGeometry =
+      workflowTabs_->currentWidget() == geometryWidget_;
+  if (!fromAnalysis && !fromGeometry) {
+    return;
+  }
+  if (camberWidget_ == nullptr) {
+    return;
+  }
+  if (camberWidget_->isBusy()) {
+    showError(QStringLiteral("Transfer to Camber Design"),
+              QStringLiteral("Camber Design is busy; wait for the active "
+                             "operation to finish."));
+    return;
+  }
+  std::optional<geometry::AirfoilGeometry> geometry;
+  if (fromAnalysis) {
+    if (widget_->isRunning()) {
+      showError(QStringLiteral("Transfer to Camber Design"),
+                QStringLiteral("Analysis is running; wait for it to finish "
+                               "before transferring."));
+      return;
+    }
+    geometry = widget_->geometry();
+  } else {
+    if (geometryWidget_->isBusy()) {
+      showError(QStringLiteral("Transfer to Camber Design"),
+                QStringLiteral("Geometry Design is busy; wait for the active "
+                               "operation to finish."));
+      return;
+    }
+    geometry = geometryWidget_->output().geometry;
+  }
+  if (!geometry.has_value()) {
+    showError(QStringLiteral("Transfer to Camber Design"),
+              QStringLiteral("The source workflow has no geometry to "
+                             "transfer."));
+    return;
+  }
+  if (camberWidget_->hasGeometry() && camberWidget_->isDirty() &&
+      !confirmNamed(
+          QStringLiteral("Replace Camber Design"),
+          QStringLiteral("The Camber Design workspace has unsaved changes. "
+                         "Replace it with the source geometry?"),
+          QStringLiteral("replaceCamberDesignDialog"))) {
+    statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+    return;
+  }
+  const Result<void> adopted = camberWidget_->setGeometry(*geometry);
+  if (adopted.isErr()) {
+    showError(QStringLiteral("Transfer to Camber Design"),
+              QString::fromStdString(adopted.error().message));
+    return;
+  }
+  if (fromGeometry) {
+    const Result<void> marked = geometryWidget_->markTransferredClean();
+    if (marked.isErr()) {
+      showError(QStringLiteral("Transfer to Camber Design"),
+                QStringLiteral("The geometry was transferred, but Geometry "
+                               "Design could not be marked clean: ") +
+                    QString::fromStdString(marked.error().message));
+    }
+  }
+  workflowTabs_->setCurrentWidget(camberWidget_);
+  statusBar()->showMessage(
+      QStringLiteral("Geometry copied to Camber Design"));
   updateAppActions();
 }
 
 void MainWindow::transferToAnalysis() {
+  if (workflowTabs_->currentWidget() == camberWidget_) {
+    transferCamberToAnalysis();
+    return;
+  }
   if (geometryWidget_ == nullptr || !geometryWidget_->hasGeometry()) {
     showError(QStringLiteral("Transfer to Analysis"),
               QStringLiteral("Geometry Design has no geometry to transfer."));
@@ -597,11 +771,14 @@ void MainWindow::transferToAnalysis() {
                           widget_->currentOperatingPoint().has_value() ||
                           widget_->currentSequence().has_value();
   if (hasResults &&
-      !confirm(QStringLiteral("Replace Analysis"),
-               QStringLiteral("The Geometry Design geometry will replace the "
-                              "Analysis geometry and invalidate its current "
-                              "results. Comparison Polars are preserved. "
-                              "Continue?"))) {
+      !confirmNamed(
+          QStringLiteral("Replace Analysis"),
+          QStringLiteral("The Geometry Design geometry will replace the "
+                         "Analysis geometry and invalidate its current "
+                         "results. Comparison Polars are preserved. "
+                         "Continue?"),
+          QStringLiteral("replaceAnalysisDialog"))) {
+    statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
     return;
   }
   const Result<void> applied =
@@ -619,9 +796,205 @@ void MainWindow::transferToAnalysis() {
                   QString::fromStdString(marked.error().message));
   }
   workflowTabs_->setCurrentWidget(widget_);
-  statusBar()->showMessage(QStringLiteral("Geometry Design transferred to "
-                                          "Analysis"));
+  statusBar()->showMessage(
+      QStringLiteral("Geometry Design geometry copied to Analysis"));
   updateAppActions();
+}
+
+void MainWindow::transferCamberToAnalysis() {
+  if (camberWidget_ == nullptr || !camberWidget_->hasGeometry()) {
+    showError(QStringLiteral("Transfer to Analysis"),
+              QStringLiteral("Camber Design has no geometry to transfer."));
+    return;
+  }
+  if (camberWidget_->isBusy()) {
+    showError(QStringLiteral("Transfer to Analysis"),
+              QStringLiteral("Camber Design is busy; wait for the active "
+                             "operation to finish."));
+    return;
+  }
+  if (widget_->isRunning()) {
+    showError(QStringLiteral("Transfer to Analysis"),
+              QStringLiteral("Analysis is running; wait for it to finish "
+                             "before transferring."));
+    return;
+  }
+  const CamberDesignOutput output = camberWidget_->output();
+  const bool hasResults = widget_->hasCurrentCp() ||
+                          widget_->currentOperatingPoint().has_value() ||
+                          widget_->currentSequence().has_value();
+  if (hasResults &&
+      !confirmNamed(
+          QStringLiteral("Replace Analysis"),
+          QStringLiteral("The Camber Design geometry will replace the "
+                         "Analysis geometry and invalidate its current "
+                         "results. Comparison Polars are preserved. "
+                         "Continue?"),
+          QStringLiteral("replaceAnalysisDialog"))) {
+    statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+    return;
+  }
+  const Result<void> applied =
+      widget_->applyImportedGeometry(output.geometry, false);
+  if (applied.isErr()) {
+    showError(QStringLiteral("Transfer to Analysis"),
+              QString::fromStdString(applied.error().message));
+    return;
+  }
+  const Result<void> marked = camberWidget_->markTransferredClean();
+  if (marked.isErr()) {
+    showError(QStringLiteral("Transfer to Analysis"),
+              QStringLiteral("The geometry was transferred, but Camber "
+                             "Design could not be marked clean: ") +
+                  QString::fromStdString(marked.error().message));
+  }
+  workflowTabs_->setCurrentWidget(widget_);
+  statusBar()->showMessage(
+      QStringLiteral("Camber geometry copied to Analysis"));
+  updateAppActions();
+}
+
+void MainWindow::transferCamberToGeometryDesign() {
+  if (camberWidget_ == nullptr || !camberWidget_->hasGeometry()) {
+    showError(QStringLiteral("Transfer to Geometry Design"),
+              QStringLiteral("Camber Design has no geometry to transfer."));
+    return;
+  }
+  if (camberWidget_->isBusy()) {
+    showError(QStringLiteral("Transfer to Geometry Design"),
+              QStringLiteral("Camber Design is busy; wait for the active "
+                             "operation to finish."));
+    return;
+  }
+  if (geometryWidget_->isBusy()) {
+    showError(QStringLiteral("Transfer to Geometry Design"),
+              QStringLiteral("Geometry Design is busy; wait for the active "
+                             "operation to finish."));
+    return;
+  }
+  if (geometryWidget_->hasGeometry() && geometryWidget_->isDirty() &&
+      !confirmNamed(
+          QStringLiteral("Replace Geometry Design"),
+          QStringLiteral("The Geometry Design workspace has unsaved "
+                         "changes. Replace it with the Camber Design "
+                         "geometry?"),
+          QStringLiteral("replaceGeometryDesignDialog"))) {
+    statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+    return;
+  }
+  const CamberDesignOutput output = camberWidget_->output();
+  const Result<void> adopted = geometryWidget_->setGeometry(output.geometry);
+  if (adopted.isErr()) {
+    showError(QStringLiteral("Transfer to Geometry Design"),
+              QString::fromStdString(adopted.error().message));
+    return;
+  }
+  const Result<void> marked = camberWidget_->markTransferredClean();
+  if (marked.isErr()) {
+    showError(QStringLiteral("Transfer to Geometry Design"),
+              QStringLiteral("The geometry was transferred, but Camber "
+                             "Design could not be marked clean: ") +
+                  QString::fromStdString(marked.error().message));
+  }
+  workflowTabs_->setCurrentWidget(geometryWidget_);
+  statusBar()->showMessage(
+      QStringLiteral("Camber geometry copied to Geometry Design"));
+  updateAppActions();
+}
+
+void MainWindow::createLoadingDraftFromAnalysis() {
+  if (widget_ == nullptr || camberWidget_ == nullptr) {
+    return;
+  }
+  if (widget_->isRunning()) {
+    showError(QStringLiteral("Create Loading Draft"),
+              QStringLiteral("Analysis is running; wait for it to finish "
+                             "before selecting a pressure distribution."));
+    return;
+  }
+  if (camberWidget_->isBusy()) {
+    showError(QStringLiteral("Create Loading Draft"),
+              QStringLiteral("Camber Design is busy; wait for the active "
+                             "operation to finish."));
+    return;
+  }
+  if (!camberWidget_->hasGeometry()) {
+    showError(QStringLiteral("Create Loading Draft"),
+              QStringLiteral("Camber Design has no airfoil geometry. Copy "
+                             "an airfoil from Analysis or Geometry Design "
+                             "first."));
+    return;
+  }
+  const std::optional<geometry::AirfoilGeometry> analysisGeometry =
+      widget_->geometry();
+  if (!analysisGeometry.has_value()) {
+    showError(QStringLiteral("Create Loading Draft"),
+              QStringLiteral("Analysis has no airfoil geometry."));
+    return;
+  }
+  const std::optional<OperatingPointData> selected =
+      widget_->selectedOperatingPoint();
+  if (!selected.has_value()) {
+    showError(QStringLiteral("Create Loading Draft"),
+              QStringLiteral("Select an Analysis operating point first."));
+    return;
+  }
+  if (!selected->surface.has_value()) {
+    showError(QStringLiteral("Create Loading Draft"),
+              QStringLiteral("The selected operating point has no pressure "
+                             "distribution."));
+    return;
+  }
+  const SurfaceDistribution& surface = *selected->surface;
+  if (selected->convergence == ConvergenceStatus::unconverged &&
+      !confirmNamed(
+          QStringLiteral("Use Unconverged Pressure Distribution"),
+          QStringLiteral("The selected operating point did not converge.\n"
+                         "Use its pressure distribution anyway?"),
+          QStringLiteral("cdesNonconvergedDialog"))) {
+    statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+    return;
+  }
+  if (!sameGeometry(*analysisGeometry, camberWidget_->output().geometry) &&
+      !confirmNamed(
+          QStringLiteral("Different Airfoil Geometry"),
+          QStringLiteral("The selected pressure distribution belongs to a "
+                         "different airfoil geometry.\n"
+                         "Create a loading draft for the current Camber "
+                         "Design airfoil anyway?"),
+          QStringLiteral("cdesGeometryMismatchDialog"))) {
+    statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+    return;
+  }
+  if (camberWidget_->hasStagedAddition() &&
+      !confirmNamed(
+          QStringLiteral("Replace Staged Addition"),
+          QStringLiteral("Creating this loading draft will replace the "
+                         "current staged camber/loading when you apply it. "
+                         "Continue?"),
+          QStringLiteral("cdesStagingReplaceDialog"))) {
+    statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+    return;
+  }
+  const Result<AddedLoadingDraft> converted =
+      addedLoadingFromSurfaceDistribution(surface);
+  if (converted.isErr()) {
+    showError(QStringLiteral("Create Loading Draft"),
+              QString::fromStdString(converted.error().message));
+    return;
+  }
+  const QString originHint =
+      QStringLiteral("Draft created from selected Analysis Cp distribution "
+                     "(%1)").arg(surfaceKindText(surface.kind));
+  const Result<void> opened =
+      camberWidget_->openAddedLoadingDraft(converted.value(), originHint);
+  if (opened.isErr()) {
+    showError(QStringLiteral("Create Loading Draft"),
+              QString::fromStdString(opened.error().message));
+    return;
+  }
+  statusBar()->showMessage(
+      QStringLiteral("Loading draft created from Analysis Cp"));
 }
 
 void MainWindow::updateRecentMenu() {
@@ -1149,6 +1522,11 @@ std::optional<int> MainWindow::askInt(
 
 bool MainWindow::confirm(const QString& title, const QString& text) const {
   return dependencies_.confirm(title, text);
+}
+
+bool MainWindow::confirmNamed(const QString& title, const QString& text,
+                              const QString& objectName) const {
+  return dependencies_.confirmNamed(title, text, objectName);
 }
 
 void MainWindow::showError(const QString& title,

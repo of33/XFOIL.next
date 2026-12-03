@@ -61,6 +61,7 @@
 #include "app/ProductInfo.h"
 #include "qcustomplot.h"
 #include "xfoil/gui/XFoilAnalysisWidget.h"
+#include "xfoil/gui/XFoilCamberDesignWidget.h"
 #include "xfoil/gui/XFoilGeometryDesignWidget.h"
 #include "xfoil/geometry/AirfoilGeometry.h"
 #include "xfoil/PolarData.h"
@@ -68,6 +69,7 @@
 namespace {
 
 using xfoil::gui::XFoilAnalysisWidget;
+using xfoil::gui::XFoilCamberDesignWidget;
 using xfoil::gui::XFoilGeometryDesignWidget;
 using xfoil::gui::app::MainWindow;
 using xfoil::geometry::AirfoilGeometry;
@@ -87,6 +89,13 @@ XFoilGeometryDesignWidget* geometryDesignWidget(MainWindow& window) {
   return tabs == nullptr
              ? nullptr
              : qobject_cast<XFoilGeometryDesignWidget*>(tabs->widget(1));
+}
+
+XFoilCamberDesignWidget* camberDesignWidget(MainWindow& window) {
+  QTabWidget* tabs = workflowTabs(window);
+  return tabs == nullptr
+             ? nullptr
+             : qobject_cast<XFoilCamberDesignWidget*>(tabs->widget(2));
 }
 
 AirfoilGeometry ellipticalGeometry(std::string name, std::size_t count) {
@@ -219,23 +228,30 @@ class MainWindowTests : public QObject {
     auto* tabs = workflowTabs(window);
     QVERIFY(tabs != nullptr);
     QCOMPARE(tabs->objectName(), QStringLiteral("workflowTabs"));
-    QCOMPARE(tabs->count(), 2);
+    QCOMPARE(tabs->count(), 3);
     QCOMPARE(tabs->currentIndex(), 0);
     QCOMPARE(tabs->tabText(0), QStringLiteral("Analysis"));
     QCOMPARE(tabs->tabText(1), QStringLiteral("Geometry Design"));
+    QCOMPARE(tabs->tabText(2), QStringLiteral("Camber Design"));
     QVERIFY(tabs->isTabVisible(0));
     QVERIFY(tabs->isTabVisible(1));
+    QVERIFY(tabs->isTabVisible(2));
     QVERIFY(!tabs->tabsClosable());
     auto* widget = analysisWidget(window);
     auto* design = geometryDesignWidget(window);
+    auto* camber = camberDesignWidget(window);
     QVERIFY(widget != nullptr);
     QVERIFY(design != nullptr);
+    QVERIFY(camber != nullptr);
     QCOMPARE(tabs->widget(0), widget);
     QCOMPARE(tabs->widget(1), design);
+    QCOMPARE(tabs->widget(2), camber);
     QVERIFY(tabs->isAncestorOf(widget));
     QVERIFY(tabs->isAncestorOf(design));
+    QVERIFY(tabs->isAncestorOf(camber));
     QCOMPARE(window.findChildren<XFoilAnalysisWidget*>().size(), 1);
     QCOMPARE(window.findChildren<XFoilGeometryDesignWidget*>().size(), 1);
+    QCOMPARE(window.findChildren<XFoilCamberDesignWidget*>().size(), 1);
     const QIcon productIcon = xfoil::gui::app::applicationIcon();
     QVERIFY(!productIcon.isNull());
     QVERIFY(!window.windowIcon().isNull());
@@ -348,21 +364,27 @@ class MainWindowTests : public QObject {
       auto* tabs = workflowTabs(window);
       auto* widget = analysisWidget(window);
       auto* design = geometryDesignWidget(window);
+      auto* camber = camberDesignWidget(window);
       QVERIFY(tabs != nullptr);
       QVERIFY(widget != nullptr);
       QVERIFY(design != nullptr);
+      QVERIFY(camber != nullptr);
       QCOMPARE(tabs->parentWidget(), &window);
       QCOMPARE(tabs->widget(0), widget);
       QCOMPARE(tabs->widget(1), design);
+      QCOMPARE(tabs->widget(2), camber);
       QVERIFY(tabs->isAncestorOf(widget));
       QVERIFY(tabs->isAncestorOf(design));
-      QCOMPARE(tabs->count(), 2);
+      QVERIFY(tabs->isAncestorOf(camber));
+      QCOMPARE(tabs->count(), 3);
       QCOMPARE(tabs->currentWidget(), widget);
       QCOMPARE(window.findChildren<XFoilAnalysisWidget*>().size(), 1);
       QCOMPARE(window.findChildren<XFoilGeometryDesignWidget*>().size(), 1);
+      QCOMPARE(window.findChildren<XFoilCamberDesignWidget*>().size(), 1);
       QCOMPARE(window.minimumSize(), QSize(1280, 720));
       QCOMPARE(widget->minimumSize(), QSize(960, 620));
       QCOMPARE(design->minimumSize(), QSize(960, 620));
+      QCOMPARE(camber->minimumSize(), QSize(960, 620));
       QVERIFY(widget->findChild<QWidget*>("definitionsFrame") != nullptr);
       QVERIFY(widget->findChild<QWidget*>("resultsColumn") != nullptr);
       QVERIFY(window.findChild<QScrollArea*>("definitionsScrollArea") !=
@@ -375,6 +397,7 @@ class MainWindowTests : public QObject {
       QVERIFY(tabs->isVisible());
       QVERIFY(widget->isVisible());
       QVERIFY(!design->isVisible());
+      QVERIFY(!camber->isVisible());
       QVERIFY(widget->width() >= widget->minimumWidth());
       QVERIFY(widget->height() >= widget->minimumHeight());
       auto* splitter = widget->findChild<QSplitter*>("mainSplitter");

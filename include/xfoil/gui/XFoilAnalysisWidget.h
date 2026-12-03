@@ -131,6 +131,11 @@ class XFOIL_GUI_API XFoilAnalysisWidget : public QWidget {
   // belong to the application host.
   [[nodiscard]]
   std::optional<PressureExportData> selectedPressureExport() const;
+  // Owning detail of the explicitly selected, enabled result point. This is
+  // the current SelectionModel point, not a fallback to the last computed
+  // point. No selection or a disabled point returns std::nullopt.
+  [[nodiscard]]
+  std::optional<xfoil::OperatingPointData> selectedOperatingPoint() const;
   [[nodiscard]]
   bool hasCurrentCp() const noexcept;
   [[nodiscard]]

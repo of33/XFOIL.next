@@ -1276,6 +1276,11 @@ The `xfoil/gui/` headers declare the optional Qt Analysis component.
 groups one geometry source, paneling options, an `AnalysisConfig` and one
 request (`AlphaTarget`, `LiftTarget`, `AlphaSequence` or `LiftSequence`).
 `AnalysisWorkflowViewOptions` contains view-only paneling options.
+`selectedOperatingPoint()` returns an owning copy of the explicitly selected,
+enabled result point, including its `SurfaceDistribution` when present. It is
+the current SelectionModel point, not a fallback to the last computed point;
+no selection or a disabled point returns `std::nullopt`. Existing
+`selectedPressureExport()` and `currentOperatingPoint()` remain unchanged.
 
 `xfoil::gui::XFoilGeometryDesignWidget` is the optional GDES widget:
 
@@ -1304,9 +1309,11 @@ queries. `isBusy()` reports an active mutation or report.
 `markTransferredClean()` records the current complete dirty-relevant
 workspace state as the clean checkpoint only after a host transfer has
 succeeded; a rejected transfer leaves the checkpoint and dirty state
-unchanged. `resetToSource()` is an atomic source reset without a dialog or
-operation start; it reconstructs the private state from the unchanged source
-and installs a new clean source checkpoint. `setName()`,
+unchanged. The reset action remains available whenever the working geometry
+differs from the source, even if the transfer checkpoint is clean.
+`resetToSource()` is an atomic source reset without a dialog or operation
+start; it reconstructs the private state from the unchanged source and
+installs a new clean source checkpoint. `setName()`,
 `incrementNameVersion()` and `decrementNameVersion()` change only the working
 name. A name difference participates in the dirty state; no coordinate is
 changed by a name operation.
@@ -1391,15 +1398,16 @@ reset contract and keeps the view-only source option and splitter positions.
 overlay; they never change the workspace, dirty state or source geometry.
 
 The compact upper header shows the airfoil name, working point count,
-`Clean`/`Modified`/`No airfoil` state, staging kind (`None`, `Added Camber`,
-`Added Loading`), reset and the source overlay option. Four compact operation
-groups expose the existing workspace API:
+`Clean`/`Modified`/`No airfoil` state, `Added camber` (`None`, `Camber`,
+`Loading`), reset and the source overlay option. Four compact operation groups
+expose the existing workspace API:
 
 - Added Camber: `SETC` and a modal local Added-Camber draft for `INPC`;
 - Added Loading: a modal local Added-Loading draft for `INPP`, with the
   explicit `Delta Cp = Cp lower - Cp upper` sign convention;
 - Geometry: `TFAC`, `TSET` and `HIGH`;
-- Staging: `SCAL`, `CLR` and `ADD`.
+- Apply Added Camber: `Scale Added Camber`, `Clear Added Camber` and
+  `Apply to Working Geometry` for `SCAL`, `CLR` and `ADD`.
 
 Draft dialogs edit only an owning local point list. Editing does not touch the
 workspace, plots or dirty state; `Cancel` discards the local list and `Apply`
@@ -1432,14 +1440,44 @@ Thickness/Camber at the upper right, Added Camber and Added Loading at the
 lower right. Geometry reuses the GDES source/working plot convention.
 Thickness/Camber is derived only from `CamberThicknessReport`; the plotted
 `Half thickness` is the GETCAM half-thickness, not the TSET full maximum. The
-staging plots consume only `CamberStagingReport`; the Added Loading view shows
+Added Camber/Loading plots consume only `CamberStagingReport`; the Added Loading view shows
 the existing `Delta CL`/`Delta CM` summary when present. Added Camber and
 Added Loading share only their x/c range; their y ranges remain independent.
-All right-hand plots support Ctrl+right-click to toggle sample markers without
-changing the axes or workspace; right-click without Ctrl still fits.
+The Geometry view header provides the same view-only `Proportional` /
+`Maximum Y scale` selector as Geometry Design. It changes only the plot axis
+scaling and never the workspace or dirty state. All right-hand plots support
+Ctrl+right-click to toggle sample markers without changing the axes or
+workspace; right-click without Ctrl still fits.
 
-CDES-5 performs no host transfer, Analysis-Cp action, file I/O, MainWindow tab,
-preview, undo/redo, cursor operation or packaging.
+CDES-6 adds explicit host coordination for the three production workflow
+pages `Analysis`, `Geometry Design` and `Camber Design`. MainWindow owns the
+non-owning page pointers and performs only explicit, owning transfers:
+Analysis or Geometry Design to Camber Design, and Camber Design to Analysis
+or Geometry Design. Transfers reject busy source/target workflows, confirm a
+dirty destination, switch tabs only after success, and preserve the source
+workflow except for the existing successful-transfer clean checkpoints.
+Camber Design to Analysis uses the current Analysis paneling options,
+preserves Comparison Polars, invalidates existing Analysis results only after
+confirmation, and accepts at most 596 unpaneled points without truncation or
+resampling. It never starts an analysis. Camber Design staging and reports
+are not transferred; GDES hinge metadata is not transferred. No transfer
+starts on a tab change.
+
+`XFoilCamberDesignWidget::markTransferredClean()` updates only the
+dirty-relevant clean checkpoint. A clean transfer checkpoint does not hide a
+working-vs-source difference or staged camber/loading: the reset action stays
+available in those cases. `hasStagedAddition()` is a read-only staging
+query. The Added-Loading group exposes `Create from Analysis Cp…`, which
+emits `createLoadingFromAnalysisRequested()`; the widget holds no Analysis
+pointer. The host selects the owning Analysis point and geometry, warns for an
+unconverged point, different geometry, and replacement of existing staging,
+then calls the public `addedLoadingFromSurfaceDistribution()` conversion and
+passes the owning draft to `openAddedLoadingDraft()`. The existing
+Added-Loading editor remains the only editor. Opening the draft does not
+change the workspace; Cancel preserves old staging; Apply uses the normal
+`setAddedLoadingFromPoints()` worker path. No automatic geometry adoption,
+loading apply, ADD, analysis start or file I/O is performed. CDES-6 adds no
+MDES/QDES, cursor operation, preview, undo/redo or packaging.
 
 GDES-6 adds explicit host transfer between Analysis and Geometry Design. The
 host takes an owning `output()` snapshot, rejects a transfer while Analysis is

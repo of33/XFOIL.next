@@ -22,10 +22,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // File: include/xfoil/gui/XFoilCamberDesignWidget.h
-// Public embeddable camber-design shell. CDES-5 exposes owning geometry
-// adoption, worker-owned operations, local drafts, workspace state queries,
-// source reset and read-only Geometry, half-thickness/camber and staging
-// plots. It performs no host transfer or file I/O.
+// Public embeddable camber-design shell. CDES-6 exposes owning geometry
+// adoption, worker-owned operations, local drafts, host-provided Analysis-Cp
+// drafts, transfer clean checkpoints, workspace state queries, source reset
+// and read-only Geometry, half-thickness/camber and staging plots. It performs
+// no host transfer or file I/O itself.
 
 #pragma once
 
@@ -41,6 +42,10 @@
 #include "xfoil/gui/Export.h"
 
 class QShowEvent;
+
+namespace xfoil {
+struct AddedLoadingDraft;
+}
 
 namespace xfoil::gui {
 
@@ -75,6 +80,9 @@ class XFOIL_GUI_API XFoilCamberDesignWidget : public QWidget {
   [[nodiscard]]
   bool isDirty() const noexcept;
 
+  [[nodiscard]]
+  bool hasStagedAddition() const noexcept;
+
   // True while one worker mutation is active. The host must not transfer or
   // mutate the widget state during a busy interval.
   [[nodiscard]]
@@ -83,6 +91,20 @@ class XFOIL_GUI_API XFoilCamberDesignWidget : public QWidget {
   // Last operation status for a host-owned status area.
   [[nodiscard]]
   QString statusMessage() const;
+
+  // Host entry point for an already converted, owning Analysis-Cp draft.
+  // The draft is local editor content: source, working geometry, staging,
+  // reports and dirty state stay unchanged until the editor Apply path
+  // starts the normal setAddedLoadingFromPoints worker job.
+  [[nodiscard]]
+  Result<void> openAddedLoadingDraft(
+      const AddedLoadingDraft& draft,
+      const QString& originHint = {});
+
+  // Clears the dirty checkpoint after a host transfer succeeded. Source,
+  // working geometry, staging, reports and plots are unchanged.
+  [[nodiscard]]
+  Result<void> markTransferredClean();
 
   // Restores the working geometry from the source through the existing
   // CamberDesignWorkspace::resetToSource() contract. It clears staged
@@ -101,6 +123,10 @@ class XFOIL_GUI_API XFoilCamberDesignWidget : public QWidget {
   // Emitted after every status change. The host displays this message in its
   // own status bar; the widget has no internal footer label.
   void statusMessageChanged(const QString& message);
+  // Host request from the Added Loading group. The widget has no Analysis
+  // pointer; the host owns selection, warnings and conversion.
+  void createLoadingFromAnalysisRequested();
+  void busyChanged(bool busy);
 
  protected:
   void showEvent(QShowEvent* event) override;
