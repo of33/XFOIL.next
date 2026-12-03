@@ -22,37 +22,75 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // File: src/gui/XFoilCamberDesignWidget.cpp
-// Embeddable CDES shell: one private CamberDesignWorkspace, compact state
-// header, Geometry plot and three read-only distribution/staging views.
+// Embeddable CDES shell: one private worker-owned workspace, compact
+// operations, modal local drafts and four permanently visible result views.
 
 #include "xfoil/gui/XFoilCamberDesignWidget.h"
 
 #include <algorithm>
+#include <cmath>
+#include <exception>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <QCheckBox>
 #include <QColor>
+#include <QComboBox>
 #include <QFont>
+#include <QFormLayout>
 #include <QFrame>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLocale>
+#include <QLineEdit>
+#include <QMessageBox>
 #include <QPalette>
 #include <QPushButton>
 #include <QShowEvent>
+#include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QSplitter>
+#include <QStackedWidget>
+#include <QThread>
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include "CamberDraftDialog.h"
 #include "plots/CamberDistributionPlotView.h"
 #include "plots/CamberStagingPlotView.h"
 #include "plots/GeometryDesignPlotView.h"
+#include "worker/GuiCamberDesignWorker.h"
 
 namespace xfoil::gui {
 namespace {
+
+Error guiError(const char* code, const char* message) {
+  return Error::make(ErrorCategory::invalidState, code, message, "cdes");
+}
+
+Error busyError() {
+  return guiError("gui.busy",
+                  "A camber-design operation is already running.");
+}
+
+Error wrongThreadError() {
+  return guiError("gui.wrongThread",
+                  "The camber-design widget was called from another thread.");
+}
+
+Error workerUnavailableError() {
+  return guiError("gui.cdesWorkerUnavailable",
+                  "The camber-design worker is unavailable.");
+}
+
+Error workerFailureError() {
+  return guiError("gui.cdesWorkerFailure",
+                  "The camber-design worker did not return a result.");
+}
 
 QString stagingText(CamberStagingKind kind) {
   switch (kind) {
@@ -70,16 +108,52 @@ QString airfoilName(const geometry::AirfoilGeometry& geometry) {
   return QString::fromStdString(std::string{geometry.name()});
 }
 
+QString successText(CamberDesignOperationKind kind) {
+  switch (kind) {
+    case CamberDesignOperationKind::setLoadingPoints:
+      return QStringLiteral("Loading applied");
+    case CamberDesignOperationKind::scaleStagedAddition:
+      return QStringLiteral("Staging scaled");
+    case CamberDesignOperationKind::clearStagedAddition:
+      return QStringLiteral("Staging cleared");
+    case CamberDesignOperationKind::applyStagedAddition:
+      return QStringLiteral("Added to working geometry");
+    case CamberDesignOperationKind::setCurrentCamberline:
+    case CamberDesignOperationKind::setCamberPoints:
+    case CamberDesignOperationKind::scaleThicknessCamber:
+    case CamberDesignOperationKind::setThicknessCamberTargets:
+    case CamberDesignOperationKind::moveHighPoints:
+      break;
+  }
+  return QStringLiteral("Applied");
+}
+
+bool hasStaging(const CamberStagingReport& report) {
+  return report.kind != CamberStagingKind::none;
+}
+
 }  // namespace
 
 class XFoilCamberDesignWidget::Impl {
  public:
   explicit Impl(XFoilCamberDesignWidget* owner) : owner_(owner) {
+    ensureMetaTypes();
     buildUi();
-    refreshAll(false);
+    startWorker();
+    applySnapshot(CamberDesignWorkerSnapshot{}, false, false);
+    setStatus(QStringLiteral("No airfoil"));
   }
 
-  ~Impl() = default;
+  ~Impl() { shutdown(); }
+
+  void ensureMetaTypes() {
+    static const int snapshot = qRegisterMetaType<
+        CamberDesignWorkerSnapshot>(
+        "xfoil::gui::CamberDesignWorkerSnapshot");
+    static const int error = qRegisterMetaType<xfoil::Error>("xfoil::Error");
+    (void)snapshot;
+    (void)error;
+  }
 
   void buildUi() {
     auto* outer = new QVBoxLayout(owner_);
@@ -105,9 +179,37 @@ class XFoilCamberDesignWidget::Impl {
 
     auto* workspaceLayout = new QVBoxLayout(workspacePanel_);
     workspaceLayout->setContentsMargins(6, 4, 6, 4);
-    workspaceLayout->setSpacing(0);
+    workspaceLayout->setSpacing(3);
     buildHeader(workspaceLayout);
+    buildOperations(workspaceLayout);
 
+    buildResultArea();
+
+    mainSplitter_->addWidget(workspacePanel_);
+    mainSplitter_->addWidget(resultSplitter_);
+    mainSplitter_->setStretchFactor(0, 0);
+    mainSplitter_->setStretchFactor(1, 1);
+    mainSplitter_->setSizes({180, 620});
+    outer->addWidget(mainSplitter_, 1);
+
+    stagingLink_ = std::make_unique<CamberStagingAxisLink>(
+        addedCamberPlot_, addedLoadingPlot_);
+
+    QObject::connect(showSourceCheckBox_, &QCheckBox::toggled, owner_,
+                     [this](bool checked) {
+                       if (!updatingControls_) {
+                         applySourceVisibility(checked);
+                       }
+                     });
+    QObject::connect(resetButton_, &QPushButton::clicked, owner_,
+                     [this]() { (void)resetToSource(); });
+
+    connectOperationControls();
+    equalizeOperationFrameHeights();
+    owner_->setMinimumSize(960, 620);
+  }
+
+  void buildResultArea() {
     resultSplitter_ = new QSplitter(Qt::Horizontal, mainSplitter_);
     resultSplitter_->setObjectName(QStringLiteral("resultSplitter"));
     resultSplitter_->setChildrenCollapsible(false);
@@ -186,27 +288,6 @@ class XFoilCamberDesignWidget::Impl {
     resultSplitter_->setStretchFactor(0, 55);
     resultSplitter_->setStretchFactor(1, 45);
     resultSplitter_->setSizes({550, 450});
-
-    mainSplitter_->addWidget(workspacePanel_);
-    mainSplitter_->addWidget(resultSplitter_);
-    mainSplitter_->setStretchFactor(0, 0);
-    mainSplitter_->setStretchFactor(1, 1);
-    mainSplitter_->setSizes({40, 580});
-    outer->addWidget(mainSplitter_, 1);
-
-    stagingLink_ = std::make_unique<CamberStagingAxisLink>(
-        addedCamberPlot_, addedLoadingPlot_);
-
-    QObject::connect(showSourceCheckBox_, &QCheckBox::toggled, owner_,
-                     [this](bool checked) {
-                       if (!updatingControls_) {
-                         applySourceVisibility(checked);
-                       }
-                     });
-    QObject::connect(resetButton_, &QPushButton::clicked, owner_,
-                     [this]() { (void)workspace_.resetToSource(); refreshAll(true); });
-
-    owner_->setMinimumSize(960, 620);
   }
 
   void buildHeader(QVBoxLayout* workspaceLayout) {
@@ -267,6 +348,270 @@ class XFoilCamberDesignWidget::Impl {
     workspaceLayout->addWidget(header);
   }
 
+  void buildOperations(QVBoxLayout* workspaceLayout) {
+    operationsRow_ = new QWidget(workspacePanel_);
+    operationsRow_->setObjectName(QStringLiteral("camberOperationsRow"));
+    operationsRow_->setSizePolicy(QSizePolicy::Expanding,
+                                  QSizePolicy::Maximum);
+    auto* row = new QHBoxLayout(operationsRow_);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(4);
+
+    addedCamberGroup_ = makeOperationGroup(
+        QStringLiteral("addedCamberGroup"),
+        QStringLiteral("Added Camber"), operationsRow_);
+    auto* addedCamberLayout =
+        new QVBoxLayout(addedCamberGroup_);
+    addedCamberLayout->setContentsMargins(4, 3, 4, 4);
+    addedCamberLayout->setSpacing(3);
+    addedCamberCurrentButton_ = new QPushButton(
+        QStringLiteral("Use current camberline"), addedCamberGroup_);
+    addedCamberCurrentButton_->setObjectName(
+        QStringLiteral("addedCamberCurrentButton"));
+    addedCamberCurrentButton_->setMaximumHeight(22);
+    addedCamberEditButton_ = new QPushButton(
+        QStringLiteral("Edit added camber\u2026"), addedCamberGroup_);
+    addedCamberEditButton_->setObjectName(
+        QStringLiteral("addedCamberEditButton"));
+    addedCamberEditButton_->setMaximumHeight(22);
+    addedCamberLayout->addWidget(addedCamberCurrentButton_);
+    addedCamberLayout->addWidget(addedCamberEditButton_);
+
+    addedLoadingGroup_ = makeOperationGroup(
+        QStringLiteral("addedLoadingGroup"),
+        QStringLiteral("Added Loading"), operationsRow_);
+    auto* addedLoadingLayout = new QVBoxLayout(addedLoadingGroup_);
+    addedLoadingLayout->setContentsMargins(4, 3, 4, 4);
+    addedLoadingLayout->setSpacing(3);
+    auto* loadingFormula = new QLabel(
+        QStringLiteral("\u0394Cp = Cp lower \u2212 Cp upper"),
+        addedLoadingGroup_);
+    loadingFormula->setObjectName(
+        QStringLiteral("addedLoadingFormulaLabel"));
+    loadingFormula->setWordWrap(true);
+    loadingFormula->setStyleSheet(
+        QStringLiteral("color: #4b4b4b;"));
+    addedLoadingLayout->addWidget(loadingFormula);
+    addedLoadingEditButton_ = new QPushButton(
+        QStringLiteral("Edit loading\u2026"), addedLoadingGroup_);
+    addedLoadingEditButton_->setObjectName(
+        QStringLiteral("addedLoadingEditButton"));
+    addedLoadingEditButton_->setMaximumHeight(22);
+    addedLoadingLayout->addWidget(addedLoadingEditButton_);
+    addedLoadingLayout->addStretch(1);
+
+    buildGeometryGroup();
+    buildStagingGroup();
+
+    row->addWidget(addedCamberGroup_, 1);
+    row->addWidget(addedLoadingGroup_, 1);
+    row->addWidget(geometryGroup_, 1);
+    row->addWidget(stagingGroup_, 1);
+    workspaceLayout->addWidget(operationsRow_);
+  }
+
+  void buildGeometryGroup() {
+    geometryGroup_ = makeOperationGroup(
+        QStringLiteral("geometryGroup"),
+        QStringLiteral("Geometry"), operationsRow_);
+    auto* layout = new QVBoxLayout(geometryGroup_);
+    layout->setContentsMargins(4, 3, 4, 4);
+    layout->setSpacing(3);
+
+    geometryOperationCombo_ = new QComboBox(geometryGroup_);
+    geometryOperationCombo_->setObjectName(
+        QStringLiteral("geometryOperationCombo"));
+    geometryOperationCombo_->addItem(
+        QStringLiteral("Scale thickness/camber"));
+    geometryOperationCombo_->addItem(
+        QStringLiteral("Set thickness/camber"));
+    geometryOperationCombo_->addItem(
+        QStringLiteral("Move high points"));
+    geometryOperationCombo_->setMaximumHeight(22);
+    layout->addWidget(geometryOperationCombo_);
+
+    geometryOperationStack_ = new QStackedWidget(geometryGroup_);
+    geometryOperationStack_->setObjectName(
+        QStringLiteral("geometryOperationStack"));
+
+    auto* scalePage = new QWidget(geometryOperationStack_);
+    auto* scaleForm = new QFormLayout(scalePage);
+    scaleForm->setContentsMargins(0, 0, 0, 0);
+    scaleForm->setVerticalSpacing(2);
+    scaleForm->setHorizontalSpacing(6);
+    thicknessFactorEdit_ = new QLineEdit(scalePage);
+    thicknessFactorEdit_->setObjectName(
+        QStringLiteral("thicknessFactorEdit"));
+    thicknessFactorEdit_->setMaximumHeight(20);
+    camberFactorEdit_ = new QLineEdit(scalePage);
+    camberFactorEdit_->setObjectName(QStringLiteral("camberFactorEdit"));
+    camberFactorEdit_->setMaximumHeight(20);
+    scaleForm->addRow(QStringLiteral("Thickness factor"),
+                      thicknessFactorEdit_);
+    scaleForm->addRow(QStringLiteral("Camber factor"),
+                      camberFactorEdit_);
+    geometryOperationStack_->addWidget(scalePage);
+
+    auto* targetPage = new QWidget(geometryOperationStack_);
+    auto* targetForm = new QFormLayout(targetPage);
+    targetForm->setContentsMargins(0, 0, 0, 0);
+    targetForm->setVerticalSpacing(2);
+    targetForm->setHorizontalSpacing(6);
+    maximumFullThicknessEdit_ = new QLineEdit(targetPage);
+    maximumFullThicknessEdit_->setObjectName(
+        QStringLiteral("maximumFullThicknessEdit"));
+    maximumFullThicknessEdit_->setMaximumHeight(20);
+    maximumCamberEdit_ = new QLineEdit(targetPage);
+    maximumCamberEdit_->setObjectName(
+        QStringLiteral("maximumCamberEdit"));
+    maximumCamberEdit_->setMaximumHeight(20);
+    targetForm->addRow(QStringLiteral("Maximum full thickness"),
+                       maximumFullThicknessEdit_);
+    targetForm->addRow(QStringLiteral("Maximum camber"),
+                       maximumCamberEdit_);
+    geometryOperationStack_->addWidget(targetPage);
+
+    auto* highPointPage = new QWidget(geometryOperationStack_);
+    auto* highPointForm = new QFormLayout(highPointPage);
+    highPointForm->setContentsMargins(0, 0, 0, 0);
+    highPointForm->setVerticalSpacing(2);
+    highPointForm->setHorizontalSpacing(6);
+    thicknessHighPointEdit_ = new QLineEdit(highPointPage);
+    thicknessHighPointEdit_->setObjectName(
+        QStringLiteral("thicknessHighPointEdit"));
+    thicknessHighPointEdit_->setMaximumHeight(20);
+    thicknessHighPointEdit_->setToolTip(
+        QStringLiteral("Values <= 0 keep the current thickness high point."));
+    camberHighPointEdit_ = new QLineEdit(highPointPage);
+    camberHighPointEdit_->setObjectName(
+        QStringLiteral("camberHighPointEdit"));
+    camberHighPointEdit_->setMaximumHeight(20);
+    camberHighPointEdit_->setToolTip(
+        QStringLiteral("Values <= 0 keep the current camber high point."));
+    highPointForm->addRow(QStringLiteral("Thickness high point"),
+                          thicknessHighPointEdit_);
+    highPointForm->addRow(QStringLiteral("Camber high point"),
+                          camberHighPointEdit_);
+    geometryOperationStack_->addWidget(highPointPage);
+
+    layout->addWidget(geometryOperationStack_);
+    geometryApplyButton_ = new QPushButton(
+        QStringLiteral("Apply"), geometryGroup_);
+    geometryApplyButton_->setObjectName(
+        QStringLiteral("geometryApplyButton"));
+    geometryApplyButton_->setMaximumHeight(22);
+    layout->addWidget(geometryApplyButton_);
+  }
+
+  void buildStagingGroup() {
+    stagingGroup_ = makeOperationGroup(
+        QStringLiteral("stagingGroup"),
+        QStringLiteral("Staging"), operationsRow_);
+    auto* layout = new QVBoxLayout(stagingGroup_);
+    layout->setContentsMargins(4, 3, 4, 4);
+    layout->setSpacing(3);
+
+    auto* form = new QFormLayout();
+    form->setContentsMargins(0, 0, 0, 0);
+    form->setVerticalSpacing(2);
+    form->setHorizontalSpacing(6);
+    stagingScaleFactorEdit_ = new QLineEdit(stagingGroup_);
+    stagingScaleFactorEdit_->setObjectName(
+        QStringLiteral("stagingScaleFactorEdit"));
+    stagingScaleFactorEdit_->setMaximumHeight(20);
+    stagingScaleFactorEdit_->setText(QStringLiteral("1.0"));
+    form->addRow(QStringLiteral("Scale factor"),
+                 stagingScaleFactorEdit_);
+    layout->addLayout(form);
+
+    stagingScaleButton_ = new QPushButton(
+        QStringLiteral("Scale staged addition"), stagingGroup_);
+    stagingScaleButton_->setObjectName(
+        QStringLiteral("stagingScaleButton"));
+    stagingScaleButton_->setMaximumHeight(22);
+    stagingClearButton_ = new QPushButton(
+        QStringLiteral("Clear staged addition"), stagingGroup_);
+    stagingClearButton_->setObjectName(
+        QStringLiteral("stagingClearButton"));
+    stagingClearButton_->setMaximumHeight(22);
+    stagingAddButton_ = new QPushButton(
+        QStringLiteral("Add to working geometry"), stagingGroup_);
+    stagingAddButton_->setObjectName(
+        QStringLiteral("stagingAddButton"));
+    stagingAddButton_->setMaximumHeight(22);
+    layout->addWidget(stagingScaleButton_);
+    layout->addWidget(stagingClearButton_);
+    layout->addWidget(stagingAddButton_);
+  }
+
+  QGroupBox* makeOperationGroup(const QString& objectName,
+                                const QString& title, QWidget* parent) {
+    auto* group = new QGroupBox(title, parent);
+    group->setObjectName(objectName);
+    group->setMinimumWidth(170);
+    group->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    return group;
+  }
+
+  void equalizeOperationFrameHeights() {
+    const QList<QGroupBox*> groups = {
+        addedCamberGroup_, addedLoadingGroup_, geometryGroup_,
+        stagingGroup_};
+    int height = 0;
+    for (QGroupBox* group : groups) {
+      height = std::max(height, group->sizeHint().height());
+    }
+    if (height <= 0) {
+      return;
+    }
+    for (QGroupBox* group : groups) {
+      group->setFixedHeight(height);
+    }
+  }
+
+  void connectOperationControls() {
+    QObject::connect(addedCamberCurrentButton_, &QPushButton::clicked,
+                     owner_, [this]() {
+                       CamberDesignOperation operation;
+                       operation.kind =
+                           CamberDesignOperationKind::setCurrentCamberline;
+                       (void)startOperation(operation,
+                                            addedCamberCurrentButton_);
+                     });
+    QObject::connect(addedCamberEditButton_, &QPushButton::clicked,
+                     owner_, [this]() { openCamberDraft(); });
+    QObject::connect(addedLoadingEditButton_, &QPushButton::clicked,
+                     owner_, [this]() { openLoadingDraft(); });
+    QObject::connect(geometryOperationCombo_,
+                     qOverload<int>(&QComboBox::currentIndexChanged),
+                     owner_, [this](int index) {
+                       geometryOperationStack_->setCurrentIndex(index);
+                       refreshActionStates();
+                     });
+    QObject::connect(geometryApplyButton_, &QPushButton::clicked, owner_,
+                     [this]() { startGeometryOperation(); });
+    QObject::connect(stagingScaleButton_, &QPushButton::clicked, owner_,
+                     [this]() { startStagingScale(); });
+    QObject::connect(stagingClearButton_, &QPushButton::clicked, owner_,
+                     [this]() {
+                       CamberDesignOperation operation;
+                       operation.kind =
+                           CamberDesignOperationKind::clearStagedAddition;
+                       (void)startOperation(operation, stagingClearButton_);
+                     });
+    QObject::connect(stagingAddButton_, &QPushButton::clicked, owner_,
+                     [this]() {
+                       CamberDesignOperation operation;
+                       operation.kind =
+                           CamberDesignOperationKind::applyStagedAddition;
+                       (void)startOperation(operation, stagingAddButton_);
+                     });
+    for (QLineEdit* edit : owner_->findChildren<QLineEdit*>()) {
+      QObject::connect(edit, &QLineEdit::textChanged, owner_,
+                       [this]() { refreshActionStates(); });
+    }
+  }
+
   QFrame* makePanel(const QString& objectName, const QString& title,
                     QWidget* content, QWidget* parent,
                     QHBoxLayout** headerOut = nullptr) {
@@ -281,7 +626,6 @@ class XFoilCamberDesignWidget::Impl {
     auto* layout = new QVBoxLayout(panel);
     layout->setContentsMargins(4, 3, 4, 4);
     layout->setSpacing(2);
-
     auto* header = new QHBoxLayout();
     header->setContentsMargins(0, 0, 0, 0);
     header->setSpacing(6);
@@ -300,62 +644,477 @@ class XFoilCamberDesignWidget::Impl {
     return panel;
   }
 
+  void startWorker() {
+    thread_ = new QThread(owner_);
+    thread_->setObjectName(QStringLiteral("camberWorkerThread"));
+    worker_ = new GuiCamberDesignWorker();
+    worker_->setObjectName(QStringLiteral("camberDesignWorker"));
+    worker_->moveToThread(thread_);
+    QObject::connect(
+        worker_, &GuiCamberDesignWorker::operationFinished, owner_,
+        [this](qulonglong jobId, bool success, Error error,
+               CamberDesignWorkerSnapshot snapshot) {
+          onOperationFinished(jobId, success, std::move(error),
+                              std::move(snapshot));
+        },
+        Qt::QueuedConnection);
+    thread_->start();
+    workerReady_ = true;
+  }
+
+  void shutdown() {
+    if (shutdown_) {
+      return;
+    }
+    shutdown_ = true;
+    if (worker_ != nullptr) {
+      QObject::disconnect(worker_, nullptr, nullptr, nullptr);
+    }
+    if (thread_ != nullptr) {
+      thread_->quit();
+      thread_->wait();
+    }
+    delete worker_;
+    worker_ = nullptr;
+    delete thread_;
+    thread_ = nullptr;
+    workerReady_ = false;
+  }
+
+  template <typename Function>
+  std::optional<decltype(std::declval<Function>()())> invokeWorker(
+      Function&& function) {
+    if (!workerReady_ || worker_ == nullptr || thread_ == nullptr ||
+        !thread_->isRunning() || QThread::currentThread() != owner_->thread()) {
+      return std::nullopt;
+    }
+    std::optional<decltype(std::declval<Function>()())> result;
+    const bool invoked = QMetaObject::invokeMethod(
+        worker_, [&function, &result]() { result.emplace(function()); },
+        Qt::BlockingQueuedConnection);
+    if (!invoked) {
+      return std::nullopt;
+    }
+    return result;
+  }
+
+  Result<void> checkSynchronousCall() {
+    if (QThread::currentThread() != owner_->thread()) {
+      return Result<void>::fail(wrongThreadError());
+    }
+    if (busy_) {
+      return Result<void>::fail(busyError());
+    }
+    if (!workerReady_) {
+      return Result<void>::fail(workerUnavailableError());
+    }
+    return Result<void>::ok();
+  }
+
+  Result<void> setGeometry(geometry::AirfoilGeometry geometry) {
+    if (const Result<void> check = checkSynchronousCall(); check.isErr()) {
+      return check;
+    }
+    const auto result = invokeWorker(
+        [this, geometry = std::move(geometry)]() mutable {
+          return worker_->setGeometry(std::move(geometry));
+        });
+    if (!result.has_value()) {
+      return Result<void>::fail(workerFailureError());
+    }
+    if (result->isErr()) {
+      return Result<void>::fail(result->error());
+    }
+    applySnapshot(result->value(), true, true);
+    setStatus(QStringLiteral("Geometry adopted"));
+    return Result<void>::ok();
+  }
+
+  Result<void> resetToSource() {
+    if (const Result<void> check = checkSynchronousCall(); check.isErr()) {
+      return check;
+    }
+    const auto result = invokeWorker([this]() {
+      return worker_->resetToSource();
+    });
+    if (!result.has_value()) {
+      return Result<void>::fail(workerFailureError());
+    }
+    if (result->isErr()) {
+      return Result<void>::fail(result->error());
+    }
+    applySnapshot(result->value(), true, true);
+    setStatus(QStringLiteral("Reset to source"));
+    return Result<void>::ok();
+  }
+
+  bool startOperation(const CamberDesignOperation& operation,
+                      QPushButton* button = nullptr,
+                      CamberDraftDialog* dialog = nullptr) {
+    if (busy_ || !workerReady_ || !snapshot_.hasGeometry) {
+      return false;
+    }
+
+    activeOperation_ = operation;
+    activeDialog_ = dialog;
+    activeJobId_ = ++lastJobId_;
+    activeButton_ = button;
+    activeButtonText_ = button == nullptr ? QString() : button->text();
+    if (button != nullptr) {
+      button->setText(QStringLiteral("Applying\u2026"));
+    }
+    if (dialog != nullptr) {
+      dialog->setApplying(true);
+    }
+    setBusy(true);
+    setStatus(QStringLiteral("Applying\u2026"));
+
+    GuiCamberDesignWorker* const worker = worker_;
+    const qulonglong jobId = activeJobId_.value();
+    const bool queued = QMetaObject::invokeMethod(
+        worker_,
+        [worker, jobId, operation]() {
+          worker->runOperation(jobId, operation);
+        },
+        Qt::QueuedConnection);
+    if (!queued) {
+      activeJobId_.reset();
+      activeOperation_.reset();
+      activeDialog_ = nullptr;
+      setBusy(false);
+      if (dialog != nullptr) {
+        dialog->setApplying(false);
+        dialog->setApplyError(
+            QStringLiteral("The camber-design worker is unavailable."));
+      }
+      setErrorStatus(workerUnavailableError());
+      return false;
+    }
+    return true;
+  }
+
+  void onOperationFinished(qulonglong jobId, bool success, Error error,
+                           CamberDesignWorkerSnapshot snapshot) {
+    if (!activeJobId_.has_value() || jobId != *activeJobId_) {
+      return;
+    }
+    const std::optional<CamberDesignOperation> operation = activeOperation_;
+    CamberDraftDialog* const dialog = activeDialog_;
+    activeJobId_.reset();
+    activeOperation_.reset();
+    if (!success && operation.has_value() &&
+        operation->kind ==
+            CamberDesignOperationKind::setThicknessCamberTargets &&
+        operation->policy == QuestionableInputPolicy::reject &&
+        error.code == "camberDesign.confirmationRequired") {
+      activeDialog_ = nullptr;
+      setBusy(false);
+      askTsetConfirmation(*operation);
+      return;
+    }
+
+    if (success) {
+      activeDialog_ = nullptr;
+      if (dialog != nullptr) {
+        dialog->setApplying(false);
+        dialog->accept();
+      }
+      setBusy(false);
+      bool fitGeometry = false;
+      bool fitStaging = false;
+      if (operation.has_value()) {
+        switch (operation->kind) {
+          case CamberDesignOperationKind::setCurrentCamberline:
+          case CamberDesignOperationKind::setCamberPoints:
+          case CamberDesignOperationKind::setLoadingPoints:
+          case CamberDesignOperationKind::scaleStagedAddition:
+          case CamberDesignOperationKind::clearStagedAddition:
+            fitStaging = true;
+            break;
+          case CamberDesignOperationKind::applyStagedAddition:
+            fitGeometry = true;
+            fitStaging = true;
+            break;
+          case CamberDesignOperationKind::scaleThicknessCamber:
+          case CamberDesignOperationKind::setThicknessCamberTargets:
+          case CamberDesignOperationKind::moveHighPoints:
+            fitGeometry = true;
+            break;
+        }
+      }
+      applySnapshot(snapshot, fitGeometry, fitStaging);
+      setStatus(operation.has_value()
+                    ? successText(operation->kind)
+                    : QStringLiteral("Applied"));
+      return;
+    }
+
+    setBusy(false);
+    if (dialog != nullptr) {
+      dialog->setApplying(false);
+      dialog->setApplyError(
+          QString::fromStdString(error.message));
+    }
+    setErrorStatus(error);
+  }
+
+  void askTsetConfirmation(const CamberDesignOperation& operation) {
+    QMessageBox dialog(QMessageBox::Question,
+                       QStringLiteral("Confirm thickness/camber"),
+                       QStringLiteral("The requested thickness/camber values "
+                                      "are questionable. Apply them anyway?"),
+                       QMessageBox::Yes | QMessageBox::No, owner_);
+    dialog.setObjectName(QStringLiteral("camberTsetConfirmationDialog"));
+    dialog.setDefaultButton(QMessageBox::No);
+    if (dialog.exec() != QMessageBox::Yes) {
+      setStatus(QStringLiteral("TSET cancelled"));
+      return;
+    }
+    CamberDesignOperation accepted = operation;
+    accepted.policy = QuestionableInputPolicy::accept;
+    (void)startOperation(accepted, geometryApplyButton_);
+  }
+
+  void openCamberDraft() {
+    if (busy_ || !snapshot_.hasGeometry || activeDraft_ != nullptr) {
+      return;
+    }
+    std::vector<CamberDraftPoint> initial;
+    if (snapshot_.staging.kind == CamberStagingKind::addedCamber) {
+      initial.reserve(snapshot_.staging.addedCamber.size());
+      for (const AddedCamberPoint& point : snapshot_.staging.addedCamber) {
+        initial.push_back(CamberDraftPoint{point.x, point.y});
+      }
+    }
+    auto* dialog = new CamberDraftDialog(
+        CamberDraftDialog::Kind::addedCamber, owner_);
+    dialog->setInitialPoints(initial);
+    openDraft(dialog);
+  }
+
+  void openLoadingDraft() {
+    if (busy_ || !snapshot_.hasGeometry || activeDraft_ != nullptr) {
+      return;
+    }
+    std::vector<CamberDraftPoint> initial;
+    if (snapshot_.staging.kind == CamberStagingKind::addedLoading) {
+      initial.reserve(snapshot_.staging.addedLoading.size());
+      for (const AddedLoadingPoint& point :
+           snapshot_.staging.addedLoading) {
+        initial.push_back(CamberDraftPoint{point.x, point.deltaCp});
+      }
+    } else {
+      initial = {CamberDraftPoint{0.0, 0.0},
+                 CamberDraftPoint{1.0, 0.0}};
+    }
+    auto* dialog = new CamberDraftDialog(
+        CamberDraftDialog::Kind::addedLoading, owner_);
+    dialog->setInitialPoints(initial);
+    openDraft(dialog);
+  }
+
+  void openDraft(CamberDraftDialog* dialog) {
+    activeDraft_ = dialog;
+    if (dialog->kind() == CamberDraftDialog::Kind::addedCamber) {
+      dialog->setApplyHandler(
+          [this, dialog](const std::vector<CamberDraftPoint>& points) {
+            CamberDesignOperation operation;
+            operation.kind = CamberDesignOperationKind::setCamberPoints;
+            operation.camberPoints.reserve(points.size());
+            for (const CamberDraftPoint& point : points) {
+              operation.camberPoints.push_back(
+                  AddedCamberPoint{point.x, point.y});
+            }
+            if (!startOperation(operation, nullptr, dialog)) {
+              dialog->setApplying(false);
+              dialog->setApplyError(
+                  QStringLiteral("The operation could not be started."));
+            }
+          });
+    } else {
+      dialog->setApplyHandler(
+          [this, dialog](const std::vector<CamberDraftPoint>& points) {
+            CamberDesignOperation operation;
+            operation.kind = CamberDesignOperationKind::setLoadingPoints;
+            operation.loadingPoints.reserve(points.size());
+            for (const CamberDraftPoint& point : points) {
+              operation.loadingPoints.push_back(
+                  AddedLoadingPoint{point.x, point.y});
+            }
+            if (!startOperation(operation, nullptr, dialog)) {
+              dialog->setApplying(false);
+              dialog->setApplyError(
+                  QStringLiteral("The operation could not be started."));
+            }
+          });
+    }
+    QObject::connect(dialog, &QDialog::finished, owner_,
+                     [this, dialog](int) {
+                       if (activeDraft_ == dialog) {
+                         activeDraft_ = nullptr;
+                       }
+                       if (activeDialog_ == dialog) {
+                         activeDialog_ = nullptr;
+                       }
+                       dialog->deleteLater();
+                     });
+    dialog->open();
+  }
+
+  void startGeometryOperation() {
+    const std::optional<CamberDesignOperation> operation =
+        geometryOperation();
+    if (!operation.has_value()) {
+      setStatus(QStringLiteral("Check the geometry inputs."));
+      return;
+    }
+    (void)startOperation(*operation, geometryApplyButton_);
+  }
+
+  std::optional<CamberDesignOperation> geometryOperation() const {
+    CamberDesignOperation operation;
+    const int index = geometryOperationCombo_->currentIndex();
+    if (index == 0) {
+      operation.kind =
+          CamberDesignOperationKind::scaleThicknessCamber;
+      if (!readDouble(thicknessFactorEdit_, operation.a) ||
+          !readDouble(camberFactorEdit_, operation.b)) {
+        return std::nullopt;
+      }
+    } else if (index == 1) {
+      operation.kind =
+          CamberDesignOperationKind::setThicknessCamberTargets;
+      if (!readDouble(maximumFullThicknessEdit_, operation.a) ||
+          !readDouble(maximumCamberEdit_, operation.b)) {
+        return std::nullopt;
+      }
+      operation.policy = QuestionableInputPolicy::reject;
+    } else if (index == 2) {
+      operation.kind = CamberDesignOperationKind::moveHighPoints;
+      if (!readDouble(thicknessHighPointEdit_, operation.a) ||
+          !readDouble(camberHighPointEdit_, operation.b)) {
+        return std::nullopt;
+      }
+    } else {
+      return std::nullopt;
+    }
+    return operation;
+  }
+
+  void startStagingScale() {
+    double factor = 0.0;
+    if (!readDouble(stagingScaleFactorEdit_, factor)) {
+      setStatus(QStringLiteral("Check the staging scale factor."));
+      return;
+    }
+    CamberDesignOperation operation;
+    operation.kind = CamberDesignOperationKind::scaleStagedAddition;
+    operation.a = factor;
+    (void)startOperation(operation, stagingScaleButton_);
+  }
+
+  bool readDouble(const QLineEdit* edit, double& value) const {
+    if (edit == nullptr) {
+      return false;
+    }
+    bool ok = false;
+    const QString text = edit->text().trimmed();
+    value = edit->locale().toDouble(text, &ok);
+    if (!ok) {
+      value = QLocale::c().toDouble(text, &ok);
+    }
+    return ok && std::isfinite(value);
+  }
+
   void applySourceVisibility(bool visible) {
     geometryPlot_->setShowSourceAirfoil(visible);
   }
 
-  void refreshAll(bool fit) {
-    if (!workspace_.hasGeometry()) {
-      geometryPlot_->clear();
-      distributionPlot_->clear();
-      addedCamberPlot_->clear();
-      addedLoadingPlot_->clear();
-      updateHeader();
-      return;
-    }
-
-    geometryPlot_->setGeometryData(workspace_.sourceGeometry(),
-                                   workspace_.workingGeometry(),
-                                   std::nullopt, fit);
-
-    const Result<CamberThicknessReport> report =
-        workspace_.camberThicknessReport();
-    if (report.isOk()) {
-      distributionPlot_->setReport(report.value(), fit);
-    } else {
-      distributionPlot_->clear();
-    }
-
-    const CamberStagingReport staging = workspace_.camberStagingReport();
-    addedCamberPlot_->setReport(staging, false);
-    addedLoadingPlot_->setReport(staging, false);
-    if (fit && stagingLink_ != nullptr) {
-      stagingLink_->fitBoth();
-    }
-    updateHeader();
-  }
-
-  void updateHeader() {
-    const bool hasGeometry = workspace_.hasGeometry();
-    if (!hasGeometry) {
+  void applySnapshot(const CamberDesignWorkerSnapshot& snapshot,
+                     bool fitGeometry, bool fitStaging) {
+    snapshot_ = snapshot;
+    if (!snapshot_.hasGeometry) {
       airfoilNameLabel_->setText(QStringLiteral("none"));
       pointsValueLabel_->setText(QStringLiteral("0"));
       stateValueLabel_->setText(QStringLiteral("No airfoil"));
       stagingValueLabel_->setText(QStringLiteral("None"));
-    } else {
-      const geometry::AirfoilGeometry working = workspace_.workingGeometry();
-      airfoilNameLabel_->setText(airfoilName(working));
-      pointsValueLabel_->setText(
-          QString::number(static_cast<qulonglong>(working.pointCount())));
-      stateValueLabel_->setText(workspace_.isDirty()
-                                    ? QStringLiteral("Modified")
-                                    : QStringLiteral("Clean"));
-      stagingValueLabel_->setText(
-          stagingText(workspace_.camberStagingReport().kind));
+      geometryPlot_->clear();
+      distributionPlot_->clear();
+      addedCamberPlot_->clear();
+      addedLoadingPlot_->clear();
+      refreshActionStates();
+      return;
     }
 
-    resetButton_->setEnabled(hasGeometry && workspace_.isDirty());
-    showSourceCheckBox_->setEnabled(hasGeometry);
+    airfoilNameLabel_->setText(airfoilName(snapshot_.output.geometry));
+    pointsValueLabel_->setText(
+        QString::number(static_cast<qulonglong>(snapshot_.pointCount)));
+    stateValueLabel_->setText(snapshot_.dirty
+                                  ? QStringLiteral("Modified")
+                                  : QStringLiteral("Clean"));
+    stagingValueLabel_->setText(stagingText(snapshot_.staging.kind));
+    geometryPlot_->setShowSourceAirfoil(
+        showSourceCheckBox_->isChecked());
+    geometryPlot_->setGeometryData(snapshot_.source,
+                                   snapshot_.output.geometry,
+                                   std::nullopt, fitGeometry);
+    if (snapshot_.hasThicknessReport) {
+      distributionPlot_->setReport(snapshot_.thicknessCamber,
+                                   fitGeometry);
+    } else {
+      distributionPlot_->clear();
+    }
+    addedCamberPlot_->setReport(snapshot_.staging, false);
+    addedLoadingPlot_->setReport(snapshot_.staging, false);
+    if (fitStaging) {
+      stagingLink_->fitBoth();
+    }
+    refreshActionStates();
+  }
+
+  void refreshActionStates() {
+    if (updatingControls_) {
+      return;
+    }
+    const bool hasGeometry = snapshot_.hasGeometry;
+    const bool staged = hasStaging(snapshot_.staging);
+    resetButton_->setEnabled(hasGeometry && !busy_ && snapshot_.dirty);
+    showSourceCheckBox_->setEnabled(hasGeometry && !busy_);
+    addedCamberCurrentButton_->setEnabled(hasGeometry && !busy_);
+    addedCamberEditButton_->setEnabled(hasGeometry && !busy_);
+    addedLoadingEditButton_->setEnabled(hasGeometry && !busy_);
+    geometryOperationCombo_->setEnabled(hasGeometry && !busy_);
+    geometryOperationStack_->setEnabled(hasGeometry && !busy_);
+    geometryApplyButton_->setEnabled(
+        hasGeometry && !busy_ && geometryOperation().has_value());
+    double ignored = 0.0;
+    stagingScaleFactorEdit_->setEnabled(hasGeometry && !busy_ && staged);
+    stagingScaleButton_->setEnabled(
+        hasGeometry && !busy_ && staged &&
+        readDouble(stagingScaleFactorEdit_, ignored));
+    stagingClearButton_->setEnabled(hasGeometry && !busy_ && staged);
+    stagingAddButton_->setEnabled(hasGeometry && !busy_ && staged);
+  }
+
+  void setBusy(bool busy) {
+    busy_ = busy;
+    if (!busy && activeButton_ != nullptr) {
+      activeButton_->setText(activeButtonText_);
+      activeButton_ = nullptr;
+      activeButtonText_.clear();
+    }
+    refreshActionStates();
+  }
+
+  void setStatus(const QString& text, const QString& code = {}) {
+    statusText_ = text;
+    statusCode_ = code;
+    Q_EMIT owner_->statusMessageChanged(text);
+  }
+
+  void setErrorStatus(const Error& error) {
+    setStatus(QString::fromStdString(error.message),
+              QString::fromStdString(error.code));
   }
 
   void showEvent() {
@@ -386,7 +1145,6 @@ class XFoilCamberDesignWidget::Impl {
   }
 
   XFoilCamberDesignWidget* owner_{};
-  CamberDesignWorkspace workspace_;
   QSplitter* mainSplitter_{};
   QSplitter* resultSplitter_{};
   QSplitter* distributionsSplitter_{};
@@ -405,12 +1163,48 @@ class XFoilCamberDesignWidget::Impl {
   QLabel* stateValueLabel_{};
   QLabel* stagingValueLabel_{};
   QLabel* distributionLegend_{};
-  QHBoxLayout* thicknessHeaderLayout_{};
   QCheckBox* showSourceCheckBox_{};
   QPushButton* resetButton_{};
+  QWidget* operationsRow_{};
+  QGroupBox* addedCamberGroup_{};
+  QGroupBox* addedLoadingGroup_{};
+  QGroupBox* geometryGroup_{};
+  QGroupBox* stagingGroup_{};
+  QPushButton* addedCamberCurrentButton_{};
+  QPushButton* addedCamberEditButton_{};
+  QPushButton* addedLoadingEditButton_{};
+  QComboBox* geometryOperationCombo_{};
+  QStackedWidget* geometryOperationStack_{};
+  QLineEdit* thicknessFactorEdit_{};
+  QLineEdit* camberFactorEdit_{};
+  QLineEdit* maximumFullThicknessEdit_{};
+  QLineEdit* maximumCamberEdit_{};
+  QLineEdit* thicknessHighPointEdit_{};
+  QLineEdit* camberHighPointEdit_{};
+  QPushButton* geometryApplyButton_{};
+  QLineEdit* stagingScaleFactorEdit_{};
+  QPushButton* stagingScaleButton_{};
+  QPushButton* stagingClearButton_{};
+  QPushButton* stagingAddButton_{};
+  QHBoxLayout* thicknessHeaderLayout_{};
   std::unique_ptr<CamberStagingAxisLink> stagingLink_;
-  bool firstShow_{true};
+  CamberDesignWorkerSnapshot snapshot_;
+  QString statusText_{QStringLiteral("No airfoil")};
+  QString statusCode_;
+  std::optional<CamberDesignOperation> activeOperation_;
+  std::optional<qulonglong> activeJobId_;
+  QPushButton* activeButton_{};
+  QString activeButtonText_;
+  CamberDraftDialog* activeDialog_{};
+  CamberDraftDialog* activeDraft_{};
+  qulonglong lastJobId_{0};
+  bool busy_{false};
   bool updatingControls_{false};
+  bool firstShow_{true};
+  bool workerReady_{false};
+  bool shutdown_{false};
+  QThread* thread_{};
+  GuiCamberDesignWorker* worker_{};
 };
 
 XFoilCamberDesignWidget::XFoilCamberDesignWidget(QWidget* parent)
@@ -420,49 +1214,45 @@ XFoilCamberDesignWidget::~XFoilCamberDesignWidget() = default;
 
 Result<void> XFoilCamberDesignWidget::setGeometry(
     geometry::AirfoilGeometry geometry) {
-  const Result<void> adopted = impl_->workspace_.adopt(geometry);
-  if (adopted.isErr()) {
-    return adopted;
-  }
-  impl_->refreshAll(true);
-  return Result<void>::ok();
+  return impl_->setGeometry(std::move(geometry));
 }
 
 bool XFoilCamberDesignWidget::hasGeometry() const noexcept {
-  return impl_ != nullptr && impl_->workspace_.hasGeometry();
+  return impl_ != nullptr && impl_->snapshot_.hasGeometry;
 }
 
 std::optional<geometry::AirfoilGeometry>
 XFoilCamberDesignWidget::geometry() const {
-  if (impl_ == nullptr || !impl_->workspace_.hasGeometry()) {
+  if (impl_ == nullptr || !impl_->snapshot_.hasGeometry) {
     return std::nullopt;
   }
-  return impl_->workspace_.workingGeometry();
+  return impl_->snapshot_.output.geometry;
 }
 
 CamberDesignOutput XFoilCamberDesignWidget::output() const {
   if (impl_ == nullptr) {
     return {};
   }
-  return impl_->workspace_.output();
+  return impl_->snapshot_.output;
 }
 
 bool XFoilCamberDesignWidget::isDirty() const noexcept {
-  return impl_ != nullptr && impl_->workspace_.isDirty();
+  return impl_ != nullptr && impl_->snapshot_.dirty;
+}
+
+bool XFoilCamberDesignWidget::isBusy() const noexcept {
+  return impl_ != nullptr && impl_->busy_;
+}
+
+QString XFoilCamberDesignWidget::statusMessage() const {
+  return impl_ == nullptr ? QString() : impl_->statusText_;
 }
 
 Result<void> XFoilCamberDesignWidget::resetToSource() {
   if (impl_ == nullptr) {
-    return Result<void>::fail(
-        Error::make(ErrorCategory::invalidState, "gui.noGeometry",
-                    "No airfoil is loaded.", "cdes"));
+    return Result<void>::fail(workerUnavailableError());
   }
-  const Result<void> reset = impl_->workspace_.resetToSource();
-  if (reset.isErr()) {
-    return reset;
-  }
-  impl_->refreshAll(true);
-  return Result<void>::ok();
+  return impl_->resetToSource();
 }
 
 void XFoilCamberDesignWidget::setShowSourceAirfoil(bool visible) {

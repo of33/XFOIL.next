@@ -41,7 +41,7 @@ xfoil/gui/Export.h                optional GUI visibility/import-export macro
 xfoil/gui/GuiState.h              optional GUI workflow state values
 xfoil/gui/XFoilAnalysisWidget.h   optional Qt Analysis widget surface
 xfoil/gui/XFoilGeometryDesignWidget.h optional Qt GDES widget shell
-xfoil/gui/XFoilCamberDesignWidget.h optional Qt Camber Design widget shell
+xfoil/gui/XFoilCamberDesignWidget.h optional Qt Camber Design widget
 xfoil/Limits.h                    canonical capacity constants (no API surface)
 ```
 
@@ -1377,34 +1377,69 @@ auto adopted = camber.setGeometry(std::move(geometry));
 if (adopted.isErr()) { /* adopted.error() */ }
 ```
 
-It is an owning `QWidget` with one private `CamberDesignWorkspace` and no
-worker, thread, analysis session, GDES session, MainWindow integration or file
-I/O. `setGeometry()` adopts an owning geometry value through the workspace
-contract; success leaves source and working geometry equal and the workspace
-clean. `hasGeometry()`, `geometry()`, `output()` and `isDirty()` are snapshot
-queries. `resetToSource()` follows the workspace reset contract and keeps the
-view-only source option and splitter positions. `setShowSourceAirfoil()` and
-`showSourceAirfoil()` control only the source overlay; they never change the
-workspace, dirty state or source geometry.
+It is an owning `QWidget` with one worker thread and one canonical
+`CamberDesignWorkspace` owned by that worker. It has no analysis or GDES
+session, MainWindow integration or file I/O. The worker starts with the
+widget and is stopped by its destructor. Public synchronous calls are
+thread-affine; a call while a job is active returns `gui.busy`, and
+`isBusy()` exposes that state. `setGeometry()` adopts an owning geometry value
+through the worker workspace; success leaves source and working geometry equal
+and the workspace clean. `hasGeometry()`, `geometry()`, `output()` and
+`isDirty()` are snapshot queries. `resetToSource()` follows the workspace
+reset contract and keeps the view-only source option and splitter positions.
+`setShowSourceAirfoil()` and `showSourceAirfoil()` control only the source
+overlay; they never change the workspace, dirty state or source geometry.
 
 The compact upper header shows the airfoil name, working point count,
 `Clean`/`Modified`/`No airfoil` state, staging kind (`None`, `Added Camber`,
-`Added Loading`), reset and the source overlay option. It contains no
-operation forms. The lower result area keeps four read-only views visible at
-the same time: Geometry on the left, Thickness/Camber at the upper right,
-Added Camber and Added Loading at the lower right. Geometry reuses the GDES
-source/working plot convention. Thickness/Camber is derived only from
-`CamberThicknessReport`; the plotted `Half thickness` is the GETCAM
-half-thickness, not the TSET full maximum. The staging plots consume only
-`CamberStagingReport`; the Added Loading view shows the existing
-`Delta CL`/`Delta CM` summary when present. Added Camber and Added Loading
-share only their x/c range; their y ranges remain independent. No plot is
-copied into a second workspace.
+`Added Loading`), reset and the source overlay option. Four compact operation
+groups expose the existing workspace API:
 
-CDES-4 does not expose staging operations, a worker, progress/cancel, host
-transfer, MainWindow tab, file I/O or packaging. It starts no operation on
-construction or `show()`, and all view changes are side-effect free with
-respect to the workspace dirty state.
+- Added Camber: `SETC` and a modal local Added-Camber draft for `INPC`;
+- Added Loading: a modal local Added-Loading draft for `INPP`, with the
+  explicit `Delta Cp = Cp lower - Cp upper` sign convention;
+- Geometry: `TFAC`, `TSET` and `HIGH`;
+- Staging: `SCAL`, `CLR` and `ADD`.
+
+Draft dialogs edit only an owning local point list. Editing does not touch the
+workspace, plots or dirty state; `Cancel` discards the local list and `Apply`
+starts exactly one worker job. Invalid cells, missing loading endpoints,
+duplicate endpoint rules, interior duplicate limits and the 4808-point capacity
+disable Apply. Added Loading is an explicit manual `ΔCp` definition and does
+not require an Analysis run; endpoint-only values are valid but produce zero
+added loading, so an interior row is needed to see a distribution. Positive
+`ΔCp = Cp lower - Cp upper` is positive loading. The added camber is
+reconstructed with the canonical thin-airfoil Cauchy integral and integrated
+from the leading edge, so a loading input concentrated near the leading edge
+mainly raises the camber downstream; it is not a local camber edit. Numeric
+text uses `QLocale` parsing with a C-locale fallback.
+A failed workspace operation leaves the last successful snapshot visible and
+keeps the draft available. `TSET` starts with the reject policy; a
+`camberDesign.confirmationRequired` result opens a modal Yes/No confirmation,
+and Yes retries exactly the same values with the accept policy. A symmetric
+camber target is reported without opening a confirmation.
+
+One worker job runs at a time. While busy, adoption, reset, draft apply and all
+operation controls are disabled; no second job is queued, and there is no
+cancel, progress percentage or hidden background delay. The current operation
+status is reported through `statusMessageChanged()` and `statusMessage()` so
+the host can show it in its own status bar; the widget has no internal footer
+label. Successful operations refit the affected plot axes: staging operations
+refit the Added Camber/Added Loading pair, and Geometry operations refit the
+working geometry plus the Thickness/Camber report. The lower result area
+keeps four views visible at the same time: Geometry on the left,
+Thickness/Camber at the upper right, Added Camber and Added Loading at the
+lower right. Geometry reuses the GDES source/working plot convention.
+Thickness/Camber is derived only from `CamberThicknessReport`; the plotted
+`Half thickness` is the GETCAM half-thickness, not the TSET full maximum. The
+staging plots consume only `CamberStagingReport`; the Added Loading view shows
+the existing `Delta CL`/`Delta CM` summary when present. Added Camber and
+Added Loading share only their x/c range; their y ranges remain independent.
+All right-hand plots support Ctrl+right-click to toggle sample markers without
+changing the axes or workspace; right-click without Ctrl still fits.
+
+CDES-5 performs no host transfer, Analysis-Cp action, file I/O, MainWindow tab,
+preview, undo/redo, cursor operation or packaging.
 
 GDES-6 adds explicit host transfer between Analysis and Geometry Design. The
 host takes an owning `output()` snapshot, rejects a transfer while Analysis is

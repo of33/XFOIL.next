@@ -22,16 +22,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // File: include/xfoil/gui/XFoilCamberDesignWidget.h
-// Public embeddable camber-design shell. CDES-4 exposes owning geometry
-// adoption, workspace state queries, source reset and read-only Geometry,
-// half-thickness/camber and staging plots. It owns one CamberDesignWorkspace,
-// starts no worker and performs no host transfer or file I/O.
+// Public embeddable camber-design shell. CDES-5 exposes owning geometry
+// adoption, worker-owned operations, local drafts, workspace state queries,
+// source reset and read-only Geometry, half-thickness/camber and staging
+// plots. It performs no host transfer or file I/O.
 
 #pragma once
 
 #include <memory>
 #include <optional>
 
+#include <QString>
 #include <QWidget>
 
 #include "xfoil/CamberDesignWorkspace.h"
@@ -74,6 +75,15 @@ class XFOIL_GUI_API XFoilCamberDesignWidget : public QWidget {
   [[nodiscard]]
   bool isDirty() const noexcept;
 
+  // True while one worker mutation is active. The host must not transfer or
+  // mutate the widget state during a busy interval.
+  [[nodiscard]]
+  bool isBusy() const noexcept;
+
+  // Last operation status for a host-owned status area.
+  [[nodiscard]]
+  QString statusMessage() const;
+
   // Restores the working geometry from the source through the existing
   // CamberDesignWorkspace::resetToSource() contract. It clears staged
   // Camber/Loading, refreshes the reports/plots and starts no dialog or
@@ -86,6 +96,11 @@ class XFOIL_GUI_API XFoilCamberDesignWidget : public QWidget {
   void setShowSourceAirfoil(bool visible);
   [[nodiscard]]
   bool showSourceAirfoil() const;
+
+ signals:
+  // Emitted after every status change. The host displays this message in its
+  // own status bar; the widget has no internal footer label.
+  void statusMessageChanged(const QString& message);
 
  protected:
   void showEvent(QShowEvent* event) override;

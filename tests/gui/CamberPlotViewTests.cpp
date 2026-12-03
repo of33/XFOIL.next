@@ -129,6 +129,19 @@ void sendMouse(QWidget* widget, QEvent::Type type, const QPoint& position,
   QApplication::sendEvent(widget, &event);
 }
 
+void sendCtrlRight(QWidget* widget, const QPoint& position) {
+  QMouseEvent press(QEvent::MouseButtonPress, QPointF(position),
+                    QPointF(widget->mapToGlobal(position)),
+                    Qt::RightButton, Qt::RightButton,
+                    Qt::ControlModifier);
+  QApplication::sendEvent(widget, &press);
+  QMouseEvent release(QEvent::MouseButtonRelease, QPointF(position),
+                      QPointF(widget->mapToGlobal(position)),
+                      Qt::RightButton, Qt::NoButton,
+                      Qt::ControlModifier);
+  QApplication::sendEvent(widget, &release);
+}
+
 }  // namespace
 
 class CamberPlotViewTests : public QObject {
@@ -248,6 +261,71 @@ class CamberPlotViewTests : public QObject {
     QVERIFY(!loading.findChild<QLabel*>(
                     QStringLiteral("addedLoadingEmptyHint"))
                  ->isHidden());
+  }
+
+  void ctrlRightTogglesSampleMarkersOnRightPlots() {
+    CamberDistributionPlotView distribution;
+    distribution.resize(640, 320);
+    distribution.setReport(exampleReport(), true);
+    distribution.show();
+    QCoreApplication::processEvents();
+
+    QCustomPlot* distributionPlot =
+        plotOf(distribution, "camberThicknessPlot");
+    QCPGraph* half =
+        graphOf(distributionPlot, "halfThicknessGraph");
+    QCPGraph* camber = graphOf(distributionPlot, "camberGraph");
+    QCOMPARE(half->scatterStyle().shape(), QCPScatterStyle::ssNone);
+    QCOMPARE(camber->scatterStyle().shape(), QCPScatterStyle::ssNone);
+    const QCPRange xBefore = distributionPlot->xAxis->range();
+    sendCtrlRight(distributionPlot, centerOf(distributionPlot));
+    QCOMPARE(half->scatterStyle().shape(), QCPScatterStyle::ssCircle);
+    QCOMPARE(camber->scatterStyle().shape(), QCPScatterStyle::ssCircle);
+    QCOMPARE(half->scatterStyle().pen().color(),
+             half->pen().color());
+    QCOMPARE(camber->scatterStyle().pen().color(),
+             camber->pen().color());
+    QCOMPARE(distributionPlot->xAxis->range().lower, xBefore.lower);
+    QCOMPARE(distributionPlot->xAxis->range().upper, xBefore.upper);
+    sendCtrlRight(distributionPlot, centerOf(distributionPlot));
+    QCOMPARE(half->scatterStyle().shape(), QCPScatterStyle::ssNone);
+    QCOMPARE(camber->scatterStyle().shape(), QCPScatterStyle::ssNone);
+
+    CamberStagingPlotView staging(
+        CamberStagingPlotView::Kind::addedCamber);
+    staging.resize(640, 320);
+    staging.setReport(camberReport(), true);
+    staging.show();
+    QCoreApplication::processEvents();
+    QCustomPlot* stagingPlot =
+        plotOf(staging, "addedCamberPlot");
+    QCPGraph* graph = graphOf(stagingPlot, "addedCamberGraph");
+    QCOMPARE(graph->scatterStyle().shape(), QCPScatterStyle::ssNone);
+    sendCtrlRight(stagingPlot, centerOf(stagingPlot));
+    QCOMPARE(graph->scatterStyle().shape(), QCPScatterStyle::ssCircle);
+    QCOMPARE(graph->scatterStyle().pen().color(),
+             graph->pen().color());
+    sendCtrlRight(stagingPlot, centerOf(stagingPlot));
+    QCOMPARE(graph->scatterStyle().shape(), QCPScatterStyle::ssNone);
+
+    CamberStagingPlotView loading(
+        CamberStagingPlotView::Kind::addedLoading);
+    loading.resize(640, 320);
+    loading.setReport(loadingReport(), true);
+    loading.show();
+    QCoreApplication::processEvents();
+    QCustomPlot* loadingPlot =
+        plotOf(loading, "addedLoadingPlot");
+    QCPGraph* loadingGraph =
+        graphOf(loadingPlot, "addedLoadingGraph");
+    QCOMPARE(loadingGraph->scatterStyle().shape(),
+             QCPScatterStyle::ssNone);
+    sendCtrlRight(loadingPlot, centerOf(loadingPlot));
+    QCOMPARE(loadingGraph->scatterStyle().shape(),
+             QCPScatterStyle::ssCircle);
+    sendCtrlRight(loadingPlot, centerOf(loadingPlot));
+    QCOMPARE(loadingGraph->scatterStyle().shape(),
+             QCPScatterStyle::ssNone);
   }
 
   void stagingAxisLinkSynchronizesXOnlyAndFitsBoth() {

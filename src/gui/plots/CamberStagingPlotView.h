@@ -62,6 +62,11 @@ class CamberStagingPlotView : public QWidget {
   void fitVisibleData();
   void fitWithXRange(double lower, double upper);
   void setXRange(double lower, double upper);
+  void setSampleMarkersEnabled(bool enabled);
+  [[nodiscard]]
+  bool sampleMarkersEnabled() const noexcept {
+    return sampleMarkersEnabled_;
+  }
 
   [[nodiscard]]
   bool dataXBounds(double& lower, double& upper) const noexcept;
@@ -101,6 +106,7 @@ class CamberStagingPlotView : public QWidget {
  private:
   void updateEmptyHint();
   void updateSummary(const CamberStagingReport& report);
+  void applySampleMarkers();
 
   Kind kind_{Kind::addedCamber};
   QCustomPlot* plot_{};
@@ -112,6 +118,7 @@ class CamberStagingPlotView : public QWidget {
   FitCallback fitCallback_;
   bool hasData_{false};
   bool hasSummary_{false};
+  bool sampleMarkersEnabled_{false};
   bool firstShow_{true};
 };
 

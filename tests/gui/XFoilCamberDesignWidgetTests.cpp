@@ -118,6 +118,10 @@ QCheckBox* sourceCheckBox(QWidget& widget) {
   return checkBox;
 }
 
+QPushButton* addedCamberButton(QWidget& widget, const char* name) {
+  return widget.findChild<QPushButton*>(QString::fromLatin1(name));
+}
+
 QString nameText(XFoilCamberDesignWidget& widget) {
   return labelText(widget, "airfoilNameLabel");
 }
@@ -140,15 +144,26 @@ class XFoilCamberDesignWidgetTests : public QObject {
     QVERIFY(!widget.isDirty());
     QVERIFY(widget.showSourceAirfoil());
     QVERIFY(widget.findChild<QMainWindow*>() == nullptr);
-    QVERIFY(widget.findChild<QThread*>() == nullptr);
+    QCOMPARE(widget.findChildren<QThread*>().size(), 1);
     QVERIFY(widget.findChild<QTabWidget*>() == nullptr);
     QVERIFY(widget.findChild<QScrollArea*>() == nullptr);
-    QVERIFY(widget.findChildren<QGroupBox*>().isEmpty());
-
-    const QList<QPushButton*> buttons =
-        widget.findChildren<QPushButton*>();
-    QCOMPARE(buttons.size(), 1);
-    QCOMPARE(buttons.front()->text(), QStringLiteral("Reset to source"));
+    QCOMPARE(widget.findChildren<QGroupBox*>().size(), 4);
+    QCOMPARE(resetButton(widget)->text(),
+             QStringLiteral("Reset to source"));
+    QVERIFY(addedCamberButton(widget, "addedCamberCurrentButton") !=
+            nullptr);
+    QVERIFY(addedCamberButton(widget, "addedCamberEditButton") !=
+            nullptr);
+    QVERIFY(addedCamberButton(widget, "addedLoadingEditButton") !=
+            nullptr);
+    QVERIFY(addedCamberButton(widget, "geometryApplyButton") !=
+            nullptr);
+    QVERIFY(addedCamberButton(widget, "stagingScaleButton") !=
+            nullptr);
+    QVERIFY(addedCamberButton(widget, "stagingClearButton") !=
+            nullptr);
+    QVERIFY(addedCamberButton(widget, "stagingAddButton") !=
+            nullptr);
     QVERIFY(sourceCheckBox(widget)->isChecked());
     QVERIFY(!sourceCheckBox(widget)->isEnabled());
     QVERIFY(!resetButton(widget)->isEnabled());

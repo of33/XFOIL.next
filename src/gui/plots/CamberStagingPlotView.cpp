@@ -152,7 +152,9 @@ CamberStagingPlotView::CamberStagingPlotView(Kind kind, QWidget* parent)
       QStringLiteral("color: #666666; background: transparent;"));
   layout->addWidget(emptyHint_, 0, 0, Qt::AlignCenter);
 
-  interaction_ = new InteractivePlotController(plot_, false, false, this);
+  interaction_ = new InteractivePlotController(plot_, false, true, this);
+  interaction_->setMarkerToggleCallback(
+      [this]() { setSampleMarkersEnabled(!sampleMarkersEnabled_); });
   fitCallback_ = [this]() { fitVisibleData(); };
   interaction_->setFitCallback([this]() {
     if (fitCallback_) {
@@ -217,6 +219,21 @@ void CamberStagingPlotView::setReport(const CamberStagingReport& report,
   } else {
     plot_->replot();
   }
+}
+
+void CamberStagingPlotView::setSampleMarkersEnabled(bool enabled) {
+  sampleMarkersEnabled_ = enabled;
+  applySampleMarkers();
+}
+
+void CamberStagingPlotView::applySampleMarkers() {
+  graph_->setScatterStyle(
+      sampleMarkersEnabled_
+          ? QCPScatterStyle(QCPScatterStyle::ssCircle,
+                            QPen(graph_->pen().color(), 1.0),
+                            Qt::NoBrush, kCamberMarkerSize)
+          : QCPScatterStyle::ssNone);
+  plot_->replot();
 }
 
 void CamberStagingPlotView::clear() {

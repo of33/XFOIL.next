@@ -146,8 +146,10 @@ CamberDistributionPlotView::CamberDistributionPlotView(QWidget* parent)
   layout->addWidget(plot_, 0, 0);
   layout->addWidget(emptyHint_, 0, 0, Qt::AlignCenter);
 
-  interaction_ = new InteractivePlotController(plot_, false, false, this);
+  interaction_ = new InteractivePlotController(plot_, false, true, this);
   interaction_->setFitCallback([this]() { fitVisibleData(); });
+  interaction_->setMarkerToggleCallback(
+      [this]() { setSampleMarkersEnabled(!sampleMarkersEnabled_); });
   interaction_->setPointSelectionEnabled(false);
 
   clear();
@@ -271,6 +273,26 @@ std::size_t CamberDistributionPlotView::halfThicknessPointCount()
 
 std::size_t CamberDistributionPlotView::camberPointCount() const noexcept {
   return static_cast<std::size_t>(camber_->dataCount());
+}
+
+void CamberDistributionPlotView::setSampleMarkersEnabled(bool enabled) {
+  sampleMarkersEnabled_ = enabled;
+  applySampleMarkers();
+}
+
+void CamberDistributionPlotView::applySampleMarkers() {
+  const auto styleFor = [](const QCPGraph* graph) {
+    return QCPScatterStyle(QCPScatterStyle::ssCircle,
+                           QPen(graph->pen().color(), 1.0),
+                           Qt::NoBrush, kCamberMarkerSize);
+  };
+  halfThickness_->setScatterStyle(
+      sampleMarkersEnabled_ ? styleFor(halfThickness_)
+                            : QCPScatterStyle::ssNone);
+  camber_->setScatterStyle(
+      sampleMarkersEnabled_ ? styleFor(camber_)
+                            : QCPScatterStyle::ssNone);
+  plot_->replot();
 }
 
 void CamberDistributionPlotView::updateEmptyHint() {

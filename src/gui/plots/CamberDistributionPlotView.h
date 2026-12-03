@@ -54,6 +54,11 @@ class CamberDistributionPlotView : public QWidget {
   void setReport(const CamberThicknessReport& report, bool fit);
   void clear();
   void fitVisibleData();
+  void setSampleMarkersEnabled(bool enabled);
+  [[nodiscard]]
+  bool sampleMarkersEnabled() const noexcept {
+    return sampleMarkersEnabled_;
+  }
 
   [[nodiscard]]
   bool hasData() const noexcept {
@@ -70,6 +75,7 @@ class CamberDistributionPlotView : public QWidget {
 
  private:
   void updateEmptyHint();
+  void applySampleMarkers();
 
   QCustomPlot* plot_{};
   QLabel* emptyHint_{};
@@ -79,6 +85,7 @@ class CamberDistributionPlotView : public QWidget {
   QCPGraph* camberMaximum_{};
   InteractivePlotController* interaction_{};
   bool hasData_{false};
+  bool sampleMarkersEnabled_{false};
   bool firstShow_{true};
 };
 
