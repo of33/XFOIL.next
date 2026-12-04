@@ -4,7 +4,7 @@ All notable changes to XFOIL.next are documented here. The format follows
 a plain release log; this project does not advertise a strict
 keep-a-changelog layout.
 
-## 2.2.0 — unreleased
+## 2.2.0 — 2026-12-04
 
 - Added the owning `xfoil::CamberDesignWorkspace` for non-interactive Added
   Camber and Added Loading staging, with explicit source/working geometry and
@@ -13,14 +13,17 @@ keep-a-changelog layout.
   Added-Loading points, Scale/Clear/Apply operations and explicit Apply to the
   Working Geometry.
 - Added the pure `xfoil::addedLoadingFromSurfaceDistribution()` conversion from
-  an Analysis surface Cp distribution to an editable loading draft.
+  an Analysis surface Cp distribution to an editable loading draft using the
+  historical sign `ΔCp = Cp_lower - Cp_upper`.
 - Added owning thickness/camber distributions, maxima and staging reports.
 - Added `xfoil::gui::XFoilCamberDesignWidget` as the optional embeddable Camber
   Design GUI component.
 - Added the Camber Design workflow to the standalone GUI, including Geometry,
   Half thickness/Camber, Added Camber and Added Loading views.
-- Added the three production workflow tabs Analysis, Geometry Design and Camber
-  Design with explicit owning transfers between them.
+- Added the three production workflows `Analysis`, `Geometry Design` and
+  `Camber Design` with explicit owning transfers between them.
+- Kept Added Camber application and Analysis start explicit: no automatic ADD
+  and no automatic Analysis start; transfers remain explicit user actions.
 - Extended the public library manual and API reference for the 2.2.0 library
   additions.
 
