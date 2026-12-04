@@ -122,18 +122,19 @@ The Windows GUI executable is not a single-file deployment. Keep the Qt
 libraries, plugins and MinGW runtime next to `xfoil.next.exe`; the Windows GUI
 ZIP provides this complete runtime.
 
-The GUI is the standalone Analysis and Geometry Design application described
+The GUI is the standalone Analysis, Geometry Design and Camber Design application described
 in the README. Analysis supports airfoil import, NACA/NACS geometry, paneling,
 operating conditions, alpha/CL points and sequences, progress, cancellation,
 Cp/Cf and scalar plots, point selection, comparison polars, reports, and
 exports for airfoil data and DXF, Cp and polar data, the airfoil view, and the
-active result plot. Geometry Design adds source/working geometry views,
-transform, shape, flap, refinement and report groups, and explicit
-Analysis/GDES host transfer.
+active result plot. Geometry Design adds source/working geometry views, transform, shape,
+flap, refinement and report groups, and explicit Analysis/GDES host
+transfer. Camber Design adds Added Camber/Added Loading staging, editable
+loading drafts, thickness/camber reports and explicit transfers.
 
 The GUI tests run offscreen and cover workflow setup, analysis execution,
 plots, point selection, exports and the standalone application shell. The
-supported 2.1.0 GUI build baseline is Ubuntu 24.04 with GCC 13.3.0 and Qt
+supported 2.2.0 GUI build baseline is Ubuntu 24.04 with GCC 13.3.0 and Qt
 6.12.0 on Linux, and Windows 11 with MSYS2 UCRT64, GCC/MinGW 16.2.0 Rev7 and
 Qt 6.12.0 on Windows.
 
@@ -197,25 +198,25 @@ pure IO objects, but not `src/main.cpp` or the application/CLI adapters.
 Static and shared objects use separate `libobj-static/` and
 `libobj-shared/` roots.
 
-### 2.1.0 packages
+### 2.2.0 packages
 
-The 2.1.0 distribution uses four separate package names:
+The 2.2.0 package set uses four separate package names:
 
 ```text
-XFOIL.next-2.1.0-linux-x86_64.tar.xz
-XFOIL.next-2.1.0-windows-x86_64.zip
-XFOIL.next-GUI-2.1.0-linux-x86_64.AppImage
-XFOIL.next-GUI-2.1.0-windows-x86_64.zip
+XFOIL.next-2.2.0-linux-x86_64.tar.xz
+XFOIL.next-2.2.0-windows-x86_64.zip
+XFOIL.next-GUI-2.2.0-linux-x86_64.AppImage
+XFOIL.next-GUI-2.2.0-windows-x86_64.zip
 ```
 
 The GUI and CLI are separate downloads. The Windows GUI ZIP contains the
 executable, Qt libraries, plugins and MinGW runtime together with the optional
 per-user installer. The Linux GUI AppImage and the Linux CLI package are built
 and tested on Ubuntu 24.04; no older-glibc promise is made for either.
-Published binary packages are available from the
+Binary releases are published from the
 [GitHub Releases page](https://github.com/of33/XFOIL.next/releases). The CLI
-and GUI are separate downloads. The `XFOIL.next-2.1.0-SHA256SUMS` file
-contains the SHA-256 values for the four product packages.
+and GUI are separate downloads. Each release provides a versioned SHA-256
+file for the package set.
 
 ## Portable runtime packaging
 

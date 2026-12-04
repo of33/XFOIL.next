@@ -27,7 +27,7 @@ alt="GPL-3.0-or-later">
 
 # XFOIL.next
 
-**Version 2.1.0**
+**Version 2.2.0**
 
 XFOIL.next is a C++20 implementation of the XFOIL airfoil analysis and design
 method. It combines the complete established command-line workflow with a
@@ -36,17 +36,21 @@ validated directly against the original Fortran sources and the reference
 Fortran binary.
 
 <p align="center">
-<img src="docs/fig/XFOIL.next-2.1.0.png" alt="XFOIL.next 2.1.0 Analysis GUI" width="100%">
+<img src="docs/fig/XFOIL.next-2.2.0.png" alt="XFOIL.next 2.2.0 Analysis GUI" width="100%">
 </p>
 
 <p align="center">
-<img src="docs/fig/XFOIL.next-2.1.0-geo.png" alt="XFOIL.next 2.1.0 Geometry Design GUI" width="100%">
+<img src="docs/fig/XFOIL.next-2.2.0-geo.png" alt="XFOIL.next 2.2.0 Geometry Design GUI" width="100%">
 </p>
 
-XFOIL.next 2.1.0 provides two user-facing programs:
+<p align="center">
+<img src="docs/fig/XFOIL.next-2.2.0-camber.png" alt="XFOIL.next 2.2.0 Camber Design GUI" width="100%">
+</p>
+
+XFOIL.next 2.2.0 provides two user-facing programs:
 
 - **XFOIL.next GUI** (`xfoil.next`, `xfoil.next.exe`) for the standalone
-  Analysis and Geometry Design workflows;
+  Analysis, Geometry Design and Camber Design workflows;
 - **XFOIL.next CLI** (`xfoil.next-cli`, `xfoil.next-cli.exe`) for the complete
   command-line and batch workflow.
 
@@ -81,13 +85,14 @@ See [NOTICE](NOTICE) for full attribution and provenance details.
 
 ## What it provides
 
-- a standalone Qt 6.12.0 **XFOIL.next GUI** for the Analysis and Geometry
-  Design workflows: airfoil import and NACA/NACS geometry, paneling,
-  operating conditions, alpha/CL single points and sequences,
+- a standalone Qt 6.12.0 **XFOIL.next GUI** for the Analysis, Geometry
+  Design and Camber Design workflows: airfoil import and NACA/NACS geometry,
+  paneling, operating conditions, alpha/CL single points and sequences,
   Cp/Cf/scalar plots, operating-point selection and activation, comparison
   polars, reports, exports for airfoil data and DXF, Cp and polar data, and
-  plots, plus in-memory geometry transformations, flap handling and owning
-  geometry-design reports;
+  plots, plus in-memory geometry transformations, flap handling, owning
+  geometry-design reports, Added Camber/Added Loading staging,
+  thickness/camber reports and explicit workflow transfers;
 - the complete canonical non-graphical XFOIL command set: airfoil and
   panel geometry, NACA generation and file import, inviscid and viscous
   analysis, boundary-layer / transition / wake / interaction numerics,
@@ -97,8 +102,11 @@ See [NOTICE](NOTICE) for full attribution and provenance details.
   VPAR boundary-layer parameters, flap state and hinge moments, and the
   remaining TOP and OPER commands;
 - a modern in-memory C++20 API: the stateful `xfoil::Session`, the
-  one-shot `xfoil::analyze()` and the non-interactive
-  `xfoil::GeometryDesignWorkspace`, with owning result value types;
+  one-shot `xfoil::analyze()`, the non-interactive
+  `xfoil::GeometryDesignWorkspace`, the owning
+  `xfoil::CamberDesignWorkspace` and the pure
+  `xfoil::addedLoadingFromSurfaceDistribution()` conversion, with owning
+  result value types;
 - optional synchronous progress reporting and a separate cancellation
   token;
 - public results for Cp and boundary-layer Cf, including the owning
@@ -120,6 +128,26 @@ See [NOTICE](NOTICE) for full attribution and provenance details.
 - a native non-interactive batch mode that reuses the same command
   interpreter, session layer, and numerical core;
 - deterministic handling of unavailable plotting and cursor commands.
+
+### Camber Design workflow
+
+The Camber Design workflow is a non-interactive CAMB workspace inside the GUI.
+It provides:
+
+- Added Camber from the current camber line;
+- editable Added-Camber points and editable Added-Loading points;
+- the historical loading sign `ΔCp = Cp_lower - Cp_upper`;
+- an explicit Cp-to-loading draft from a selected Analysis point;
+- Scale, Clear and Apply Added Camber, plus explicit Apply to the Working
+  Geometry;
+- thickness/camber manipulation and Geometry, Half thickness/Camber,
+  Added Camber and Added Loading plots;
+- explicit transfers between Analysis, Geometry Design and Camber Design.
+
+The workflow never applies Added Camber automatically, never starts an
+Analysis automatically and never transfers on a tab change. A transfer uses
+owning values and is an explicit user action; busy sources or targets are
+rejected and a dirty target requires confirmation.
 
 ## Library API
 
@@ -154,15 +182,14 @@ logical state; concurrent use of one session is not supported.
 
 ## What it deliberately does not provide
 
-The 2.1.0 GUI delivers the Analysis and Geometry Design workflows. It is not
-a general scripting frontend and does not provide:
+The 2.2.0 GUI delivers the Analysis, Geometry Design and Camber Design
+workflows. It is not a general scripting frontend and does not provide:
 
-- a Camber-Design workflow;
 - MDES or QDES;
 - Cf or boundary-layer export;
 - a project file format or global persistence of analysis state;
 - an SDK or additional binary add-on package;
-- additional workflow tabs beyond Analysis and Geometry Design.
+- additional workflow tabs beyond the three delivered workflows.
 
 The CLI has no graphical backend. X11 plotting, graphical cursor interaction
 and PostScript/hardcopy output are not implemented there. Pure plot and cursor
@@ -249,8 +276,8 @@ bin/release/xfoil.next
 bin\release\xfoil.next.exe
 ```
 
-The GUI provides the standalone Analysis and Geometry Design workflows
-described above. The CLI
+The GUI provides the standalone Analysis, Geometry Design and Camber Design
+workflows described above. The CLI
 remains a separate console program. See
 [packaging/gui](packaging/gui/README.md) for GUI package build details and
 [building and testing](docs/building-and-testing.md) for the complete build
@@ -285,26 +312,26 @@ loaded airfoils remain available under **File > Recent Airfoils**.
 
 ## Packages
 
-The 2.1.0 distribution separates the CLI and GUI into four packages:
+The 2.2.0 package set separates the CLI and GUI into four packages:
 
 ```text
 CLI, Linux x86-64:
-XFOIL.next-2.1.0-linux-x86_64.tar.xz
+XFOIL.next-2.2.0-linux-x86_64.tar.xz
 
 CLI, Windows x86-64:
-XFOIL.next-2.1.0-windows-x86_64.zip
+XFOIL.next-2.2.0-windows-x86_64.zip
 
 GUI, Linux x86-64:
-XFOIL.next-GUI-2.1.0-linux-x86_64.AppImage
+XFOIL.next-GUI-2.2.0-linux-x86_64.AppImage
 
 GUI, Windows x86-64:
-XFOIL.next-GUI-2.1.0-windows-x86_64.zip
+XFOIL.next-GUI-2.2.0-windows-x86_64.zip
 ```
 
-Published binary packages are available from the
+Binary releases are published from the
 [GitHub Releases page](https://github.com/of33/XFOIL.next/releases). The CLI
-and GUI are separate downloads. The `XFOIL.next-2.1.0-SHA256SUMS` file
-contains the SHA-256 values for the four product packages.
+and GUI are separate downloads. Each release provides a versioned SHA-256
+file for the package set.
 
 ### Linux GUI package
 
@@ -313,8 +340,8 @@ GCC 13.3.0 and Qt 6.12.0. It contains the Qt runtime and plugins; a separate
 Qt installation is not required. Make it executable, then start it:
 
 ```sh
-chmod +x XFOIL.next-GUI-2.1.0-linux-x86_64.AppImage
-./XFOIL.next-GUI-2.1.0-linux-x86_64.AppImage
+chmod +x XFOIL.next-GUI-2.2.0-linux-x86_64.AppImage
+./XFOIL.next-GUI-2.2.0-linux-x86_64.AppImage
 ```
 
 No compatibility promise is made for older-glibc systems. The AppImage
@@ -445,7 +472,7 @@ exercised on Linux only. Platform-dependent numeric test deviations are
 handled by documented per-test portable contracts in
 `tests/TestSupport.h` and `tests/DumpParitySupport.h`; the Linux bit-exact
 and byte-exact contracts are unchanged. The reproducible MSYS2 evidence
-run is described in [Windows](#windows). The supported 2.1.0 GUI build
+run is described in [Windows](#windows). The supported 2.2.0 GUI build
 baseline is Windows 11 + MSYS2 UCRT64 + GCC/MinGW 16.2.0 Rev7 + Qt 6.12.0;
 this does not replace the 1.2.1 release evidence.
 
@@ -454,7 +481,7 @@ this does not replace the 1.2.1 release evidence.
 ### Supported environment
 
 Validated for the 1.2.1 release on **Windows 11 + MSYS2 UCRT64 + GCC/MinGW
-16.1.0 Rev5** (the release baseline). The supported 2.1.0 GUI build baseline
+16.1.0 Rev5** (the release baseline). The supported 2.2.0 GUI build baseline
 is **Windows 11 + MSYS2 UCRT64 + GCC/MinGW 16.2.0 Rev7 + Qt 6.12.0**; it does
 not replace the 1.2.1 release evidence.
 
@@ -573,7 +600,7 @@ the workflow is a diagnostic evaluation, not a release check, and it may
 fail while unresolved toolchain deviations remain. The validated
 1.2.1 Windows release evidence remains the fully documented manual Windows 11
 + MSYS2 UCRT64 + GCC/MinGW 16.1.0 Rev5 run described above. The supported
-2.1.0 GUI build baseline is GCC/MinGW 16.2.0 Rev7 + Qt 6.12.0; see
+2.2.0 GUI build baseline is GCC/MinGW 16.2.0 Rev7 + Qt 6.12.0; see
 `VALIDATION.md` for the hosted toolchain's measured deviations. This
 statement is not a promise of MSVC, Cygwin, a normal-build standalone
 binary or a bundled runtime. The explicit `make portable-windows` package
@@ -647,8 +674,8 @@ commitments. Order and scope may change as technical evaluation proceeds.
   but do not promise a stable C++ ABI.
 
 - **Additional GUI workflows.** Develop additional workflows in the existing
-  graphical user interface beyond the delivered Analysis and Geometry Design
-  workflows, while keeping the command, session, and validation architecture
+  graphical user interface beyond the delivered Analysis, Geometry Design
+  and Camber Design workflows, while keeping the command, session, and validation architecture
   aligned.
 
 - **QFoil approach evaluation.** Evaluate selected QFoil approaches for

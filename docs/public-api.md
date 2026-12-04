@@ -1,7 +1,7 @@
 # Public C++ API
 
 The separate [XFOIL.next Library User Manual](../XFOIL.next-Library-Manual.pdf)
-documents the 2.1.0 library baseline. This page is the current public API
+documents the 2.2.0 library baseline. This page is the current public API
 reference and includes the 2.0.0, 2.1.0 and 2.2.0 additions.
 
 The public API is a small, value-typed, session-based interface under the
@@ -155,7 +155,7 @@ spline/metric state from the source. It clears the symmetry flag, the
 flap-hinge metadata and the dirty state. It is a source reset, not an undo
 history.
 
-The 2.1.0 workspace exposes these GDES buffer transformations:
+The GDES workspace exposes these buffer transformations:
 
 - `setSymmetry(bool)`: historical `SYMM`; enabling applies the canonical
   zero-camber/symmetrization operation, disabling only clears the flag.
@@ -283,7 +283,7 @@ The workspace error codes include `geometryDesign.noGeometry`,
 
 The workspace performs no file I/O, console I/O or GUI I/O. It does not depend
 on Qt or on an analysis session. It has no preview, undo, paneling or
-analysis-transfer API in 2.1.0. CAMB, MDES and QDES remain separate
+analysis-transfer API in the library. CAMB, MDES and QDES remain separate
 workflows.
 
 ## `xfoil::CamberDesignWorkspace`
