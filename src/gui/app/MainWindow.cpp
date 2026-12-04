@@ -968,9 +968,9 @@ void MainWindow::createLoadingDraftFromAnalysis() {
   }
   if (camberWidget_->hasStagedAddition() &&
       !confirmNamed(
-          QStringLiteral("Replace Staged Addition"),
+          QStringLiteral("Replace Added Camber/Loading"),
           QStringLiteral("Creating this loading draft will replace the "
-                         "current staged camber/loading when you apply it. "
+                         "current Added Camber/Loading when you apply it. "
                          "Continue?"),
           QStringLiteral("cdesStagingReplaceDialog"))) {
     statusBar()->showMessage(QStringLiteral("Transfer cancelled"));

@@ -69,7 +69,7 @@ command -v make >/dev/null 2>&1 || fail "make is required"
 PRODUCT_VERSION=$(sed -n 's/.*inline constexpr std::string_view version = "\([^"]*\)".*/\1/p' src/app/ProductInfo.h)
 [ -n "$PRODUCT_VERSION" ] || fail "cannot read ProductInfo.h version"
 if [ -z "$PACKAGE_VERSION" ]; then
-    PACKAGE_VERSION="${PRODUCT_VERSION}-local-g8"
+    PACKAGE_VERSION="${PRODUCT_VERSION}"
 fi
 TOP_DIR="XFOIL.next-GUI-${PACKAGE_VERSION}-windows-x86_64"
 if [ -z "$OUTPUT" ]; then

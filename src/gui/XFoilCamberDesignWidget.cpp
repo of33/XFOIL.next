@@ -337,6 +337,7 @@ class XFoilCamberDesignWidget::Impl {
     nameFont.setBold(true);
     airfoilNameLabel_->setFont(nameFont);
     row->addWidget(airfoilNameLabel_);
+    row->addStretch(1);
 
     row->addWidget(new QLabel(QStringLiteral("Points:"), header));
     pointsValueLabel_ = new QLabel(QStringLiteral("0"), header);
@@ -350,13 +351,13 @@ class XFoilCamberDesignWidget::Impl {
     stateValueLabel_->setObjectName(
         QStringLiteral("stateValueLabel"));
     row->addWidget(stateValueLabel_);
+    row->addStretch(1);
 
     row->addWidget(new QLabel(QStringLiteral("Added camber:"), header));
     stagingValueLabel_ = new QLabel(QStringLiteral("None"), header);
     stagingValueLabel_->setObjectName(
         QStringLiteral("stagingValueLabel"));
     row->addWidget(stagingValueLabel_);
-    row->addStretch(1);
 
     resetButton_ = new QPushButton(QStringLiteral("Reset to source"),
                                    header);
@@ -1119,7 +1120,7 @@ class XFoilCamberDesignWidget::Impl {
   void startStagingScale() {
     double factor = 0.0;
     if (!readDouble(stagingScaleFactorEdit_, factor)) {
-      setStatus(QStringLiteral("Check the staging scale factor."));
+      setStatus(QStringLiteral("Check the Added Camber scale factor."));
       return;
     }
     CamberDesignOperation operation;

@@ -526,7 +526,7 @@ GUI_PORTABLE_ROOT ?= $(BUILDROOT)/portable/gui
 GUI_PORTABLE_DIST ?= $(GUI_PORTABLE_ROOT)/dist
 GUI_PORTABLE_LINUX_BUILDROOT ?= $(GUI_PORTABLE_ROOT)/linux-x86_64
 GUI_PORTABLE_WINDOWS_BUILDROOT ?= $(GUI_PORTABLE_ROOT)/windows-x86_64
-GUI_PORTABLE_LABEL ?= local-g8
+GUI_PORTABLE_LABEL ?=
 GUI_PACKAGE_VERSION := $(PRODUCT_VERSION)$(if $(strip $(GUI_PORTABLE_LABEL)),-$(GUI_PORTABLE_LABEL),)
 GUI_PORTABLE_LINUX_APPIMAGE := $(GUI_PORTABLE_DIST)/XFOIL.next-GUI-$(GUI_PACKAGE_VERSION)-linux-x86_64.AppImage
 GUI_PORTABLE_WINDOWS_ARCHIVE := $(GUI_PORTABLE_DIST)/XFOIL.next-GUI-$(GUI_PACKAGE_VERSION)-windows-x86_64.zip
@@ -1129,7 +1129,9 @@ check-windows-subsystems:
 test-gui-installer-windows:
 	powershell.exe -NoProfile -ExecutionPolicy Bypass \
 		-File packaging/gui/windows/test-install-gui.ps1 \
-		-ZipPath "$(GUI_PORTABLE_WINDOWS_ARCHIVE)"
+		-ZipPath "$(GUI_PORTABLE_WINDOWS_ARCHIVE)" \
+		-ExpectedVersion "$(PRODUCT_VERSION)" \
+		-PackageQualifier "$(GUI_PORTABLE_LABEL)"
 
 # ---------------------------------------------------------------------------
 # Armed no-I/O proof (Linux). The interposition shim is disarmed for

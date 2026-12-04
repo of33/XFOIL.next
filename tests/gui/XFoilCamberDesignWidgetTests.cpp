@@ -36,6 +36,7 @@
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QGroupBox>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QMainWindow>
 #include <QPointer>
@@ -435,6 +436,52 @@ class XFoilCamberDesignWidgetTests : public QObject {
     QVERIFY(plotOf(widget, "addedLoadingPlot")->isVisible());
     QVERIFY(widget.findChild<QTabWidget*>() == nullptr);
     QVERIFY(widget.findChild<QScrollArea*>() == nullptr);
+
+    widget.close();
+  }
+
+  void headerCentersPointsAndStateBetweenNameAndReset() {
+    XFoilCamberDesignWidget widget;
+    QVERIFY(widget.setGeometry(makeNaca(2412)).isOk());
+    widget.resize(1200, 800);
+    widget.show();
+    QCoreApplication::processEvents();
+
+    QWidget* header =
+        widget.findChild<QWidget*>(QStringLiteral("camberHeader"));
+    QVERIFY(header != nullptr);
+    auto* row = qobject_cast<QHBoxLayout*>(header->layout());
+    QVERIFY(row != nullptr);
+
+    int nameIndex = -1;
+    int pointsIndex = -1;
+    int stateIndex = -1;
+    int resetIndex = -1;
+    for (int index = 0; index < row->count(); ++index) {
+      QWidget* item = row->itemAt(index)->widget();
+      if (item == nullptr) {
+        continue;
+      }
+      if (item->objectName() == QStringLiteral("airfoilNameLabel")) {
+        nameIndex = index;
+      } else if (item->objectName() ==
+                 QStringLiteral("pointsValueLabel")) {
+        pointsIndex = index;
+      } else if (item->objectName() ==
+                 QStringLiteral("stateValueLabel")) {
+        stateIndex = index;
+      } else if (item->objectName() ==
+                 QStringLiteral("resetToSourceButton")) {
+        resetIndex = index;
+      }
+    }
+
+    QVERIFY(nameIndex >= 0);
+    QVERIFY(pointsIndex > nameIndex);
+    QVERIFY(stateIndex > pointsIndex);
+    QVERIFY(resetIndex > stateIndex);
+    QVERIFY(row->itemAt(nameIndex + 1)->spacerItem() != nullptr);
+    QVERIFY(row->itemAt(stateIndex + 1)->spacerItem() != nullptr);
 
     widget.close();
   }

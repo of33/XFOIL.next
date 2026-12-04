@@ -1,12 +1,24 @@
 param(
     [Parameter(Mandatory = $true)]
-    [string]$ZipPath
+    [string]$ZipPath,
+
+    [Parameter(Mandatory = $true)]
+    [string]$ExpectedVersion,
+
+    [string]$PackageQualifier = ''
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$PackageRootName = 'XFOIL.next-GUI-2.1.0-local-g8-windows-x86_64'
-$Work = Join-Path $env:TEMP ('xfoil-g8b-installer-test-' + [Guid]::NewGuid().ToString('N'))
+
+$PackageVersion = $ExpectedVersion
+if (-not [string]::IsNullOrWhiteSpace($PackageQualifier)) {
+    $PackageVersion = "$ExpectedVersion-$PackageQualifier"
+}
+$ExpectedPackageRootName = "XFOIL.next-GUI-$PackageVersion-windows-x86_64"
+$ExpectedArchiveName = "$ExpectedPackageRootName.zip"
+
+$Work = Join-Path $env:TEMP ('xfoil-next-installer-test-' + [Guid]::NewGuid().ToString('N'))
 $TargetName = 'XFOIL.next GUI'
 $MarkerName = '.xfoil-next-gui-install'
 $HelperPatterns = @(
@@ -243,8 +255,8 @@ function Assert-VersionInfo([string]$Exe) {
     if ($v.ProductName -ne 'XFOIL.next GUI') { Fail "ProductName is '$($v.ProductName)'" }
     if ($v.InternalName -ne 'XFOIL.next GUI') { Fail "InternalName is '$($v.InternalName)'" }
     if ($v.OriginalFilename -ne 'xfoil.next.exe') { Fail "OriginalFilename is '$($v.OriginalFilename)'" }
-    if (-not $v.FileVersion.StartsWith('2.1.0')) { Fail "FileVersion is '$($v.FileVersion)'" }
-    if (-not $v.ProductVersion.StartsWith('2.1.0')) { Fail "ProductVersion is '$($v.ProductVersion)'" }
+    if (-not $v.FileVersion.StartsWith($ExpectedVersion)) { Fail "FileVersion is '$($v.FileVersion)'" }
+    if (-not $v.ProductVersion.StartsWith($ExpectedVersion)) { Fail "ProductVersion is '$($v.ProductVersion)'" }
 }
 
 function Assert-Marker([string]$Target) {
@@ -273,9 +285,28 @@ function Assert-StartMenuLayout([string]$StartMenu, [string]$Target) {
 }
 
 try {
+    if ([string]::IsNullOrWhiteSpace($ExpectedVersion)) {
+        Fail 'ExpectedVersion must not be empty'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($PackageQualifier) -and
+        $PackageQualifier -notmatch '^[A-Za-z0-9._-]+$') {
+        Fail "PackageQualifier contains invalid characters: $PackageQualifier"
+    }
+    $ZipName = [IO.Path]::GetFileName($ZipPath)
+    if ($ZipName -ne $ExpectedArchiveName) {
+        Fail "ZIP file name '$ZipName' does not match expected '$ExpectedArchiveName'"
+    }
     New-Item -ItemType Directory -Path $Work -Force | Out-Null
     $Extract = Join-Path $Work 'portable folder with spaces'
     Expand-Archive -LiteralPath $ZipPath -DestinationPath $Extract -Force
+    $roots = @(Get-ChildItem -LiteralPath $Extract -Directory)
+    if ($roots.Count -ne 1) {
+        Fail "ZIP must contain exactly one top-level directory, found $($roots.Count)"
+    }
+    $PackageRootName = $roots[0].Name
+    if ($PackageRootName -ne $ExpectedPackageRootName) {
+        Fail "package root '$PackageRootName' does not match expected '$ExpectedPackageRootName'"
+    }
     $Package = Join-Path $Extract $PackageRootName
     $Exe = Join-Path $Package 'xfoil.next.exe'
     if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { Fail 'portable executable missing' }

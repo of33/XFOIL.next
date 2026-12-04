@@ -34,7 +34,7 @@ QT_ROOT=${QT_ROOT:?QT_ROOT is required}
 PACKAGE_VERSION=${GUI_PACKAGE_VERSION:-}
 if [ -z "$PACKAGE_VERSION" ]; then
     PRODUCT_VERSION=$(sed -n 's/.*inline constexpr std::string_view version = "\([^"]*\)".*/\1/p' src/app/ProductInfo.h)
-    PACKAGE_VERSION="${PRODUCT_VERSION}-local-g8"
+    PACKAGE_VERSION="${PRODUCT_VERSION}"
 fi
 
 rm -rf "$WORK"
