@@ -24,8 +24,8 @@
 // File: include/xfoil/InverseDesignData.h
 // Public owning, shared value types for inverse design (Full Inverse and
 // Mixed Inverse). This header introduces data models only: target Q
-// distributions, operating specifications, the mixed-inverse target segment,
-// a target/current snapshot, diagnostics and result values.
+// distributions, the Full Inverse design definition, the mixed-inverse target
+// segment, a target/current snapshot, diagnostics and result values.
 //
 // No workspace, numeric inverse algorithm, cursor operation, file I/O,
 // workspace state or session state is exposed here. The Full Inverse and
@@ -44,21 +44,22 @@ namespace xfoil {
 // Public capacities that callers may check before a later workspace call.
 // Values mirror the canonical Fortran limits but are intentionally defined
 // here without including internal headers:
-//   maxFullInverseTargets = IPX (QSPEC distributions)
+//   maxFullInverseOperatingValues = IPX (operating values / QSPEC columns)
 //   maxMixedInversePanels = IQX - 5 (mixed-inverse Newton system)
-inline constexpr std::size_t maxFullInverseTargets = 5;
+inline constexpr std::size_t maxFullInverseOperatingValues = 5;
 inline constexpr std::size_t maxMixedInversePanels = 596;
 
 // One station of a target Q distribution.
 //
 // normalizedArcLength is the normalized arc length S/S(N) along the contour
-// (Fortran SSPEC), in the range [0,1]. velocityRatio is the dimensionless
-// surface velocity ratio Q (V/Vinf); it is not Cp, -Cp or a Cp difference.
-// The historical plot coordinate 1 - SSPEC is a view transform and is not a
-// public data value.
+// (Fortran SSPEC), in the range [0,1]. incompressibleVelocityRatio is the
+// dimensionless incompressible target surface velocity Q on that normalized
+// coordinate; it is not raw V/Vinf, not Cp, and does not require a separate
+// compressibility conversion. The historical plot coordinate 1 - SSPEC is a
+// view transform and is not a public data value.
 struct InverseTargetPoint {
   double normalizedArcLength{};
-  double velocityRatio{};
+  double incompressibleVelocityRatio{};
 };
 
 // Owning target Q distribution. Order follows normalizedArcLength. The point
@@ -69,32 +70,32 @@ struct InverseTargetDistribution {
   std::vector<InverseTargetPoint> points;
 };
 
-// Which operating quantity a Full Inverse target specifies.
+// Which operating quantity a Full Inverse design specifies.
 enum class InverseOperatingSpecificationKind {
   alpha,
   liftCoefficient
 };
 
-// A single operating specification. Exactly one quantity is specified;
-// combining alpha and lift coefficient in one entry is not representable.
-// For InverseOperatingSpecificationKind::alpha, value is the angle of attack
-// in degrees (the public convention). For
-// InverseOperatingSpecificationKind::liftCoefficient, value is the
+// A complete Full Inverse design definition.
+//
+// MDES has exactly one design distribution (one shared Cn shape state) and one
+// global operating-specification kind with one to maxFullInverseOperatingValues
+// numeric operating values. Every value uses the same kind; mixing alpha and
+// lift coefficient in one definition is not representable. For
+// InverseOperatingSpecificationKind::alpha, each operating value is the angle
+// of attack in degrees (the public convention). For
+// InverseOperatingSpecificationKind::liftCoefficient, each value is the
 // dimensionless lift coefficient. The internal core keeps angles in radians;
 // that boundary is not part of this public value.
-struct InverseOperatingSpecification {
-  InverseOperatingSpecificationKind kind{
+//
+// Smoothing/filter settings, circle-plane data and per-column independent
+// target distributions are not part of this value: the core maps every
+// operating value through the one shared shape state.
+struct FullInverseDesignDefinition {
+  InverseTargetDistribution designDistribution;
+  InverseOperatingSpecificationKind operatingKind{
       InverseOperatingSpecificationKind::alpha};
-  double value{};
-};
-
-// One Full Inverse (MDES) target: an operating condition and the target Q
-// distribution evaluated at it. A later Full Inverse workspace holds one to
-// maxFullInverseTargets such values; this header defines only the value.
-// Smoothing/filter settings and circle-plane data are not part of it.
-struct FullInverseTarget {
-  InverseOperatingSpecification operatingCondition;
-  InverseTargetDistribution distribution;
+  std::vector<double> operatingValues;
 };
 
 // Mixed Inverse (QDES) target segment. Indices are 0-based and both bounds
@@ -109,9 +110,9 @@ struct InverseTargetSegment {
 
 // Owning target/current distribution snapshot for plots and reports. Both
 // distributions use the same coordinate and Q semantics (normalized arc
-// length and velocity ratio). The value contains no workspace or session
-// reference, no plot colors and no view state, and stays valid after the
-// producing workspace is destroyed.
+// length and incompressible velocity ratio). The value contains no workspace
+// or session reference, no plot colors and no view state, and stays valid
+// after the producing workspace is destroyed.
 struct InverseDistributionSnapshot {
   InverseTargetDistribution target;
   InverseTargetDistribution current;

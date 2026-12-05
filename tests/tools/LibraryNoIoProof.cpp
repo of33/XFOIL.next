@@ -99,11 +99,11 @@ bool runApiWorkflow(const xfoil::geometry::AirfoilGeometry& memoryGeometry) {
     xfoil::InverseTargetDistribution target;
     target.points.push_back(xfoil::InverseTargetPoint{0.0, 1.0});
     target.points.push_back(xfoil::InverseTargetPoint{1.0, 1.1});
-    xfoil::FullInverseTarget fullTarget;
-    fullTarget.operatingCondition.kind =
+    xfoil::FullInverseDesignDefinition definition;
+    definition.designDistribution = target;
+    definition.operatingKind =
         xfoil::InverseOperatingSpecificationKind::alpha;
-    fullTarget.operatingCondition.value = 2.0;
-    fullTarget.distribution = target;
+    definition.operatingValues = {0.0, 2.0};
     xfoil::InverseDistributionSnapshot snapshot;
     snapshot.target = target;
     snapshot.current = target;
@@ -112,13 +112,14 @@ bool runApiWorkflow(const xfoil::geometry::AirfoilGeometry& memoryGeometry) {
     xfoil::MixedInverseDesignResult mixedResult;
     const xfoil::InverseTargetSegment segment{1, 3};
     if (target.points.size() != 2 ||
-        fullTarget.distribution.points.size() != 2 ||
+        definition.designDistribution.points.size() != 2 ||
+        definition.operatingValues.size() != 2 ||
         snapshot.target.points.size() != 2 ||
         fullResult.geometry.pointCount() != memoryGeometry.pointCount() ||
         mixedResult.diagnostics.status !=
             xfoil::InverseConvergenceStatus::notRun ||
         segment.firstIndex > segment.lastIndex ||
-        xfoil::maxFullInverseTargets != 5 ||
+        xfoil::maxFullInverseOperatingValues != 5 ||
         xfoil::maxMixedInversePanels != 596) {
       return false;
     }

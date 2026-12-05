@@ -664,7 +664,7 @@ semantics remain separate.
 Public capacities that a caller may check before a later workspace call:
 
 ```cpp
-inline constexpr std::size_t xfoil::maxFullInverseTargets = 5;
+inline constexpr std::size_t xfoil::maxFullInverseOperatingValues = 5;
 inline constexpr std::size_t xfoil::maxMixedInversePanels = 596;
 ```
 
@@ -673,7 +673,7 @@ Target distribution values:
 ```cpp
 struct xfoil::InverseTargetPoint {
   double normalizedArcLength{};
-  double velocityRatio{};
+  double incompressibleVelocityRatio{};
 };
 
 struct xfoil::InverseTargetDistribution {
@@ -682,14 +682,16 @@ struct xfoil::InverseTargetDistribution {
 ```
 
 `normalizedArcLength` is the normalized arc length `S/S(N)` along the contour,
-in the range `[0,1]`. `velocityRatio` is the dimensionless surface velocity
-ratio `Q` (`V/Vinf`). It is not `Cp`, `-Cp` or a `Cp` difference. The
-historical plot coordinate `1 - SSPEC` is a view transform and is not a public
-data value. The point count is `points.size()`; there is no separate active
-length. The distribution owns its points and contains no spline values,
-mapping coefficients, circle-plane data or file-origin metadata.
+in the range `[0,1]`. `incompressibleVelocityRatio` is the dimensionless
+incompressible target surface velocity `Q` on that normalized coordinate. It
+is not raw `V/Vinf`, not `Cp`, not `-Cp` and not a `Cp` difference; no separate
+compressibility conversion is applied by the caller. The historical plot
+coordinate `1 - SSPEC` is a view transform and is not a public data value. The
+point count is `points.size()`; there is no separate active length. The
+distribution owns its points and contains no spline values, mapping
+coefficients, circle-plane data or file-origin metadata.
 
-Operating specification and Full Inverse target:
+Full Inverse design definition:
 
 ```cpp
 enum class xfoil::InverseOperatingSpecificationKind {
@@ -697,24 +699,24 @@ enum class xfoil::InverseOperatingSpecificationKind {
   liftCoefficient
 };
 
-struct xfoil::InverseOperatingSpecification {
-  xfoil::InverseOperatingSpecificationKind kind{
+struct xfoil::FullInverseDesignDefinition {
+  xfoil::InverseTargetDistribution designDistribution;
+  xfoil::InverseOperatingSpecificationKind operatingKind{
       xfoil::InverseOperatingSpecificationKind::alpha};
-  double value{};
-};
-
-struct xfoil::FullInverseTarget {
-  xfoil::InverseOperatingSpecification operatingCondition;
-  xfoil::InverseTargetDistribution distribution;
+  std::vector<double> operatingValues;
 };
 ```
 
-For `alpha`, `value` is the angle of attack in degrees (the public convention).
-For `liftCoefficient`, `value` is the dimensionless lift coefficient. Exactly
-one quantity is specified per entry. A later Full Inverse workspace holds one
-to `maxFullInverseTargets` such values; this header defines only the value. The
-internal core keeps angles in radians; that boundary is not part of this public
-value. Smoothing and filter settings are not part of `FullInverseTarget`.
+MDES has exactly one design distribution (one shared `Cn` shape state) and one
+global operating-specification kind with one to
+`maxFullInverseOperatingValues` numeric operating values. Every value uses the
+same kind; mixing alpha and lift coefficient in one definition is not
+representable and multiple independent input distributions are not accepted.
+For `alpha`, each operating value is the angle of attack in degrees (the public
+convention). For `liftCoefficient`, each operating value is the dimensionless
+lift coefficient. The internal core keeps angles in radians; that boundary is
+not part of this public value. Smoothing and filter settings are not part of
+the design definition.
 
 Mixed Inverse target segment:
 

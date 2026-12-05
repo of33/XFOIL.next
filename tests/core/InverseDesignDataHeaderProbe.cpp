@@ -37,7 +37,7 @@ static_assert(std::is_copy_constructible_v<xfoil::InverseTargetPoint>);
 static_assert(std::is_copy_assignable_v<xfoil::InverseTargetPoint>);
 static_assert(std::is_copy_constructible_v<xfoil::InverseTargetDistribution>);
 static_assert(std::is_copy_assignable_v<xfoil::InverseTargetDistribution>);
-static_assert(std::is_copy_constructible_v<xfoil::FullInverseTarget>);
+static_assert(std::is_copy_constructible_v<xfoil::FullInverseDesignDefinition>);
 static_assert(std::is_copy_constructible_v<xfoil::InverseTargetSegment>);
 static_assert(
     std::is_copy_constructible_v<xfoil::InverseDistributionSnapshot>);
@@ -49,18 +49,16 @@ static_assert(std::is_move_constructible_v<xfoil::MixedInverseDesignResult>);
 TEST(unit, InverseDesignDataHeaderIsSelfSufficient) {
   xfoil::InverseTargetPoint point;
   CHECK_EQ(point.normalizedArcLength, 0.0);
-  CHECK_EQ(point.velocityRatio, 0.0);
+  CHECK_EQ(point.incompressibleVelocityRatio, 0.0);
 
   xfoil::InverseTargetDistribution distribution;
   CHECK(distribution.points.empty());
 
-  xfoil::InverseOperatingSpecification specification;
-  CHECK(specification.kind ==
+  xfoil::FullInverseDesignDefinition definition;
+  CHECK(definition.designDistribution.points.empty());
+  CHECK(definition.operatingKind ==
         xfoil::InverseOperatingSpecificationKind::alpha);
-  CHECK_EQ(specification.value, 0.0);
-
-  xfoil::FullInverseTarget target;
-  CHECK(target.distribution.points.empty());
+  CHECK(definition.operatingValues.empty());
 
   xfoil::InverseTargetSegment segment;
   CHECK_EQ(segment.firstIndex, std::size_t{0});
@@ -81,6 +79,9 @@ TEST(unit, InverseDesignDataHeaderIsSelfSufficient) {
   CHECK(mixedResult.geometry.empty());
   CHECK(mixedResult.diagnostics.status ==
         xfoil::InverseConvergenceStatus::notRun);
+
+  CHECK_EQ(xfoil::maxFullInverseOperatingValues, std::size_t{5});
+  CHECK_EQ(xfoil::maxMixedInversePanels, std::size_t{596});
 }
 
 // End: tests/core/InverseDesignDataHeaderProbe.cpp

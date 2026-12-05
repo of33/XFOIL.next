@@ -271,11 +271,11 @@ int main() {
     xfoil::InverseTargetDistribution target;
     target.points.push_back(xfoil::InverseTargetPoint{0.0, 1.0});
     target.points.push_back(xfoil::InverseTargetPoint{1.0, 1.1});
-    xfoil::FullInverseTarget fullTarget;
-    fullTarget.operatingCondition.kind =
+    xfoil::FullInverseDesignDefinition definition;
+    definition.designDistribution = target;
+    definition.operatingKind =
         xfoil::InverseOperatingSpecificationKind::liftCoefficient;
-    fullTarget.operatingCondition.value = 0.8;
-    fullTarget.distribution = target;
+    definition.operatingValues = {0.4, 0.8};
     xfoil::InverseDistributionSnapshot snapshot;
     snapshot.target = target;
     snapshot.current = target;
@@ -285,13 +285,14 @@ int main() {
     xfoil::MixedInverseDesignResult mixedResult;
     const xfoil::InverseTargetSegment segment{1, 3};
     if (target.points.size() != 2 ||
-        fullTarget.distribution.points.size() != 2 ||
+        definition.designDistribution.points.size() != 2 ||
+        definition.operatingValues.size() != 2 ||
         snapshot.current.points.size() != 2 ||
         fullResult.geometry.pointCount() != geometry.pointCount() ||
         mixedResult.diagnostics.status !=
             xfoil::InverseConvergenceStatus::notRun ||
         segment.firstIndex > segment.lastIndex ||
-        xfoil::maxFullInverseTargets != 5 ||
+        xfoil::maxFullInverseOperatingValues != 5 ||
         xfoil::maxMixedInversePanels != 596) {
       return 1;
     }

@@ -41,7 +41,7 @@
 
 // The public capacity constants must mirror the canonical core limits even
 // though the public header does not include the internal headers.
-static_assert(xfoil::maxFullInverseTargets ==
+static_assert(xfoil::maxFullInverseOperatingValues ==
               xfoil::core::qspecDistributionCapacity);
 static_assert(xfoil::maxMixedInversePanels ==
               static_cast<std::size_t>(xfoil::core::inverse::kMixedMaxN));
@@ -66,7 +66,7 @@ xfoil::InverseTargetDistribution makeDistribution(std::size_t count) {
 }  // namespace
 
 TEST(unit, InverseDesignDataPublicCapacitiesMatchCore) {
-  CHECK_EQ(xfoil::maxFullInverseTargets, std::size_t{5});
+  CHECK_EQ(xfoil::maxFullInverseOperatingValues, std::size_t{5});
   CHECK_EQ(xfoil::maxMixedInversePanels, std::size_t{596});
 }
 
@@ -78,11 +78,11 @@ TEST(unit, InverseTargetDistributionIsOwningAndIndependent) {
 
   xfoil::InverseTargetDistribution copy = original;
   CHECK_EQ(copy.points.size(), original.points.size());
-  copy.points.front().velocityRatio = 42.0;
+  copy.points.front().incompressibleVelocityRatio = 42.0;
   copy.points.push_back(xfoil::InverseTargetPoint{0.5, 7.0});
 
   CHECK_EQ(original.points.size(), std::size_t{4});
-  CHECK_EQ(original.points.front().velocityRatio, 1.0);
+  CHECK_EQ(original.points.front().incompressibleVelocityRatio, 1.0);
   CHECK_EQ(copy.points.size(), std::size_t{5});
 }
 
@@ -102,35 +102,33 @@ TEST(unit, InverseTargetSegmentIsZeroBasedInclusive) {
   CHECK_EQ(segment.lastIndex, std::size_t{60});
 }
 
-TEST(unit, InverseOperatingSpecificationIsTyped) {
-  xfoil::InverseOperatingSpecification alpha;
-  alpha.kind = xfoil::InverseOperatingSpecificationKind::alpha;
-  alpha.value = 3.5;  // degrees
+TEST(unit, FullInverseDesignDefinitionIsTyped) {
+  xfoil::FullInverseDesignDefinition definition;
+  definition.designDistribution = makeDistribution(3);
+  definition.operatingKind =
+      xfoil::InverseOperatingSpecificationKind::liftCoefficient;
+  definition.operatingValues = {0.4, 0.8};
 
-  xfoil::InverseOperatingSpecification lift;
-  lift.kind = xfoil::InverseOperatingSpecificationKind::liftCoefficient;
-  lift.value = 0.8;  // dimensionless
-
-  CHECK(alpha.kind != lift.kind);
-  CHECK_EQ(alpha.value, 3.5);
-  CHECK_EQ(lift.value, 0.8);
+  CHECK_EQ(definition.designDistribution.points.size(), std::size_t{3});
+  CHECK(definition.operatingKind ==
+        xfoil::InverseOperatingSpecificationKind::liftCoefficient);
+  CHECK_EQ(definition.operatingValues.size(), std::size_t{2});
+  CHECK_EQ(definition.operatingValues.front(), 0.4);
 }
 
-TEST(unit, FullInverseTargetsHoldThePublicCapacityConceptually) {
-  std::vector<xfoil::FullInverseTarget> targets;
-  targets.reserve(xfoil::maxFullInverseTargets);
-  for (std::size_t i = 0; i < xfoil::maxFullInverseTargets; ++i) {
-    xfoil::FullInverseTarget target;
-    target.operatingCondition.kind =
-        xfoil::InverseOperatingSpecificationKind::alpha;
-    target.operatingCondition.value = static_cast<double>(i);
-    target.distribution = makeDistribution(2);
-    targets.push_back(std::move(target));
+TEST(unit, OperatingValuesHoldThePublicCapacityConceptually) {
+  xfoil::FullInverseDesignDefinition definition;
+  definition.designDistribution = makeDistribution(2);
+  definition.operatingKind =
+      xfoil::InverseOperatingSpecificationKind::alpha;
+  definition.operatingValues.reserve(xfoil::maxFullInverseOperatingValues);
+  for (std::size_t i = 0; i < xfoil::maxFullInverseOperatingValues; ++i) {
+    definition.operatingValues.push_back(static_cast<double>(i));
   }
-  CHECK_EQ(targets.size(), xfoil::maxFullInverseTargets);
-  CHECK_EQ(targets.front().operatingCondition.value, 0.0);
-  CHECK_EQ(targets.back().operatingCondition.value, 4.0);
-  CHECK_EQ(targets.back().distribution.points.size(), std::size_t{2});
+  CHECK_EQ(definition.operatingValues.size(),
+           xfoil::maxFullInverseOperatingValues);
+  CHECK_EQ(definition.operatingValues.front(), 0.0);
+  CHECK_EQ(definition.operatingValues.back(), 4.0);
 }
 
 TEST(unit, InverseDistributionSnapshotIsOwning) {
