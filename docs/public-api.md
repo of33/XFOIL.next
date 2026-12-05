@@ -2,7 +2,7 @@
 
 The separate [XFOIL.next Library User Manual](../XFOIL.next-Library-Manual.pdf)
 documents the 2.2.0 library baseline. This page is the current public API
-reference and includes the 2.0.0, 2.1.0 and 2.2.0 additions.
+reference and includes the 2.0.0, 2.1.0, 2.2.0 and 2.3.0 additions.
 
 The public API is a small, value-typed, session-based interface under the
 `xfoil` namespace. It exposes no raw pointers, no public solver arrays, no
@@ -36,6 +36,7 @@ xfoil/GeometryDesignWorkspace.h   owning GDES geometry-design workspace
 xfoil/QuestionableInputPolicy.h   shared TSET confirmation policy value
 xfoil/CamberDesignWorkspace.h     owning Camber Design workspace and staging
 xfoil/CamberDesignConversion.h    Analysis surface Cp to loading draft
+xfoil/InverseDesignData.h         owning shared inverse-design data values
 xfoil/gui/AnalysisWorkflowSetup.h owning GUI host setup/view value types
 xfoil/gui/Export.h                optional GUI visibility/import-export macro
 xfoil/gui/GuiState.h              optional GUI workflow state values
@@ -645,6 +646,153 @@ applied explicitly through
 `CamberDesignWorkspace::setAddedLoadingFromPoints()`. The conversion itself
 does not apply the draft, change the working geometry, run `ADD`, or perform
 any GUI/host action.
+
+## Inverse-design data models
+
+Header:
+
+```cpp
+#include "xfoil/InverseDesignData.h"
+```
+
+This header introduces the shared, owning value types for inverse design. It
+defines data models only. It does not expose a workspace, a numeric inverse
+algorithm, a cursor operation, a widget, a worker, cancellation, transfers or
+file I/O. The Full Inverse and Mixed Inverse point grids and their distinct
+semantics remain separate.
+
+Public capacities that a caller may check before a later workspace call:
+
+```cpp
+inline constexpr std::size_t xfoil::maxFullInverseTargets = 5;
+inline constexpr std::size_t xfoil::maxMixedInversePanels = 596;
+```
+
+Target distribution values:
+
+```cpp
+struct xfoil::InverseTargetPoint {
+  double normalizedArcLength{};
+  double velocityRatio{};
+};
+
+struct xfoil::InverseTargetDistribution {
+  std::vector<xfoil::InverseTargetPoint> points;
+};
+```
+
+`normalizedArcLength` is the normalized arc length `S/S(N)` along the contour,
+in the range `[0,1]`. `velocityRatio` is the dimensionless surface velocity
+ratio `Q` (`V/Vinf`). It is not `Cp`, `-Cp` or a `Cp` difference. The
+historical plot coordinate `1 - SSPEC` is a view transform and is not a public
+data value. The point count is `points.size()`; there is no separate active
+length. The distribution owns its points and contains no spline values,
+mapping coefficients, circle-plane data or file-origin metadata.
+
+Operating specification and Full Inverse target:
+
+```cpp
+enum class xfoil::InverseOperatingSpecificationKind {
+  alpha,
+  liftCoefficient
+};
+
+struct xfoil::InverseOperatingSpecification {
+  xfoil::InverseOperatingSpecificationKind kind{
+      xfoil::InverseOperatingSpecificationKind::alpha};
+  double value{};
+};
+
+struct xfoil::FullInverseTarget {
+  xfoil::InverseOperatingSpecification operatingCondition;
+  xfoil::InverseTargetDistribution distribution;
+};
+```
+
+For `alpha`, `value` is the angle of attack in degrees (the public convention).
+For `liftCoefficient`, `value` is the dimensionless lift coefficient. Exactly
+one quantity is specified per entry. A later Full Inverse workspace holds one
+to `maxFullInverseTargets` such values; this header defines only the value. The
+internal core keeps angles in radians; that boundary is not part of this public
+value. Smoothing and filter settings are not part of `FullInverseTarget`.
+
+Mixed Inverse target segment:
+
+```cpp
+struct xfoil::InverseTargetSegment {
+  std::size_t firstIndex{};
+  std::size_t lastIndex{};
+};
+```
+
+Indices are 0-based and both bounds are inclusive. They refer to the Mixed
+Inverse target distribution and the panel contour. The stagnation-point
+exclusion is a later Mixed Inverse workspace validation and is not modelled
+here. No pointer, iterator or second coordinate form is present.
+
+Snapshot:
+
+```cpp
+struct xfoil::InverseDistributionSnapshot {
+  xfoil::InverseTargetDistribution target;
+  xfoil::InverseTargetDistribution current;
+};
+```
+
+Target and current use the same coordinate and `Q` semantics. The snapshot is
+read-only by value, owns both distributions, contains no workspace or session
+reference, no plot colors and no view state, and stays valid after the
+producing workspace is destroyed.
+
+Convergence, diagnostics and results:
+
+```cpp
+enum class xfoil::InverseConvergenceStatus {
+  notRun,
+  converged,
+  notConverged
+};
+
+struct xfoil::FullInverseDiagnostics {
+  std::size_t iterations{};
+  double maxCoefficientIncrement{};
+  xfoil::InverseConvergenceStatus status{
+      xfoil::InverseConvergenceStatus::notRun};
+};
+
+struct xfoil::MixedInverseDiagnostics {
+  xfoil::InverseConvergenceStatus status{
+      xfoil::InverseConvergenceStatus::notRun};
+};
+
+struct xfoil::FullInverseDesignResult {
+  xfoil::geometry::AirfoilGeometry geometry;
+  xfoil::FullInverseDiagnostics diagnostics;
+};
+
+struct xfoil::MixedInverseDesignResult {
+  xfoil::geometry::AirfoilGeometry geometry;
+  xfoil::MixedInverseDiagnostics diagnostics;
+};
+```
+
+`FullInverseDiagnostics::iterations` is the number of executed MAPGEN
+iterations; `maxCoefficientIncrement` is the final recorded maximum coefficient
+increment. Full Inverse and Mixed Inverse do not share a comparable residual,
+so the diagnostics are separate: the current Mixed Inverse kernel returns
+convergence but neither an executed-iteration count nor a comparable residual,
+and no placeholder value is invented. Cancellation is introduced with a later
+slice and is not modelled in `InverseConvergenceStatus`.
+
+The result values own their geometry and diagnostics. A result may exist for a
+`notConverged` run; the status is carried in the diagnostics. A result contains
+no panel geometry, no analysis configuration, no comparison polars, no
+workspace or session reference and no file I/O.
+
+The data models are owning values, are independent of Qt and the session and
+core layers, and perform no file, console or GUI I/O. This slice introduces no
+workspace, no widget, no automatic Full/Mixed target transfer, no resampling
+between the two point grids and no analysis-Cp-to-target conversion.
 
 ## Configuration
 
@@ -1572,7 +1720,7 @@ g++ -std=c++20 -DXFOIL_NEXT_USE_SHARED -I"$PREFIX/include" \
     example.cpp -L"$PREFIX/lib" -lxfoil_next -o example
 ```
 
-The product version is 2.2.0. There is no CMake package and no stable C++
+The product version is 2.3.0. There is no CMake package and no stable C++
 ABI promise in the current public API. Consumers must use a
 compatible C++ standard library and compiler/ABI. The pkg-config file is
 `xfoil-next.pc`; `make test-consumers` builds static and shared consumers

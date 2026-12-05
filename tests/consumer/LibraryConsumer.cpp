@@ -34,6 +34,7 @@
 #include "xfoil/AnalysisRequest.h"
 #include "xfoil/Analyze.h"
 #include "xfoil/Progress.h"
+#include "xfoil/InverseDesignData.h"
 #include "xfoil/SequenceResult.h"
 #include "xfoil/Session.h"
 #include "xfoil/SkinFriction.h"
@@ -264,6 +265,36 @@ int main() {
       liftCancelled.value().stopReason !=
           xfoil::SequenceStopReason::cancelled) {
     return 1;
+  }
+
+  {
+    xfoil::InverseTargetDistribution target;
+    target.points.push_back(xfoil::InverseTargetPoint{0.0, 1.0});
+    target.points.push_back(xfoil::InverseTargetPoint{1.0, 1.1});
+    xfoil::FullInverseTarget fullTarget;
+    fullTarget.operatingCondition.kind =
+        xfoil::InverseOperatingSpecificationKind::liftCoefficient;
+    fullTarget.operatingCondition.value = 0.8;
+    fullTarget.distribution = target;
+    xfoil::InverseDistributionSnapshot snapshot;
+    snapshot.target = target;
+    snapshot.current = target;
+    xfoil::FullInverseDesignResult fullResult;
+    fullResult.geometry = geometry;
+    fullResult.diagnostics.status = xfoil::InverseConvergenceStatus::converged;
+    xfoil::MixedInverseDesignResult mixedResult;
+    const xfoil::InverseTargetSegment segment{1, 3};
+    if (target.points.size() != 2 ||
+        fullTarget.distribution.points.size() != 2 ||
+        snapshot.current.points.size() != 2 ||
+        fullResult.geometry.pointCount() != geometry.pointCount() ||
+        mixedResult.diagnostics.status !=
+            xfoil::InverseConvergenceStatus::notRun ||
+        segment.firstIndex > segment.lastIndex ||
+        xfoil::maxFullInverseTargets != 5 ||
+        xfoil::maxMixedInversePanels != 596) {
+      return 1;
+    }
   }
 
   std::cout << "LibraryConsumer PASS\n";

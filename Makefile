@@ -350,6 +350,7 @@ CORE_TEST_SRCS := \
 	tests/core/CamberDesignConversionHeaderProbe.cpp \
 	tests/core/CamberDesignWorkspaceHeaderProbe.cpp \
 	tests/core/GeometryDesignWorkspaceHeaderProbe.cpp \
+	tests/core/InverseDesignDataHeaderProbe.cpp \
 	tests/core/XcpDerivationTests.cpp \
 	tests/core/PolarTests.cpp \
 	tests/core/IoTests.cpp
@@ -423,6 +424,7 @@ TEST_SRCS := \
 	tests/unit/SessionQdesCommandTests.cpp \
 	tests/unit/CoreQdesMenuHandlerTests.cpp \
 	tests/unit/SessionCommitTests.cpp \
+	tests/unit/InverseDesignDataTests.cpp \
 	tests/unit/CoreGdesMenuHandlerTests.cpp \
 	tests/unit/CoreGdesCambPlotCursorBoundaryTests.cpp \
 	tests/unit/CoreGdesCambCapacityTests.cpp \
