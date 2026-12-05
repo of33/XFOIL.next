@@ -177,7 +177,6 @@ class XFoilGeometryDesignWidgetTests : public QObject {
 
   void constructsWithoutShowAndIsEmbeddable() {
     XFoilGeometryDesignWidget widget;
-    QVERIFY(&widget != nullptr);
     QVERIFY(widget.isWidgetType());
     QVERIFY(!widget.hasGeometry());
     QVERIFY(widget.findChild<QMainWindow*>() == nullptr);
