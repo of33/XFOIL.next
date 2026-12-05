@@ -184,6 +184,16 @@ class XFOIL_API MixedInverseDesignWorkspace {
   [[nodiscard]]
   Result<MixedInverseDesignResult> execute(std::size_t maxIterations);
 
+  // Cancellable EXEC. Cancellation is checked before the first iteration,
+  // between completed MIXED iterations and before the final commit; a
+  // cancelled call leaves the complete workspace unchanged (no result, no
+  // restore checkpoint) and returns the structured cancellation error.
+  // Progress is reported after each completed iteration with the explicit
+  // maxIterations limit and no residual (MIXED has no comparable residual).
+  [[nodiscard]]
+  Result<MixedInverseDesignResult> execute(
+      std::size_t maxIterations, const InverseExecutionControl& control);
+
   // Historical REST: restores the working geometry to the state directly
   // before the last successful execute. The target distribution and segment
   // are retained; the result and diagnostics are removed and the restore

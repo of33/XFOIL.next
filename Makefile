@@ -431,6 +431,7 @@ TEST_SRCS := \
 	tests/unit/InverseDesignDataTests.cpp \
 	tests/unit/FullInverseDesignWorkspaceTests.cpp \
 	tests/unit/MixedInverseDesignWorkspaceTests.cpp \
+	tests/unit/InverseCancellationProgressTests.cpp \
 	tests/unit/CoreGdesMenuHandlerTests.cpp \
 	tests/unit/CoreGdesCambPlotCursorBoundaryTests.cpp \
 	tests/unit/CoreGdesCambCapacityTests.cpp \

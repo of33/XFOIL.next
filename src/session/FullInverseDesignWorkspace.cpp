@@ -33,6 +33,7 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <exception>
 #include <numbers>
 #include <optional>
 #include <string>
@@ -59,6 +60,53 @@ constexpr std::size_t kMaxPanelCount = 595;
 Error makeError(ErrorCategory category, std::string code, std::string message) {
   return Error::make(category, std::move(code), std::move(message),
                      "fullInverse");
+}
+
+Error cancellationError() {
+  return Error::make(ErrorCategory::cancelled, "analysis.cancelled",
+                     "The inverse design operation was cancelled", "inverse");
+}
+
+Error callbackFailureError() {
+  return Error::make(ErrorCategory::invalidArgument,
+                     "progress.callbackFailure",
+                     "The progress callback failed", "progress");
+}
+
+bool cancelRequested(const InverseExecutionControl& control) {
+  return control.cancellation != nullptr &&
+         control.cancellation->isCancellationRequested();
+}
+
+core::inverse::InverseIterationControl makeInverseControl(
+    const InverseExecutionControl& control, InverseDesignPhase phase,
+    std::optional<std::size_t> iterationLimit, bool hasResidual) {
+  core::inverse::InverseIterationControl coreControl;
+  if (control.cancellation != nullptr) {
+    const CancellationToken* token = control.cancellation;
+    coreControl.cancelled = [token]() {
+      return token->isCancellationRequested();
+    };
+  }
+  if (control.progress) {
+    const InverseProgressCallback callback = control.progress;
+    coreControl.onIteration =
+        [callback, phase, iterationLimit, hasResidual](
+            const core::inverse::InverseIterationEvent& event) {
+          InverseIterationProgress progress;
+          progress.phase = phase;
+          progress.iteration = static_cast<std::size_t>(event.iteration);
+          progress.iterationLimit = iterationLimit;
+          if (hasResidual) {
+            progress.residual = event.residual;
+          }
+          progress.status =
+              event.converged ? InverseConvergenceStatus::converged
+                              : InverseConvergenceStatus::notConverged;
+          callback(progress);
+        };
+  }
+  return coreControl;
 }
 
 Result<void> failVoid(ErrorCategory category, std::string code,
@@ -782,10 +830,20 @@ FullInverseDesignWorkspace::coefficientSpectrum() const {
 
 Result<FullInverseDesignResult> FullInverseDesignWorkspace::perturbAndExecute(
     std::size_t modeIndex, double realIncrement, double imaginaryIncrement) {
+  return perturbAndExecute(modeIndex, realIncrement, imaginaryIncrement,
+                           InverseExecutionControl{});
+}
+
+Result<FullInverseDesignResult> FullInverseDesignWorkspace::perturbAndExecute(
+    std::size_t modeIndex, double realIncrement, double imaginaryIncrement,
+    const InverseExecutionControl& control) {
   if (!impl_->hasSource) {
     return Result<FullInverseDesignResult>::fail(
         makeError(ErrorCategory::invalidState, "fullInverse.noGeometry",
                   "No geometry has been adopted"));
+  }
+  if (cancelRequested(control)) {
+    return Result<FullInverseDesignResult>::fail(cancellationError());
   }
   if (!std::isfinite(realIncrement) || !std::isfinite(imaginaryIncrement)) {
     return Result<FullInverseDesignResult>::fail(
@@ -801,10 +859,21 @@ Result<FullInverseDesignResult> FullInverseDesignWorkspace::perturbAndExecute(
                   "fullInverse.invalidCoefficientIndex",
                   "Coefficient index is outside 0..mc-1"));
   }
-  const session::MdesPerturbResult perturb =
-      session::mdesPerturbCoefficientAndExecute(
-          candidate, static_cast<int>(modeIndex) + 1, realIncrement,
-          imaginaryIncrement);
+  const core::inverse::InverseIterationControl coreControl = makeInverseControl(
+      control, InverseDesignPhase::fullInverseIteration, std::nullopt, true);
+  session::MdesPerturbResult perturb;
+  try {
+    perturb = session::mdesPerturbCoefficientAndExecute(
+        candidate, static_cast<int>(modeIndex) + 1, realIncrement,
+        imaginaryIncrement, &coreControl);
+  } catch (const std::exception&) {
+    return Result<FullInverseDesignResult>::fail(callbackFailureError());
+  } catch (...) {
+    return Result<FullInverseDesignResult>::fail(callbackFailureError());
+  }
+  if (perturb.status == session::MdesPerturbStatus::cancelled) {
+    return Result<FullInverseDesignResult>::fail(cancellationError());
+  }
   if (perturb.status != session::MdesPerturbStatus::ok) {
     const bool invalidIndex =
         perturb.status == session::MdesPerturbStatus::invalidIndex;
@@ -833,23 +902,43 @@ Result<FullInverseDesignResult> FullInverseDesignWorkspace::perturbAndExecute(
 }
 
 Result<FullInverseDesignResult> FullInverseDesignWorkspace::execute() {
+  return execute(InverseExecutionControl{});
+}
+
+Result<FullInverseDesignResult> FullInverseDesignWorkspace::execute(
+    const InverseExecutionControl& control) {
   if (!impl_->hasSource) {
     return Result<FullInverseDesignResult>::fail(
         makeError(ErrorCategory::invalidState, "fullInverse.noGeometry",
                   "No geometry has been adopted"));
   }
-  session::SessionComposition candidate = impl_->composition;
-  const session::MdesExecuteResult executed =
-      session::executeMdesDesign(candidate);
-  if (executed.status == session::MdesExecuteStatus::notInitialized) {
-    return Result<FullInverseDesignResult>::fail(
-        makeError(ErrorCategory::invalidState, "fullInverse.notInitialized",
-                  executed.message));
+  if (cancelRequested(control)) {
+    return Result<FullInverseDesignResult>::fail(cancellationError());
   }
-  if (executed.status == session::MdesExecuteStatus::coreError) {
-    return Result<FullInverseDesignResult>::fail(
-        makeError(ErrorCategory::numericalFailure,
-                  "fullInverse.numericalFailure", executed.message));
+  const core::inverse::InverseIterationControl coreControl = makeInverseControl(
+      control, InverseDesignPhase::fullInverseIteration, std::nullopt, true);
+  session::SessionComposition candidate = impl_->composition;
+  session::MdesExecuteResult executed;
+  try {
+    executed = session::executeMdesDesign(candidate, &coreControl);
+  } catch (const std::exception&) {
+    return Result<FullInverseDesignResult>::fail(callbackFailureError());
+  } catch (...) {
+    return Result<FullInverseDesignResult>::fail(callbackFailureError());
+  }
+  switch (executed.status) {
+    case session::MdesExecuteStatus::ok:
+      break;
+    case session::MdesExecuteStatus::cancelled:
+      return Result<FullInverseDesignResult>::fail(cancellationError());
+    case session::MdesExecuteStatus::notInitialized:
+      return Result<FullInverseDesignResult>::fail(
+          makeError(ErrorCategory::invalidState, "fullInverse.notInitialized",
+                    executed.message));
+    case session::MdesExecuteStatus::coreError:
+      return Result<FullInverseDesignResult>::fail(
+          makeError(ErrorCategory::numericalFailure,
+                    "fullInverse.numericalFailure", executed.message));
   }
   Result<geometry::AirfoilGeometry> geometry = geometryFromBuffer(candidate);
   if (geometry.isErr()) {

@@ -846,6 +846,7 @@ QdesCoreStatus handleQdesCore(session::SessionComposition& session,
           case session::QdesExecuteStatus::targetNotMarked:
           case session::QdesExecuteStatus::notInitialized:
           case session::QdesExecuteStatus::coreError:
+          case session::QdesExecuteStatus::cancelled:
             break;
         }
       }

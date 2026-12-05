@@ -765,6 +765,7 @@ struct xfoil::FullInverseDiagnostics {
 };
 
 struct xfoil::MixedInverseDiagnostics {
+  std::size_t iterations{};
   xfoil::InverseConvergenceStatus status{
       xfoil::InverseConvergenceStatus::notRun};
 };
@@ -782,16 +783,55 @@ struct xfoil::MixedInverseDesignResult {
 
 `FullInverseDiagnostics::iterations` is the number of executed MAPGEN
 iterations; `maxCoefficientIncrement` is the final recorded maximum coefficient
-increment. Full Inverse and Mixed Inverse do not share a comparable residual,
-so the diagnostics are separate: the current Mixed Inverse kernel returns
-convergence but neither an executed-iteration count nor a comparable residual,
-and no placeholder value is invented. Cancellation is introduced with a later
-slice and is not modelled in `InverseConvergenceStatus`.
+increment. `MixedInverseDiagnostics::iterations` is the number of fully
+completed MIXED iterations (zero when cancelled before the first completed
+iteration). Full Inverse and Mixed Inverse do not share a comparable residual,
+so only the Full Inverse carries one; no placeholder MIXED residual is
+invented. Cancellation is reported as a structured cancellation error, not as
+an `InverseConvergenceStatus` value.
 
 The result values own their geometry and diagnostics. A result may exist for a
 `notConverged` run; the status is carried in the diagnostics. A result contains
 no panel geometry, no analysis configuration, no comparison polars, no
 workspace or session reference and no file I/O.
+
+Inverse iteration progress and cancellation control:
+
+```cpp
+enum class xfoil::InverseDesignPhase {
+  fullInverseIteration,
+  mixedInverseIteration
+};
+
+struct xfoil::InverseIterationProgress {
+  xfoil::InverseDesignPhase phase{
+      xfoil::InverseDesignPhase::fullInverseIteration};
+  std::size_t iteration{};
+  std::optional<std::size_t> iterationLimit;
+  std::optional<double> residual;
+  xfoil::InverseConvergenceStatus status{
+      xfoil::InverseConvergenceStatus::notRun};
+};
+
+using xfoil::InverseProgressCallback =
+    std::function<void(const xfoil::InverseIterationProgress&)>;
+
+struct xfoil::InverseExecutionControl {
+  const xfoil::CancellationToken* cancellation{nullptr};
+  xfoil::InverseProgressCallback progress;
+};
+```
+
+`iteration` is the 1-based index of the fully completed iteration.
+`iterationLimit` is present only when the caller explicitly supplied a limit
+(the Mixed Inverse `maxIterations`); the Full Inverse MAPGEN limit is fixed and
+is not reported as a caller limit. `residual` is the canonical Full Inverse
+`dcnMax` and is absent for the Mixed Inverse. `status` is `converged` only for
+the iteration that reached the convergence criterion. There is no percentage
+and no global total-progress promise. The callback runs synchronously on the
+executing thread, must not re-enter the workspace, and exceptions are converted
+to the existing `progress.callbackFailure` error at the public boundary. The
+`CancellationToken` is non-owning and must stay alive for the synchronous call.
 
 The data models are owning values, are independent of Qt and the session and
 core layers, and perform no file, console or GUI I/O. This slice introduces no
@@ -938,6 +978,33 @@ not-converged run both produce a result; the convergence status is carried in
 the diagnostics. No PANE, re-paneling, analysis start or host transfer occurs.
 If the core does not produce a complete geometry, the call fails and the
 previous workspace state is kept.
+
+Cancellable execution:
+
+```cpp
+xfoil::Result<xfoil::FullInverseDesignResult> execute(
+    const xfoil::InverseExecutionControl& control);
+xfoil::Result<xfoil::FullInverseDesignResult> perturbAndExecute(
+    std::size_t modeIndex, double realIncrement, double imaginaryIncrement,
+    const xfoil::InverseExecutionControl& control);
+```
+
+The cancellable form preserves the existing synchronous methods (an empty
+control is equivalent to them). Cancellation is checked before the first
+iteration, between fully completed MAPGEN iterations and immediately before the
+final workspace commit; it is never checked in the middle of a linear solve or
+matrix update. A cancelled call returns the structured
+`ErrorCategory::cancelled` / `analysis.cancelled` error and leaves the complete
+workspace unchanged (source, design definition, mapping state, result,
+diagnostics, checkpoint and dirty state). Cancellation is distinct from
+non-convergence: a complete non-converged run still commits its result.
+Progress is reported after each completed iteration with
+`InverseDesignPhase::fullInverseIteration`, the iteration index, the `dcnMax`
+residual and the convergence state; `iterationLimit` is absent because the
+MAPGEN limit is fixed. For `perturbAndExecute`, cancellation before the first
+iteration also discards the perturbation; the PERT TE-gap Newton consumes
+cancellation only, so progress events stay monotonic and describe the final
+MAPGEN pass.
 
 Dirty and checkpoint:
 
@@ -1093,6 +1160,26 @@ diagnostics. A complete not-converged result updates the working geometry and
 records the restore point; a structural or numerical failure commits nothing.
 No PANE, re-paneling, analysis start or host transfer occurs.
 
+Cancellable execution:
+
+```cpp
+xfoil::Result<xfoil::MixedInverseDesignResult> execute(
+    std::size_t maxIterations, const xfoil::InverseExecutionControl& control);
+```
+
+The cancellable form preserves the existing synchronous method. Cancellation is
+checked before the first iteration, between fully completed MIXED iterations
+and immediately before the final workspace commit. A cancelled call returns the
+structured `ErrorCategory::cancelled` / `analysis.cancelled` error and leaves
+the complete workspace unchanged, including any existing result and one-step
+restore point. Cancellation is not non-convergence: a complete non-converged
+run still commits its result and records the restore point. Progress is
+reported after each completed iteration with
+`InverseDesignPhase::mixedInverseIteration`, the iteration index, the explicit
+`maxIterations` limit and no residual (MIXED has no comparable residual).
+`MixedInverseDiagnostics::iterations` reports the number of fully completed
+iterations.
+
 `restoreBeforeLastExecute` restores the working geometry to the state directly
 before the last successful execute. The target distribution and segment are
 retained (historical REST); the result and diagnostics are removed and the
@@ -1134,8 +1221,9 @@ prefix (for example `mixedInverse.noGeometry`, `mixedInverse.invalidGeometry`,
 
 The workspace performs no file, console or GUI I/O, depends on no Qt type and
 uses no global mutable state. It exposes no Jacobian/matrix arrays, qdof/psio,
-session state or file paths. No cancellation, progress, widget, worker or host
-transfer is part of this type. Unlike the Full Inverse workspace, this
+session state or file paths. Cancellation and progress are exposed only through
+the cancellable execution overload; no widget, worker or host transfer is part
+of this type. Unlike the Full Inverse workspace, this
 workspace holds exactly one target distribution and has no circle-mapping
 `Cn`/QSPCIR semantics; unlike a GUI editor, it exposes no cursor interaction.
 No Analysis-Cp-to-Qspec conversion is part of this type.

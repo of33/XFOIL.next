@@ -329,6 +329,8 @@ TEST(unit, MixedInverseWorkspaceExecuteConverged) {
         xfoil::InverseConvergenceStatus::converged);
   CHECK(workspace.diagnostics().status ==
         executed.value().diagnostics.status);
+  CHECK_EQ(workspace.diagnostics().iterations,
+           executed.value().diagnostics.iterations);
 }
 
 TEST(unit, MixedInverseWorkspaceExecuteNotConverged) {

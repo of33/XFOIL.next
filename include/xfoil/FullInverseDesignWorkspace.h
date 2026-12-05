@@ -207,12 +207,32 @@ class XFOIL_API FullInverseDesignWorkspace {
   Result<FullInverseDesignResult> perturbAndExecute(
       std::size_t modeIndex, double realIncrement, double imaginaryIncrement);
 
+  // Cancellable PERT + execution. Cancellation is checked before the first
+  // iteration, between completed iterations and before the final commit; a
+  // cancelled call leaves the complete workspace unchanged and returns the
+  // structured cancellation error. Progress is reported after each completed
+  // MAPGEN iteration.
+  [[nodiscard]]
+  Result<FullInverseDesignResult> perturbAndExecute(
+      std::size_t modeIndex, double realIncrement, double imaginaryIncrement,
+      const InverseExecutionControl& control);
+
   // Historical EXEC: runs MAPGEN on a candidate state, owns the generated
   // buffer geometry as the result and stores it. A converged and a complete
   // not-converged run both produce a result; the status is carried in the
   // diagnostics. No PANE, re-paneling, analysis start or host transfer occurs.
   [[nodiscard]]
   Result<FullInverseDesignResult> execute();
+
+  // Cancellable EXEC. Cancellation is checked before the first iteration,
+  // between completed MAPGEN iterations and before the final commit; a
+  // cancelled call leaves the complete workspace unchanged and returns the
+  // structured cancellation error. Progress is reported after each completed
+  // MAPGEN iteration (iteration, dcnMax residual, convergence state); the fixed
+  // MAPGEN limit is not reported as a caller limit.
+  [[nodiscard]]
+  Result<FullInverseDesignResult> execute(
+      const InverseExecutionControl& control);
 
   // Records the complete current dirty-relevant state as the clean checkpoint.
   // Source, design definition and result are unchanged.

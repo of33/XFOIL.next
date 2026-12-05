@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <limits>
 #include <numbers>
 #include <optional>
@@ -59,6 +60,53 @@ constexpr std::size_t kMaxPanelCount = 595;
 Error makeError(ErrorCategory category, std::string code, std::string message) {
   return Error::make(category, std::move(code), std::move(message),
                      "mixedInverse");
+}
+
+Error cancellationError() {
+  return Error::make(ErrorCategory::cancelled, "analysis.cancelled",
+                     "The inverse design operation was cancelled", "inverse");
+}
+
+Error callbackFailureError() {
+  return Error::make(ErrorCategory::invalidArgument,
+                     "progress.callbackFailure",
+                     "The progress callback failed", "progress");
+}
+
+bool cancelRequested(const InverseExecutionControl& control) {
+  return control.cancellation != nullptr &&
+         control.cancellation->isCancellationRequested();
+}
+
+core::inverse::InverseIterationControl makeInverseControl(
+    const InverseExecutionControl& control, InverseDesignPhase phase,
+    std::optional<std::size_t> iterationLimit, bool hasResidual) {
+  core::inverse::InverseIterationControl coreControl;
+  if (control.cancellation != nullptr) {
+    const CancellationToken* token = control.cancellation;
+    coreControl.cancelled = [token]() {
+      return token->isCancellationRequested();
+    };
+  }
+  if (control.progress) {
+    const InverseProgressCallback callback = control.progress;
+    coreControl.onIteration =
+        [callback, phase, iterationLimit, hasResidual](
+            const core::inverse::InverseIterationEvent& event) {
+          InverseIterationProgress progress;
+          progress.phase = phase;
+          progress.iteration = static_cast<std::size_t>(event.iteration);
+          progress.iterationLimit = iterationLimit;
+          if (hasResidual) {
+            progress.residual = event.residual;
+          }
+          progress.status =
+              event.converged ? InverseConvergenceStatus::converged
+                              : InverseConvergenceStatus::notConverged;
+          callback(progress);
+        };
+  }
+  return coreControl;
 }
 
 Result<void> failVoid(ErrorCategory category, std::string code,
@@ -648,10 +696,18 @@ Result<void> MixedInverseDesignWorkspace::setEndpointCurvatureConstraint(
 
 Result<MixedInverseDesignResult> MixedInverseDesignWorkspace::execute(
     std::size_t maxIterations) {
+  return execute(maxIterations, InverseExecutionControl{});
+}
+
+Result<MixedInverseDesignResult> MixedInverseDesignWorkspace::execute(
+    std::size_t maxIterations, const InverseExecutionControl& control) {
   if (!impl_->hasSource) {
     return Result<MixedInverseDesignResult>::fail(
         makeError(ErrorCategory::invalidState, "mixedInverse.noGeometry",
                   "No geometry has been adopted"));
+  }
+  if (cancelRequested(control)) {
+    return Result<MixedInverseDesignResult>::fail(cancellationError());
   }
   if (!impl_->composition.inverse.shared.target.liqset) {
     return Result<MixedInverseDesignResult>::fail(
@@ -665,13 +721,23 @@ Result<MixedInverseDesignResult> MixedInverseDesignWorkspace::execute(
                   "mixedInverse.capacityExceeded",
                   "Iteration limit exceeds the supported maximum"));
   }
+  const core::inverse::InverseIterationControl coreControl = makeInverseControl(
+      control, InverseDesignPhase::mixedInverseIteration, maxIterations, false);
   session::SessionComposition candidate = impl_->composition;
-  const session::QdesExecuteResult executed =
-      session::executeQdesMixedDesign(candidate,
-                                      static_cast<int>(maxIterations));
+  session::QdesExecuteResult executed;
+  try {
+    executed = session::executeQdesMixedDesign(
+        candidate, static_cast<int>(maxIterations), &coreControl);
+  } catch (const std::exception&) {
+    return Result<MixedInverseDesignResult>::fail(callbackFailureError());
+  } catch (...) {
+    return Result<MixedInverseDesignResult>::fail(callbackFailureError());
+  }
   switch (executed.status) {
     case session::QdesExecuteStatus::ok:
       break;
+    case session::QdesExecuteStatus::cancelled:
+      return Result<MixedInverseDesignResult>::fail(cancellationError());
     case session::QdesExecuteStatus::targetNotMarked:
       return Result<MixedInverseDesignResult>::fail(
           makeError(ErrorCategory::invalidState,
@@ -698,6 +764,7 @@ Result<MixedInverseDesignResult> MixedInverseDesignWorkspace::execute(
   }
   MixedInverseDesignResult result;
   result.geometry = std::move(geometry.value());
+  result.diagnostics.iterations = executed.iterations;
   result.diagnostics.status =
       executed.converged ? InverseConvergenceStatus::converged
                          : InverseConvergenceStatus::notConverged;

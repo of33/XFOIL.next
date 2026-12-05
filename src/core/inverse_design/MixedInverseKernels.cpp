@@ -74,7 +74,8 @@ void gamLin(std::span<double> q, std::size_t row, std::size_t col, double coef,
   }
 }
 
-Status mixedInverse(MixedInverseState& st, int niterq) {
+Status mixedInverse(MixedInverseState& st, int niterq,
+                    const InverseIterationControl* control) {
   const int n = st.n;
   // Complete precondition check before each mutation.
   if (n < 1 || static_cast<int>(st.x.size()) != n ||
@@ -140,10 +141,23 @@ Status mixedInverse(MixedInverseState& st, int niterq) {
                 st.qdof2 * st.qf2[i] + st.qdof3 * st.qf3[i];
   }
 
+  const auto cancelled = [control]() {
+    return control != nullptr && control->cancelled && control->cancelled();
+  };
+  if (cancelled()) {
+    return Status::fail(
+        Error::make(ErrorCode::cancelled, "MixedInverse: cancelled"));
+  }
+  st.iterations = 0;
+
   std::vector<double> q(sys * sys, 0.0);
   std::vector<double> dq(sys, 0.0);
 
   for (int iter = 0; iter < niterq; ++iter) {
+    if (cancelled()) {
+      return Status::fail(
+          Error::make(ErrorCode::cancelled, "MixedInverse: cancelled"));
+    }
     std::fill(q.begin(), q.end(), 0.0);
     std::fill(dq.begin(), dq.end(), 0.0);
 
@@ -315,7 +329,14 @@ Status mixedInverse(MixedInverseState& st, int niterq) {
     st.ante = teg.ante;
     st.aste = teg.aste;
 
-    if (std::abs(dnmax) < 5.0e-5 && std::abs(dgmax) < 5.0e-4) {
+    const bool converged =
+        std::abs(dnmax) < 5.0e-5 && std::abs(dgmax) < 5.0e-4;
+    st.iterations = iter + 1;
+    if (control != nullptr && control->onIteration) {
+      control->onIteration(
+          InverseIterationEvent{iter + 1, false, 0.0, converged});
+    }
+    if (converged) {
       st.converged = true;
       return Status::ok();
     }

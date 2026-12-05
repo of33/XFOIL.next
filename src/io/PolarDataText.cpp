@@ -67,6 +67,9 @@ Error coreError(const core::Error& error) {
     case core::ErrorCode::unavailable:
       category = ErrorCategory::unsupported;
       break;
+    case core::ErrorCode::cancelled:
+      category = ErrorCategory::cancelled;
+      break;
     case core::ErrorCode::invalidArgument:
     case core::ErrorCode::outOfRange:
       category = ErrorCategory::invalidArgument;

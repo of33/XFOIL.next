@@ -105,6 +105,9 @@ Error coreError(const core::Error& error) {
       return makeError(ErrorCategory::nonConvergence,
                        "geometryDesign.nonConvergence",
                        "The geometry operation did not converge.");
+    case core::ErrorCode::cancelled:
+      return makeError(ErrorCategory::cancelled, "analysis.cancelled",
+                       "The operation was cancelled.");
     case core::ErrorCode::ioError:
     case core::ErrorCode::unavailable:
       return makeError(ErrorCategory::internal, "geometryDesign.internal",

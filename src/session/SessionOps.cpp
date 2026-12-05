@@ -5234,7 +5234,9 @@ bool qdesToggleCpxxConstraint(SessionComposition& session) {
 
 // ---: commit and boundary contracts ----------------------------
 
-MdesExecuteResult executeMdesDesign(SessionComposition& session) {
+MdesExecuteResult executeMdesDesign(
+    SessionComposition& session,
+    const core::inverse::InverseIterationControl* control) {
   MdesExecuteResult result;
   auto& inv = session.inverse;
   if (!session.paneling.panelingValid ||
@@ -5251,10 +5253,20 @@ MdesExecuteResult executeMdesDesign(SessionComposition& session) {
   std::vector<double> x;
   std::vector<double> y;
   const auto st = core::inverse::mapGenerate(circle, inv.shared.ffilt, x, y,
-                                             &result.mapgen);
+                                             &result.mapgen, control);
   if (st.isErr()) {
+    if (st.error().code == core::ErrorCode::cancelled) {
+      result.status = MdesExecuteStatus::cancelled;
+      result.message = "MAPGEN: cancelled";
+      return result;
+    }
     result.status = MdesExecuteStatus::coreError;
     result.message = "MAPGEN: core error";
+    return result;
+  }
+  if (control != nullptr && control->cancelled && control->cancelled()) {
+    result.status = MdesExecuteStatus::cancelled;
+    result.message = "MAPGEN: cancelled before commit";
     return result;
   }
   // Commit: exclusively buffer (XB/YB/SB/XBP/YBP, NB=NC) and
@@ -5311,7 +5323,8 @@ SessionOperationStatus mdesPerturbPrepareCoefficients(
 }
 
 MdesPerturbResult mdesPerturbCoefficientAndExecute(
-    SessionComposition& session, int m, double dcnr, double dcni) {
+    SessionComposition& session, int m, double dcnr, double dcni,
+    const core::inverse::InverseIterationControl* control) {
   MdesPerturbResult result;
   auto& inv = session.inverse;
   if (!session.paneling.panelingValid ||
@@ -5337,9 +5350,24 @@ MdesPerturbResult mdesPerturbCoefficientAndExecute(
   // continue through the EXEC path with a renewed MAPGEN (COMAND='EXEC').
   std::vector<double> px;
   std::vector<double> py;
+  // The PERT TE-gap Newton runs first and is not separately exposed as a
+  // sub-phase: it consumes cancellation only, while the final MAPGEN reports
+  // progress. This keeps iteration events monotonic.
+  core::inverse::InverseIterationControl newtonControl;
+  if (control != nullptr) {
+    newtonControl.cancelled = control->cancelled;
+  }
+  const core::inverse::InverseIterationControl* newtonPtr =
+      control != nullptr ? &newtonControl : nullptr;
   const auto stMap = core::inverse::mapGenerate(circle, inv.shared.ffilt, px,
-                                                py, &result.newton);
+                                                py, &result.newton, newtonPtr);
   if (stMap.isErr()) {
+    if (stMap.error().code == core::ErrorCode::cancelled) {
+      // Cancellation discards the perturbation; no partial commit.
+      result.status = MdesPerturbStatus::cancelled;
+      result.message = "PERT: cancelled";
+      return result;
+    }
     // CN perturbation stays canonically preserved (no rollback).
     inv.shared.circle = std::move(circle);
     result.coefficientPerturbed = true;
@@ -5360,7 +5388,7 @@ MdesPerturbResult mdesPerturbCoefficientAndExecute(
     }
   }
   result.coefficientPerturbed = true;
-  result.execute = executeMdesDesign(session);
+  result.execute = executeMdesDesign(session, control);
   switch (result.execute.status) {
     case MdesExecuteStatus::ok:
       result.status = MdesPerturbStatus::ok;
@@ -5373,12 +5401,17 @@ MdesPerturbResult mdesPerturbCoefficientAndExecute(
       result.status = MdesPerturbStatus::notInitialized;
       result.message = result.execute.message;
       break;
+    case MdesExecuteStatus::cancelled:
+      result.status = MdesPerturbStatus::cancelled;
+      result.message = result.execute.message;
+      break;
   }
   return result;
 }
 
-QdesExecuteResult executeQdesMixedDesign(SessionComposition& session,
-                                         int niterq) {
+QdesExecuteResult executeQdesMixedDesign(
+    SessionComposition& session, int niterq,
+    const core::inverse::InverseIterationControl* control) {
   QdesExecuteResult result;
   auto& inv = session.inverse;
   const auto& panel = session.paneling.panel;
@@ -5463,11 +5496,21 @@ QdesExecuteResult executeQdesMixedDesign(SessionComposition& session,
   ms.qdof1 = inv.shared.qdof1;
   ms.qdof2 = inv.shared.qdof2;
   ms.qdof3 = inv.shared.qdof3;
-  const auto st = core::inverse::mixedInverse(ms, niterq);
+  const auto st = core::inverse::mixedInverse(ms, niterq, control);
   if (st.isErr()) {
+    if (st.error().code == core::ErrorCode::cancelled) {
+      result.status = QdesExecuteStatus::cancelled;
+      result.message = "MIXED: cancelled";
+      return result;
+    }
     // kernel error: no partial commit (Fortran crash path controlled).
     result.status = QdesExecuteStatus::coreError;
     result.message = std::string("MIXED: ") + st.error().message;
+    return result;
+  }
+  if (control != nullptr && control->cancelled && control->cancelled()) {
+    result.status = QdesExecuteStatus::cancelled;
+    result.message = "MIXED: cancelled before commit";
     return result;
   }
   // Save Current->Buffer (xqdes.f 431-439): buffer = old contour, NB=N.
@@ -5550,6 +5593,7 @@ QdesExecuteResult executeQdesMixedDesign(SessionComposition& session,
         MappingCoordinateValidity::staleAfterPanelChange;
   }
   result.converged = ms.converged;
+  result.iterations = static_cast<std::size_t>(ms.iterations);
   result.panelPointCount = session.paneling.panel.x.size();
   result.status = QdesExecuteStatus::ok;
   return result;

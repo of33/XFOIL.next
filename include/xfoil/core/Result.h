@@ -53,6 +53,7 @@ enum class ErrorCode {
   nonConvergence,
   ioError,
   unavailable,
+  cancelled,
 };
 
 // Structured, value-semantic error object.

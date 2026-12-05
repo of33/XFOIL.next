@@ -61,6 +61,7 @@
 #include "xfoil/AnalysisResult.h"
 #include "xfoil/CancellationToken.h"
 #include "xfoil/SessionTypes.h"
+#include "xfoil/core/inverse/IterationControl.h"
 #include "xfoil/Types.h"
 #include "xfoil/core/Result.h"
 #include "xfoil/core/boundary_layer/Coupling.h"
@@ -1588,6 +1589,7 @@ enum class MdesExecuteStatus {
   ok,
   notInitialized,  // circle-grid/QSPEC binding missing
   coreError,
+  cancelled,
 };
 struct MdesExecuteResult {
   MdesExecuteStatus status{MdesExecuteStatus::notInitialized};
@@ -1611,13 +1613,16 @@ struct MdesExecuteResult {
 // GEOPAR buffer metrics). The current panel contour and the
 // analysis state remain canonically unchanged (text 1300 points to
 // PANE); LGSAME=false. Error without partial mutation.
-MdesExecuteResult executeMdesDesign(SessionComposition& session);
+MdesExecuteResult executeMdesDesign(
+    SessionComposition& session,
+    const core::inverse::InverseIterationControl* control = nullptr);
 
 enum class MdesPerturbStatus {
   ok,             // Perturbation + subsequent EXEC (COMAND='EXEC')
   notInitialized,
   invalidIndex,   // M outside 1..MC (Fortran READ guard 1<=M<=NC)
   coreError,
+  cancelled,
 };
 struct MdesPerturbResult {
   MdesPerturbStatus status{MdesPerturbStatus::notInitialized};
@@ -1641,9 +1646,9 @@ struct MdesPerturbResult {
 // MAPGEN Newton, NCN=1, source evidenced: MAPGEN's identity pre-fill
 // is overwritten by the TE-gap block before CGAUSS), afterwards
 // necessarily the same MDES EXEC path.
-MdesPerturbResult mdesPerturbCoefficientAndExecute(SessionComposition& session,
-                                                   int m, double dcnr,
-                                                   double dcni);
+MdesPerturbResult mdesPerturbCoefficientAndExecute(
+    SessionComposition& session, int m, double dcnr, double dcni,
+    const core::inverse::InverseIterationControl* control = nullptr);
 
 // PERT (xmdes.f PERT routine start): CNCALC(QSPEC(1,1),
 //.FALSE.) on the shared circle state (confirmed core kernel
@@ -1658,6 +1663,7 @@ enum class QdesExecuteStatus {
   stagnationInTarget,// xqdes.f 416-427: segment contains stagnation point
   notInitialized,
   coreError,
+  cancelled,
 };
 struct QdesExecuteResult {
   QdesExecuteStatus status{QdesExecuteStatus::notInitialized};
@@ -1665,6 +1671,9 @@ struct QdesExecuteResult {
   // commits the contour regardless (text branch 'Not quite
   // converged'); only a core error prevents the commit.
   bool converged{false};
+  // Number of fully completed MIXED iterations (0 when cancelled before the
+  // first completed iteration).
+  std::size_t iterations{0};
   std::size_t panelPointCount{0};
   std::string message;
   [[nodiscard]] bool isOk() const {
@@ -1678,8 +1687,9 @@ struct QdesExecuteResult {
 // abcopy kernel; commit the new current contour; invalidations
 // according to xqdes.f 494-503 (LSCINI=false, LBLINI stays); QGAMM/SSPEC/
 // NSP re-capture; LQSPEC/LIQSET/IQ1/IQ2 are retained.
-QdesExecuteResult executeQdesMixedDesign(SessionComposition& session,
-                                         int niterq);
+QdesExecuteResult executeQdesMixedDesign(
+    SessionComposition& session, int niterq,
+    const core::inverse::InverseIterationControl* control = nullptr);
 
 enum class QdesRestoreStatus {
   ok,

@@ -35,8 +35,11 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
+#include <optional>
 #include <vector>
 
+#include "xfoil/CancellationToken.h"
 #include "xfoil/geometry/AirfoilGeometry.h"
 
 namespace xfoil {
@@ -118,13 +121,51 @@ struct InverseDistributionSnapshot {
   InverseTargetDistribution current;
 };
 
-// Inverse convergence state. Cancellation is introduced with the later
-// cancellation slice and is intentionally not modelled here; no progress or
-// percentage semantics are part of the status.
+// Inverse convergence state. Cancellation is reported as a structured
+// cancellation error, not as an enum value; there is no cancelled state here.
+// No progress or percentage semantics are part of the status.
 enum class InverseConvergenceStatus {
   notRun,
   converged,
   notConverged
+};
+
+// Which inverse solver produced an iteration observation.
+enum class InverseDesignPhase {
+  fullInverseIteration,
+  mixedInverseIteration
+};
+
+// One owning iteration observation of a running inverse solve.
+//
+// iteration is the 1-based index of the fully completed iteration.
+// iterationLimit is present only when the caller explicitly supplied a limit
+// (the Mixed Inverse maxIterations); the Full Inverse MAPGEN limit is fixed and
+// is not reported as a caller limit. residual is present only when the kernel
+// has a canonical residual (Full Inverse dcnMax); it is absent for the Mixed
+// Inverse, which has no comparable residual. status is converged only for the
+// iteration that reached the convergence criterion. There is no percentage and
+// no global total-progress promise.
+struct InverseIterationProgress {
+  InverseDesignPhase phase{InverseDesignPhase::fullInverseIteration};
+  std::size_t iteration{};
+  std::optional<std::size_t> iterationLimit;
+  std::optional<double> residual;
+  InverseConvergenceStatus status{InverseConvergenceStatus::notRun};
+};
+
+// Optional synchronous inverse progress callback. It runs on the executing
+// thread and must not re-enter the workspace.
+using InverseProgressCallback =
+    std::function<void(const InverseIterationProgress&)>;
+
+// Optional execution control for the cancellable inverse calls. The
+// cancellation token is non-owning and must stay alive for the synchronous
+// call. Both members may be empty, which preserves the existing synchronous
+// behavior.
+struct InverseExecutionControl {
+  const CancellationToken* cancellation{nullptr};
+  InverseProgressCallback progress;
 };
 
 // Full Inverse (MDES) diagnostics. iterations is the number of executed
@@ -139,11 +180,12 @@ struct FullInverseDiagnostics {
   InverseConvergenceStatus status{InverseConvergenceStatus::notRun};
 };
 
-// Mixed Inverse (QDES) diagnostics. Only the convergence result is modelled
-// because the current mixed-inverse kernel returns convergence without an
-// executed-iteration count or a comparable residual. No placeholder value is
-// invented.
+// Mixed Inverse (QDES) diagnostics. iterations is the number of fully
+// completed MIXED iterations (zero when cancelled before the first completed
+// iteration). There is no comparable residual, so no residual field exists and
+// no placeholder value is invented.
 struct MixedInverseDiagnostics {
+  std::size_t iterations{};
   InverseConvergenceStatus status{InverseConvergenceStatus::notRun};
 };
 

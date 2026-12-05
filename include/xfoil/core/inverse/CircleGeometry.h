@@ -47,6 +47,7 @@
 
 #include "xfoil/core/Result.h"
 #include "xfoil/core/inverse/CircleKernels.h"
+#include "xfoil/core/inverse/IterationControl.h"
 
 namespace xfoil::core::inverse {
 
@@ -196,7 +197,8 @@ struct MapgenDiagnostics {
 };
 Status mapGenerate(CircleMappingState& state, double ffilt,
                    std::vector<double>& x, std::vector<double>& y,
-                   MapgenDiagnostics* diag = nullptr);
+                   MapgenDiagnostics* diag = nullptr,
+                   const InverseIterationControl* control = nullptr);
 
 // Fortran: SUBROUTINE PERT(QSPEC) — numerical sub-kernel.
 // PERT (xmdes.f 1655) = CNCALC(QSPEC) + rotation offset +

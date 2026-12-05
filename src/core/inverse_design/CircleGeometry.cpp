@@ -770,7 +770,8 @@ Result<SpeedIntegrateResult> qspIntegrate(const CircleMappingState& state,
 
 Status mapGenerate(CircleMappingState& state, double ffilt,
                    std::vector<double>& x, std::vector<double>& y,
-                   MapgenDiagnostics* diag) {
+                   MapgenDiagnostics* diag,
+                   const InverseIterationControl* control) {
   (void)ffilt;  // CNFILT is commented out in the canonical MAPGEN.
   const int nc = state.grid.nc;
   const int mct = state.grid.mct;
@@ -783,6 +784,14 @@ Status mapGenerate(CircleMappingState& state, double ffilt,
       static_cast<int>(state.ycold.size()) != nc) {
     return Status::fail(
         Error::make(ErrorCode::sizeMismatch, "MAPGEN: size conflict"));
+  }
+
+  const auto cancelled = [control]() {
+    return control != nullptr && control->cancelled && control->cancelled();
+  };
+  if (cancelled()) {
+    return Status::fail(
+        Error::make(ErrorCode::cancelled, "MAPGEN: cancelled"));
   }
 
   const double pi = state.grid.pi;
@@ -814,6 +823,10 @@ Status mapGenerate(CircleMappingState& state, double ffilt,
   std::vector<std::complex<double>> qq(static_cast<std::size_t>(ncn * ncn));
   std::vector<std::complex<double>> dcn(static_cast<std::size_t>(ncn));
   for (int iter = 1; iter <= 10; ++iter) {
+    if (cancelled()) {
+      return Status::fail(
+          Error::make(ErrorCode::cancelled, "MAPGEN: cancelled"));
+    }
     for (int m = 1; m <= ncn; ++m) {
       for (int l = 1; l <= ncn; ++l) {
         qq[static_cast<std::size_t>((m - 1) * ncn + (l - 1))] =
@@ -851,12 +864,17 @@ Status mapGenerate(CircleMappingState& state, double ffilt,
     if (st.isErr()) {
       return st;
     }
+    const bool converged = dcnmax <= 5.0e-5;
     if (diag != nullptr) {
       MapgenIterationRecord rec{iter, dcnmax, false};
       rec.lefindFailed = iterLefindFailed;
       diag->iterations.push_back(rec);
     }
-    if (dcnmax <= 5.0e-5) {
+    if (control != nullptr && control->onIteration) {
+      control->onIteration(
+          InverseIterationEvent{iter, true, dcnmax, converged});
+    }
+    if (converged) {
       if (diag != nullptr) {
         diag->converged = true;
       }

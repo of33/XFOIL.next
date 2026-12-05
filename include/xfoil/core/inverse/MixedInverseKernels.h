@@ -45,6 +45,7 @@
 
 #include "xfoil/core/Limits.h"
 #include "xfoil/core/Result.h"
+#include "xfoil/core/inverse/IterationControl.h"
 
 namespace xfoil::core::inverse {
 
@@ -78,6 +79,9 @@ struct MixedInverseState {
   // non-convergence only as text ('Not quite converged. Can EXEC again');
   // the core sets this flag instead of text output (controlled, no error).
   bool converged{false};
+  // Number of fully completed Newton iterations of the last mixedInverse
+  // call. Zero for a call cancelled before the first completed iteration.
+  int iterations{0};
 };
 
 // Fortran: SUBROUTINE GAMLIN(I,J,COEF)
@@ -91,7 +95,11 @@ void gamLin(std::span<double> q, std::size_t row, std::size_t col, double coef,
 // Fortran: SUBROUTINE MIXED(KQSP,NITERQ)
 // Runs the Newton iterations on the current contour and updates
 // x/y/s/gam/psio/qdof0..3 in the state. niterq is the maximum iteration count.
-Status mixedInverse(MixedInverseState& state, int niterq);
+// Cancellation is checked only before the first iteration and between fully
+// completed iterations; iteration progress is reported after each completed
+// iteration.
+Status mixedInverse(MixedInverseState& state, int niterq,
+                    const InverseIterationControl* control = nullptr);
 
 }  // namespace xfoil::core::inverse
 

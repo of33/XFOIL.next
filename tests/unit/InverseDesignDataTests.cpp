@@ -187,7 +187,10 @@ TEST(unit, InverseDiagnosticsCarryModeSpecificFields) {
   CHECK_EQ(full.maxCoefficientIncrement, 1.5e-5);
 
   xfoil::MixedInverseDiagnostics mixed;
+  CHECK_EQ(mixed.iterations, std::size_t{0});
+  mixed.iterations = 4;
   mixed.status = xfoil::InverseConvergenceStatus::notRun;
+  CHECK_EQ(mixed.iterations, std::size_t{4});
   CHECK(mixed.status == xfoil::InverseConvergenceStatus::notRun);
 }
 
