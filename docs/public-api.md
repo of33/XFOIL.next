@@ -45,6 +45,7 @@ xfoil/gui/GuiState.h              optional GUI workflow state values
 xfoil/gui/XFoilAnalysisWidget.h   optional Qt Analysis widget surface
 xfoil/gui/XFoilGeometryDesignWidget.h optional Qt GDES widget shell
 xfoil/gui/XFoilCamberDesignWidget.h optional Qt Camber Design widget
+xfoil/gui/XFoilInverseDesignWidget.h optional Qt Inverse Design widget
 xfoil/Limits.h                    canonical capacity constants (no API surface)
 ```
 
@@ -2074,6 +2075,59 @@ outside this slice. Construction, host integration, widget tutorials and
 file/dialog adapters remain outside the public library documentation. The
 library and session API above remains the supported non-GUI embedding
 surface.
+
+### `xfoil::gui::XFoilInverseDesignWidget` (INV-4)
+
+`xfoil::gui::XFoilInverseDesignWidget` is the optional embeddable Inverse
+Design shell for the public Full Inverse and Mixed Inverse workspaces:
+
+```cpp
+#include "xfoil/gui/XFoilInverseDesignWidget.h"
+
+xfoil::gui::XFoilInverseDesignWidget inverse;
+xfoil::gui::InverseDesignWorkflowSetup setup;
+setup.geometry = std::move(geometry);
+setup.paneling = options;
+setup.mixedInverseAlphaDegrees = 4.0;
+auto adopted = inverse.applySetup(std::move(setup));
+if (adopted.isErr()) { /* adopted.error() */ }
+```
+
+`InverseDesignWorkflowSetup` is an owning host value with the source
+`geometry`, `PanelingOptions` and the Mixed Inverse angle of attack in
+degrees. `applySetup()` adopts the setup atomically in one Full Inverse
+`Workspace` and one Mixed Inverse `Workspace`; if either adoption fails, the
+previous setup and all workspace state remain unchanged. The two workspaces
+are independent: a mode switch only changes the visible page, and never
+transfers a target, resets a workspace, changes a dirty state or prompts.
+
+`InverseDesignMode` is `fullInverse` or `mixedInverse`; Full Inverse is the
+initial mode. `currentMode()` and `setCurrentMode()` select the active page.
+`hasGeometry()` reports a committed setup. `fullInverseDirty()`,
+`mixedInverseDirty()` and `isDirty()` expose the active mode's dirty state.
+`activeOutputGeometry()` returns the active Full result geometry when one
+exists, otherwise the active source; for Mixed Inverse it returns the working
+geometry. `resetActiveModeToSource()` resets only the active workspace to its
+adopted source. `setShowSourceAirfoil()` and `showSourceAirfoil()` control only
+the view-only source overlay and never change a workspace, dirty state or
+target.
+
+The widget has no worker thread, session, file I/O, cancel/progress control,
+operation form or MainWindow tab. It presents two compact read-only mode pages
+with a shared layout: a workspace header (airfoil, centered point count and
+state, `Reset to source`, source overlay and the same Proportional / Maximum Y
+scale view option as Geometry Design), the source/working geometry on the
+left, and on the right the Q distribution above the
+`Target Q - Current Q` difference. The Q axes use
+normalized arc length `S/S(N)` and the incompressible target/current `Q`;
+they never present `Cp`, `Delta Cp`, `V/Vinf` or `1 - SSPEC`. Current is the
+blue curve and target the orange curve. The difference curve is drawn only
+when the target and current grids match exactly; otherwise the view reports
+`Target and current grids differ` and draws no difference. An optional Mixed
+Inverse target segment appears as a subtle zone in the Q and difference plots
+only. Empty states are `No airfoil loaded`, `No inverse data` and
+`No inverse result`. The two right-hand plots share only their x range; pan,
+wheel zoom and right-click fit use the shared plot interaction contract.
 
 ## Minimal example
 

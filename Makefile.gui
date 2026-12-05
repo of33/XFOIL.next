@@ -210,6 +210,8 @@ GUI_ARCHIVE_OBJS := \
 	$(GUI_OBJ_DIR)/moc_XFoilGeometryDesignWidget.o \
 	$(GUI_OBJ_DIR)/XFoilCamberDesignWidget.o \
 	$(GUI_OBJ_DIR)/moc_XFoilCamberDesignWidget.o \
+	$(GUI_OBJ_DIR)/XFoilInverseDesignWidget.o \
+	$(GUI_OBJ_DIR)/moc_XFoilInverseDesignWidget.o \
 	$(GUI_OBJ_DIR)/model/GuiDefinitionModel.o \
 	$(GUI_OBJ_DIR)/model/GuiPolarManager.o \
 	$(GUI_OBJ_DIR)/model/GuiResultSelectionModel.o \
@@ -227,6 +229,7 @@ GUI_ARCHIVE_OBJS := \
 	$(GUI_OBJ_DIR)/plots/GeometryDesignReportPlotView.o \
 	$(GUI_OBJ_DIR)/plots/CamberDistributionPlotView.o \
 	$(GUI_OBJ_DIR)/plots/CamberStagingPlotView.o \
+	$(GUI_OBJ_DIR)/plots/InversePlotView.o \
 	$(GUI_OBJ_DIR)/plots/GuiPointPresentation.o \
 	$(GUI_OBJ_DIR)/plots/InteractivePlotController.o \
 	$(GUI_OBJ_DIR)/plots/ResultPlotView.o \
@@ -274,6 +277,8 @@ GUI_TEST_OBJS := \
 	$(GUI_OBJ_DIR)/tests/XFoilGeometryDesignWidgetG5Tests.o \
 	$(GUI_OBJ_DIR)/tests/XFoilCamberDesignWidgetTests.o \
 	$(GUI_OBJ_DIR)/tests/XFoilCamberDesignWidgetOpsTests.o \
+	$(GUI_OBJ_DIR)/tests/XFoilInverseDesignWidgetTests.o \
+	$(GUI_OBJ_DIR)/tests/InversePlotViewTests.o \
 	$(GUI_OBJ_DIR)/tests/CamberPlotViewTests.o \
 	$(GUI_OBJ_DIR)/tests/CamberDraftDialogTests.o \
 	$(GUI_OBJ_DIR)/tests/app/GuiFileAdaptersTests.o \
@@ -390,6 +395,9 @@ $(GUI_GEN_DIR)/moc_XFoilGeometryDesignWidget.cpp: include/xfoil/gui/XFoilGeometr
 $(GUI_GEN_DIR)/moc_XFoilCamberDesignWidget.cpp: include/xfoil/gui/XFoilCamberDesignWidget.h | $(GUI_GEN_DIR) $(GUI_STAMP)
 	$(QT_MOC) $(GUI_MOC_FLAGS) $< -o $@
 
+$(GUI_GEN_DIR)/moc_XFoilInverseDesignWidget.cpp: include/xfoil/gui/XFoilInverseDesignWidget.h | $(GUI_GEN_DIR) $(GUI_STAMP)
+	$(QT_MOC) $(GUI_MOC_FLAGS) $< -o $@
+
 $(GUI_GEN_DIR)/moc_GuiGeometryDesignWorker.cpp: src/gui/worker/GuiGeometryDesignWorker.h | $(GUI_GEN_DIR) $(GUI_STAMP)
 	$(QT_MOC) $(GUI_MOC_FLAGS) $< -o $@
 
@@ -446,6 +454,16 @@ $(GUI_OBJ_DIR)/XFoilCamberDesignWidget.o: \
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
 
+$(GUI_OBJ_DIR)/XFoilInverseDesignWidget.o: \
+		src/gui/XFoilInverseDesignWidget.cpp \
+		include/xfoil/gui/XFoilInverseDesignWidget.h \
+		include/xfoil/FullInverseDesignWorkspace.h \
+		include/xfoil/MixedInverseDesignWorkspace.h \
+		src/gui/plots/GeometryDesignPlotView.h \
+		src/gui/plots/InversePlotView.h | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
+
 $(GUI_OBJ_DIR)/worker/GuiGeometryDesignWorker.o: \
 		src/gui/worker/GuiGeometryDesignWorker.cpp \
 		src/gui/worker/GuiGeometryDesignWorker.h | $(GUI_STAMP)
@@ -477,6 +495,10 @@ $(GUI_OBJ_DIR)/moc_XFoilGeometryDesignWidget.o: $(GUI_GEN_DIR)/moc_XFoilGeometry
 	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
 
 $(GUI_OBJ_DIR)/moc_XFoilCamberDesignWidget.o: $(GUI_GEN_DIR)/moc_XFoilCamberDesignWidget.cpp | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/moc_XFoilInverseDesignWidget.o: $(GUI_GEN_DIR)/moc_XFoilInverseDesignWidget.cpp | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
 
@@ -555,6 +577,13 @@ $(GUI_OBJ_DIR)/plots/CamberStagingPlotView.o: \
 		src/gui/plots/CamberStagingPlotView.cpp \
 		src/gui/plots/CamberStagingPlotView.h \
 		src/gui/plots/CamberPlotStyle.h \
+		src/gui/plots/InteractivePlotController.h | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/plots/InversePlotView.o: \
+		src/gui/plots/InversePlotView.cpp \
+		src/gui/plots/InversePlotView.h \
 		src/gui/plots/InteractivePlotController.h | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
@@ -762,6 +791,20 @@ $(GUI_OBJ_DIR)/tests/CamberPlotViewTests.o: \
 		src/gui/plots/CamberDistributionPlotView.h \
 		src/gui/plots/CamberStagingPlotView.h \
 		$(GUI_GEN_DIR)/CamberPlotViewTests.moc | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/tests/XFoilInverseDesignWidgetTests.o: \
+		tests/gui/XFoilInverseDesignWidgetTests.cpp \
+		include/xfoil/gui/XFoilInverseDesignWidget.h \
+		$(GUI_GEN_DIR)/XFoilInverseDesignWidgetTests.moc | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/tests/InversePlotViewTests.o: \
+		tests/gui/InversePlotViewTests.cpp \
+		src/gui/plots/InversePlotView.h \
+		$(GUI_GEN_DIR)/InversePlotViewTests.moc | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
 
