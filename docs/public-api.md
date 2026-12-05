@@ -708,10 +708,21 @@ struct xfoil::FullInverseDesignDefinition {
       xfoil::InverseOperatingSpecificationKind::alpha};
   std::vector<double> operatingValues;
 };
+
+struct xfoil::FullInverseOperatingDistribution {
+  double operatingValue{};
+  xfoil::InverseTargetDistribution distribution;
+};
+
+struct xfoil::FullInverseOperatingSnapshot {
+  xfoil::InverseOperatingSpecificationKind kind{
+      xfoil::InverseOperatingSpecificationKind::alpha};
+  std::vector<xfoil::FullInverseOperatingDistribution> distributions;
+};
 ```
 
-MDES has exactly one design distribution (one shared `Cn` shape state) and one
-global operating-specification kind with one to
+MDES has exactly one authoritative design distribution (the shared `Cn` shape
+input) and one global operating-specification kind with one to
 `maxFullInverseOperatingValues` numeric operating values. Every value uses the
 same kind; mixing alpha and lift coefficient in one definition is not
 representable and multiple independent input distributions are not accepted.
@@ -720,6 +731,20 @@ convention). For `liftCoefficient`, each operating value is the dimensionless
 lift coefficient. The internal core keeps angles in radians; that boundary is
 not part of this public value. Smoothing and filter settings are not part of
 the design definition.
+
+The Full Inverse state has three separate levels:
+
+- the authoritative design distribution, which is the `CNCALC` input;
+- the compiled `Cn`/`PIQ`/mapping state produced from that distribution;
+- the derived operating distributions produced by `QSPCIR` from the compiled
+  state and the alpha/CL values.
+
+`FullInverseOperatingSnapshot` is an owning read-only view of the derived
+operating distributions. It is not an independent design input: changing an
+alpha/CL value regenerates these distributions but does not change the compiled
+shape state or the result geometry. A genuine design-Q change recompiles the
+`Cn` state and can change the `execute` geometry. No arbitrary Qspec column is
+treated as the authoritative design input.
 
 Mixed Inverse target segment:
 
@@ -888,6 +913,7 @@ const xfoil::geometry::AirfoilGeometry& sourceGeometry() const noexcept;
 xfoil::PanelingOptions panelingOptions() const;
 xfoil::InverseTargetDistribution currentDistribution() const;
 xfoil::FullInverseDesignDefinition designDefinition() const;
+xfoil::FullInverseOperatingSnapshot derivedOperatingDistributions() const;
 xfoil::InverseTargetSegment targetSegment() const;
 bool hasResult() const noexcept;
 std::optional<xfoil::FullInverseDesignResult> result() const;
@@ -896,8 +922,11 @@ bool isDirty() const;
 ```
 
 `currentDistribution` is the captured current Q on the internal `SSPEC` grid.
-`designDefinition` returns one design distribution (column 1 on the internal
-grid), the global operating kind and one to five canonical operating values.
+`designDefinition` returns the authoritative stored design distribution, the
+global operating kind and one to five canonical operating values. It never
+returns a QSPCIR-derived operating column. `derivedOperatingDistributions`
+returns the owning QSPCIR snapshot for the same compiled state; those values
+are read-only derivations and are not accepted as design input.
 
 The atomic design-definition setter replaces the complete definition:
 
@@ -914,8 +943,18 @@ entries are not accepted. The design distribution uses normalized arc length
 `S/S(N)` and the dimensionless incompressible target Q; it must contain a
 stagnation point (both signs) and is resampled onto the internal grid with the
 existing canonical spline primitives only. No GETVOV raw-arc normalization and
-no `QINCOM` compressibility conversion is applied by the caller. A successful
-change invalidates the previous result.
+no `QINCOM` compressibility conversion is applied by the caller.
+
+The compilation order is: validate input, store the design distribution,
+compile `CNCALC` from it, set the operating kind and values, run `QSPCIR` for
+all derived columns, then commit atomically. On failure none of the design,
+operating, compiled, derived, result, diagnostics, segment, checkpoint or dirty
+state changes. A genuine design-Q change invalidates the previous result. An
+operating-only alpha/CL change regenerates only derived operating
+distributions and preserves a geometrically identical result. The target-Q
+editor edits the design distribution; the alpha/CL list edits only operating
+values. `execute` consumes the compiled `Cn`/mapping state, never an arbitrary
+Qspec column.
 
 The remaining operations are atomic:
 
@@ -936,8 +975,10 @@ xfoil::Result<void> setSlopeMatching(bool enabled);      // SLOP
 `clearTargetSegment` restores the full-range default. `setSlopeMatching`
 affects later modified-target work and does not invalidate the current result.
 The trailing-edge gap components are in chord units; the trailing-edge angle is
-in degrees. `resetDesignDistributionToCurrent`, `setSymmetry`,
-`setTrailingEdgeGap`, `setTrailingEdgeAngle`, `smoothTargetSegment` and
+in degrees. `resetDesignDistributionToCurrent` stores the current Q as the new
+authoritative design distribution, recompiles `Cn` and regenerates all derived
+columns. `smoothTargetSegment` smooths the stored design distribution before
+recompiling. `setTrailingEdgeGap`, `setTrailingEdgeAngle`, `setSymmetry` and
 `applyTargetFilter` invalidate a previous result on success.
 
 The historical DUMP is available as an owning read-only report:

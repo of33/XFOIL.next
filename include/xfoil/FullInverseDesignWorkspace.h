@@ -110,11 +110,19 @@ class XFOIL_API FullInverseDesignWorkspace {
   [[nodiscard]]
   InverseTargetDistribution currentDistribution() const;
 
-  // Owning canonical design definition: one design distribution (column 1 on
-  // the internal SSPEC grid), the global operating kind and one to five
-  // canonical operating values. Empty for an empty workspace.
+  // Owning canonical design definition: the authoritative user design
+  // distribution on the internal SSPEC grid, the global operating kind and one
+  // to five canonical operating values. The design distribution is the
+  // CNCALC input, not a QSPCIR-derived operating column. Empty for an empty
+  // workspace.
   [[nodiscard]]
   FullInverseDesignDefinition designDefinition() const;
+
+  // Owning read-only snapshot of the Qspec columns derived by QSPCIR from the
+  // compiled shape state and the operating values. These are operating-point
+  // distributions, not design inputs.
+  [[nodiscard]]
+  FullInverseOperatingSnapshot derivedOperatingDistributions() const;
 
   // Effective 0-based inclusive smoothing target segment on the internal
   // canonical grid. The default is the full range.

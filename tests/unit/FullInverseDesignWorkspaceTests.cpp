@@ -28,8 +28,11 @@
 
 #include "TestSupport.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <utility>
@@ -82,6 +85,48 @@ FullInverseDesignDefinition makeDefinition(
   definition.operatingKind = InverseOperatingSpecificationKind::alpha;
   definition.operatingValues = {0.0, 2.0};
   return definition;
+}
+
+double maxDistributionDifference(const xfoil::InverseTargetDistribution& left,
+                                  const xfoil::InverseTargetDistribution& right) {
+  CHECK_EQ(left.points.size(), right.points.size());
+  double maximum = 0.0;
+  for (std::size_t i = 0; i < left.points.size(); ++i) {
+    maximum = std::max(
+        maximum,
+        std::abs(left.points[i].incompressibleVelocityRatio -
+                 right.points[i].incompressibleVelocityRatio));
+  }
+  return maximum;
+}
+
+double maxGeometryDifference(
+    const xfoil::FullInverseDesignResult& left,
+    const xfoil::FullInverseDesignResult& right) {
+  const auto leftPoints = left.geometry.coordinates();
+  const auto rightPoints = right.geometry.coordinates();
+  CHECK_EQ(leftPoints.size(), rightPoints.size());
+  double maximum = 0.0;
+  for (std::size_t i = 0; i < leftPoints.size(); ++i) {
+    maximum = std::max(maximum,
+                       std::hypot(leftPoints[i].x - rightPoints[i].x,
+                                  leftPoints[i].y - rightPoints[i].y));
+  }
+  return maximum;
+}
+
+double maxSpectrumDifference(
+    const std::vector<xfoil::FullInverseCoefficientRow>& left,
+    const std::vector<xfoil::FullInverseCoefficientRow>& right) {
+  CHECK_EQ(left.size(), right.size());
+  double maximum = 0.0;
+  for (std::size_t i = 0; i < left.size(); ++i) {
+    maximum = std::max({maximum, std::abs(left[i].cnReal - right[i].cnReal),
+                        std::abs(left[i].cnImag - right[i].cnImag),
+                        std::abs(left[i].piqReal - right[i].piqReal),
+                        std::abs(left[i].piqImag - right[i].piqImag)});
+  }
+  return maximum;
 }
 
 }  // namespace
@@ -163,6 +208,146 @@ TEST(unit, FullInverseWorkspaceSetDesignDefinition) {
   CHECK_FALSE(workspace.hasResult());
 }
 
+TEST(unit, FullInverseWorkspaceOperatingValuesKeepCompiledShape) {
+  FullInverseDesignWorkspace workspace;
+  CHECK(workspace.adopt(makeSetup(2412)).isOk());
+  FullInverseDesignDefinition definition =
+      makeDefinition(workspace.currentDistribution());
+  definition.operatingValues = {2.0};
+  CHECK(workspace.setDesignDefinition(definition).isOk());
+  const auto alpha2 = workspace.execute();
+  CHECK(alpha2.isOk());
+  const auto spectrum2 = workspace.coefficientSpectrum();
+  CHECK(spectrum2.isOk());
+  const auto design2 = workspace.designDefinition();
+  const auto derived2 = workspace.derivedOperatingDistributions();
+
+  definition.operatingValues = {6.0};
+  CHECK(workspace.setDesignDefinition(definition).isOk());
+  const auto alpha6 = workspace.execute();
+  CHECK(alpha6.isOk());
+  const auto spectrum6 = workspace.coefficientSpectrum();
+  CHECK(spectrum6.isOk());
+  const auto design6 = workspace.designDefinition();
+  const auto derived6 = workspace.derivedOperatingDistributions();
+
+  CHECK_EQ(maxGeometryDifference(alpha2.value(), alpha6.value()), 0.0);
+  CHECK_EQ(maxSpectrumDifference(spectrum2.value(), spectrum6.value()), 0.0);
+  CHECK_EQ(maxDistributionDifference(design2.designDistribution,
+                                     design6.designDistribution),
+           0.0);
+  CHECK_EQ(design6.operatingValues.size(), std::size_t{1});
+  CHECK_EQ(derived2.distributions.size(), std::size_t{1});
+  CHECK_EQ(derived6.distributions.size(), std::size_t{1});
+  CHECK(derived2.distributions.front().operatingValue == 2.0);
+  CHECK(derived6.distributions.front().operatingValue == 6.0);
+  CHECK(maxDistributionDifference(derived2.distributions.front().distribution,
+                                  derived6.distributions.front().distribution) >
+        0.1);
+}
+
+TEST(unit, FullInverseWorkspaceChangedDesignQRecompiles) {
+  FullInverseDesignWorkspace workspace;
+  CHECK(workspace.adopt(makeSetup(2412)).isOk());
+  FullInverseDesignDefinition definition =
+      makeDefinition(workspace.currentDistribution());
+  definition.operatingValues = {6.0};
+  CHECK(workspace.setDesignDefinition(definition).isOk());
+  const auto baseline = workspace.execute();
+  CHECK(baseline.isOk());
+  const auto baselineSpectrum = workspace.coefficientSpectrum();
+  CHECK(baselineSpectrum.isOk());
+
+  for (auto& point : definition.designDistribution.points) {
+    point.incompressibleVelocityRatio *=
+        (1.0 + 0.04 * std::sin(2.0 * std::numbers::pi *
+                               point.normalizedArcLength));
+  }
+  CHECK(workspace.setDesignDefinition(definition).isOk());
+  const auto readBack = workspace.designDefinition();
+  CHECK_EQ(readBack.designDistribution.points.size(),
+           definition.designDistribution.points.size());
+  CHECK_EQ(maxDistributionDifference(readBack.designDistribution,
+                                     definition.designDistribution),
+           0.0);
+  const auto changed = workspace.execute();
+  CHECK(changed.isOk());
+  const auto changedSpectrum = workspace.coefficientSpectrum();
+  CHECK(changedSpectrum.isOk());
+  CHECK(maxGeometryDifference(baseline.value(), changed.value()) > 0.001);
+  CHECK(maxSpectrumDifference(baselineSpectrum.value(),
+                              changedSpectrum.value()) > 1.0e-6);
+}
+
+TEST(unit, FullInverseWorkspaceDerivedOperatingDistributions) {
+  FullInverseDesignWorkspace workspace;
+  CHECK(workspace.adopt(makeSetup(2412)).isOk());
+  FullInverseDesignDefinition definition =
+      makeDefinition(workspace.currentDistribution());
+  definition.operatingKind = InverseOperatingSpecificationKind::liftCoefficient;
+  definition.operatingValues = {0.2, 0.8};
+  CHECK(workspace.setDesignDefinition(definition).isOk());
+  const auto derived = workspace.derivedOperatingDistributions();
+  CHECK(derived.kind == InverseOperatingSpecificationKind::liftCoefficient);
+  CHECK_EQ(derived.distributions.size(), std::size_t{2});
+  CHECK(derived.distributions[0].operatingValue == 0.2);
+  CHECK(derived.distributions[1].operatingValue == 0.8);
+  CHECK(maxDistributionDifference(derived.distributions[0].distribution,
+                                  derived.distributions[1].distribution) >
+        0.1);
+  const auto design = workspace.designDefinition();
+  CHECK_EQ(maxDistributionDifference(design.designDistribution,
+                                     definition.designDistribution),
+           0.0);
+  CHECK(design.operatingKind ==
+        InverseOperatingSpecificationKind::liftCoefficient);
+  CHECK_EQ(design.operatingValues.size(), std::size_t{2});
+}
+
+TEST(unit, FullInverseWorkspaceInvalidDefinitionIsAtomicWithResult) {
+  FullInverseDesignWorkspace workspace;
+  CHECK(workspace.adopt(makeSetup(2412)).isOk());
+  FullInverseDesignDefinition definition =
+      makeDefinition(workspace.currentDistribution());
+  CHECK(workspace.setDesignDefinition(definition).isOk());
+  CHECK(workspace.execute().isOk());
+  CHECK(workspace.markClean().isOk());
+  const auto designBefore = workspace.designDefinition();
+  const auto derivedBefore = workspace.derivedOperatingDistributions();
+  const auto spectrumBefore = workspace.coefficientSpectrum();
+  const auto resultBefore = workspace.result();
+  CHECK(resultBefore.has_value());
+  CHECK_FALSE(workspace.isDirty());
+
+  auto invalid = definition;
+  for (auto& point : invalid.designDistribution.points) {
+    point.incompressibleVelocityRatio = 1.0;
+  }
+  const auto failed = workspace.setDesignDefinition(invalid);
+  CHECK(failed.isErr());
+  CHECK(failed.error().code == "fullInverse.invalidDistribution");
+  const auto designAfter = workspace.designDefinition();
+  const auto derivedAfter = workspace.derivedOperatingDistributions();
+  CHECK_EQ(maxDistributionDifference(designBefore.designDistribution,
+                                     designAfter.designDistribution),
+           0.0);
+  CHECK_EQ(derivedBefore.distributions.size(), derivedAfter.distributions.size());
+  for (std::size_t i = 0; i < derivedBefore.distributions.size(); ++i) {
+    CHECK_EQ(maxDistributionDifference(
+                 derivedBefore.distributions[i].distribution,
+                 derivedAfter.distributions[i].distribution),
+             0.0);
+  }
+  CHECK_EQ(maxSpectrumDifference(spectrumBefore.value(),
+                                 workspace.coefficientSpectrum().value()),
+           0.0);
+  CHECK(workspace.hasResult());
+  CHECK_EQ(maxGeometryDifference(resultBefore.value(),
+                                 workspace.result().value()),
+           0.0);
+  CHECK_FALSE(workspace.isDirty());
+}
+
 TEST(unit, FullInverseWorkspaceSetDesignDefinitionValidation) {
   FullInverseDesignWorkspace workspace;
   CHECK(workspace.adopt(makeSetup(2412)).isOk());
@@ -213,6 +398,26 @@ TEST(unit, FullInverseWorkspaceSetDesignDefinitionValidation) {
   expectUnchanged();
 }
 
+TEST(unit, FullInverseWorkspaceQsetStoresCurrentQAsDesign) {
+  FullInverseDesignWorkspace workspace;
+  CHECK(workspace.adopt(makeSetup(2412)).isOk());
+  FullInverseDesignDefinition definition =
+      makeDefinition(workspace.currentDistribution());
+  definition.operatingValues = {2.0};
+  CHECK(workspace.setDesignDefinition(definition).isOk());
+  CHECK(workspace.execute().isOk());
+  CHECK(workspace.resetDesignDistributionToCurrent().isOk());
+  const auto design = workspace.designDefinition();
+  CHECK_EQ(maxDistributionDifference(design.designDistribution,
+                                     workspace.currentDistribution()),
+           0.0);
+  CHECK_EQ(design.operatingValues.size(), std::size_t{1});
+  CHECK(design.operatingKind ==
+        InverseOperatingSpecificationKind::alpha);
+  CHECK_FALSE(workspace.hasResult());
+  CHECK(!workspace.derivedOperatingDistributions().distributions.empty());
+}
+
 TEST(unit, FullInverseWorkspaceQsetSymmetryAndTrailingEdge) {
   FullInverseDesignWorkspace workspace;
   CHECK(workspace.adopt(makeSetup(2412)).isOk());
@@ -243,8 +448,17 @@ TEST(unit, FullInverseWorkspaceSegmentSmoothFilterSlope) {
   CHECK_EQ(workspace.targetSegment().lastIndex, std::size_t{5});
   CHECK(workspace.setTargetSegment(5, 5).isErr());
   CHECK(workspace.setTargetSegment(0, 1000).isErr());
+  const auto beforeSmooth = workspace.designDefinition();
   CHECK(workspace.smoothTargetSegment().isOk());
+  const auto afterSmooth = workspace.designDefinition();
+  CHECK_EQ(afterSmooth.designDistribution.points.size(),
+           beforeSmooth.designDistribution.points.size());
+  CHECK(maxDistributionDifference(afterSmooth.designDistribution,
+                                  beforeSmooth.designDistribution) > 0.0);
+  CHECK(!workspace.derivedOperatingDistributions().distributions.empty());
   CHECK(workspace.applyTargetFilter().isOk());
+  CHECK(!workspace.designDefinition().designDistribution.points.empty());
+  CHECK(!workspace.derivedOperatingDistributions().distributions.empty());
   CHECK(workspace.setSlopeMatching(false).isOk());
   CHECK(workspace.setSlopeMatching(true).isOk());
   CHECK(workspace.clearTargetSegment().isOk());
@@ -291,6 +505,8 @@ TEST(unit, FullInverseWorkspacePerturbAndExecute) {
   const auto perturbed = workspace.perturbAndExecute(0, 1.0e-8, 0.0);
   CHECK(perturbed.isOk());
   CHECK(workspace.hasResult());
+  CHECK(!workspace.designDefinition().designDistribution.points.empty());
+  CHECK(!workspace.derivedOperatingDistributions().distributions.empty());
   CHECK(workspace.perturbAndExecute(100000, 0.0, 0.0).isErr());
   CHECK(workspace.perturbAndExecute(
                  0, std::numeric_limits<double>::quiet_NaN(), 0.0)

@@ -115,6 +115,77 @@ Result<void> failVoid(ErrorCategory category, std::string code,
       makeError(category, std::move(code), std::move(message)));
 }
 
+InverseTargetDistribution distributionFromGrid(const std::vector<double>& s,
+                                                 const std::vector<double>& q) {
+  InverseTargetDistribution distribution;
+  const std::size_t count = std::min(s.size(), q.size());
+  distribution.points.reserve(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    distribution.points.push_back(InverseTargetPoint{s[i], q[i]});
+  }
+  return distribution;
+}
+
+InverseTargetDistribution currentDesignDistribution(
+    const session::SessionComposition& session) {
+  const auto& inv = session.inverse;
+  return distributionFromGrid(inv.shared.sspec, inv.shared.qgamm);
+}
+
+InverseTargetDistribution firstOperatingDistribution(
+    const session::SessionComposition& session) {
+  const auto& inv = session.inverse;
+  if (inv.shared.qspecs.empty()) {
+    return {};
+  }
+  return distributionFromGrid(inv.shared.qspecs.front().s,
+                              inv.shared.qspecs.front().q);
+}
+
+Result<void> rebuildDerivedQspec(session::SessionComposition& session) {
+  auto& inv = session.inverse;
+  if (inv.shared.qspecs.empty() ||
+      inv.shared.sspec.size() != static_cast<std::size_t>(inv.shared.nsp)) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.notInitialized",
+                    "Inverse state is not initialized");
+  }
+  core::inverse::FullInverseState state;
+  state.circle = inv.shared.circle;
+  state.minf = session.viscous.viscals.minf;
+  state.qinf = session.operating.qinf;
+  state.sspec = inv.shared.sspec;
+  state.nsp = inv.shared.nsp;
+  std::vector<core::inverse::QSpecDistribution> qspecs = inv.shared.qspecs;
+  for (auto& distribution : qspecs) {
+    distribution.s = state.sspec;
+    const auto st = core::inverse::qSpecCirc(state, distribution,
+                                             inv.shared.iacqsp);
+    if (st.isErr()) {
+      return failVoid(ErrorCategory::numericalFailure,
+                      "fullInverse.numericalFailure",
+                      "Derived operating distribution generation failed");
+    }
+  }
+  inv.shared.qspecs = std::move(qspecs);
+  return Result<void>::ok();
+}
+
+bool sameDesignDistribution(const InverseTargetDistribution& left,
+                            const InverseTargetDistribution& right) {
+  if (left.points.size() != right.points.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < left.points.size(); ++i) {
+    if (left.points[i].normalizedArcLength !=
+            right.points[i].normalizedArcLength ||
+        left.points[i].incompressibleVelocityRatio !=
+            right.points[i].incompressibleVelocityRatio) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool finitePanelingOptions(const PanelingOptions& options) {
   return std::isfinite(options.bunchingParameter) &&
          std::isfinite(options.teToLeDensityRatio) &&
@@ -198,7 +269,8 @@ Result<session::SessionComposition> buildInitializedComposition(
 
 Result<void> applyDesignDefinition(
     session::SessionComposition& session,
-    const FullInverseDesignDefinition& definition) {
+    const FullInverseDesignDefinition& definition,
+    InverseTargetDistribution& compiledDesign) {
   auto& inv = session.inverse;
   const int nsp = inv.shared.nsp;
   if (nsp < 2 ||
@@ -332,6 +404,7 @@ Result<void> applyDesignDefinition(
   }
 
   inv.shared.circle = state.circle;
+  compiledDesign = distributionFromGrid(design.s, design.q);
   inv.shared.qspecs = std::move(qspecs);
   inv.shared.nqsp = count;
   inv.shared.iacqsp = iacqsp;
@@ -410,6 +483,7 @@ struct Snapshot {
 
 Snapshot makeSnapshot(
     const session::SessionComposition& session,
+    const InverseTargetDistribution& designDistribution,
     const std::optional<FullInverseDesignResult>& result) {
   Snapshot snapshot;
   const auto& inv = session.inverse;
@@ -427,6 +501,9 @@ Snapshot makeSnapshot(
   }
   for (const double value : inv.shared.qgamm) {
     push(value);
+  }
+  for (const auto& point : designDistribution.points) {
+    push(point.incompressibleVelocityRatio);
   }
   for (const auto& distribution : inv.shared.qspecs) {
     push(distribution.al);
@@ -494,6 +571,7 @@ class FullInverseDesignWorkspace::Impl {
   session::SessionComposition composition;
   std::optional<FullInverseDesignResult> result;
   FullInverseDiagnostics diagnostics;
+  InverseTargetDistribution designDistribution;
   Snapshot checkpoint;
 
   void invalidateResult() {
@@ -502,7 +580,7 @@ class FullInverseDesignWorkspace::Impl {
   }
 
   [[nodiscard]] Snapshot snapshot() const {
-    return makeSnapshot(composition, result);
+    return makeSnapshot(composition, designDistribution, result);
   }
 };
 
@@ -526,6 +604,7 @@ Result<void> FullInverseDesignWorkspace::adopt(FullInverseDesignSetup setup) {
   impl_->source = std::move(setup.geometry);
   impl_->paneling = setup.paneling;
   impl_->composition = std::move(built.value());
+  impl_->designDistribution = currentDesignDistribution(impl_->composition);
   impl_->hasSource = true;
   impl_->invalidateResult();
   impl_->checkpoint = impl_->snapshot();
@@ -573,17 +652,30 @@ FullInverseDesignDefinition FullInverseDesignWorkspace::designDefinition()
             ? distribution.al * 180.0 / kPi
             : distribution.cl);
   }
-  if (!inv.shared.qspecs.empty()) {
-    const auto& first = inv.shared.qspecs.front();
-    const std::size_t count =
-        std::min(inv.shared.sspec.size(), first.q.size());
-    definition.designDistribution.points.reserve(count);
-    for (std::size_t i = 0; i < count; ++i) {
-      definition.designDistribution.points.push_back(
-          InverseTargetPoint{inv.shared.sspec[i], first.q[i]});
-    }
-  }
+  definition.designDistribution = impl_->designDistribution;
   return definition;
+}
+
+FullInverseOperatingSnapshot
+FullInverseDesignWorkspace::derivedOperatingDistributions() const {
+  FullInverseOperatingSnapshot snapshot;
+  const auto& inv = impl_->composition.inverse;
+  snapshot.kind =
+      inv.shared.iacqsp == 2
+          ? InverseOperatingSpecificationKind::liftCoefficient
+          : InverseOperatingSpecificationKind::alpha;
+  snapshot.distributions.reserve(inv.shared.qspecs.size());
+  for (const auto& distribution : inv.shared.qspecs) {
+    FullInverseOperatingDistribution derived;
+    derived.operatingValue =
+        snapshot.kind == InverseOperatingSpecificationKind::alpha
+            ? distribution.al * 180.0 / kPi
+            : distribution.cl;
+    derived.distribution =
+        distributionFromGrid(distribution.s, distribution.q);
+    snapshot.distributions.push_back(std::move(derived));
+  }
+  return snapshot;
 }
 
 InverseTargetSegment FullInverseDesignWorkspace::targetSegment() const {
@@ -625,12 +717,19 @@ Result<void> FullInverseDesignWorkspace::setDesignDefinition(
                     "No geometry has been adopted");
   }
   session::SessionComposition candidate = impl_->composition;
-  Result<void> applied = applyDesignDefinition(candidate, definition);
+  InverseTargetDistribution compiledDesign;
+  Result<void> applied =
+      applyDesignDefinition(candidate, definition, compiledDesign);
   if (applied.isErr()) {
     return applied;
   }
+  const bool designChanged =
+      !sameDesignDistribution(impl_->designDistribution, compiledDesign);
   impl_->composition = std::move(candidate);
-  impl_->invalidateResult();
+  impl_->designDistribution = std::move(compiledDesign);
+  if (designChanged) {
+    impl_->invalidateResult();
+  }
   return Result<void>::ok();
 }
 
@@ -646,6 +745,7 @@ FullInverseDesignWorkspace::resetDesignDistributionToCurrent() {
   if (status.isErr()) {
     return status;
   }
+  impl_->designDistribution = currentDesignDistribution(candidate);
   impl_->composition = std::move(candidate);
   impl_->invalidateResult();
   return Result<void>::ok();
@@ -663,6 +763,9 @@ Result<void> FullInverseDesignWorkspace::setSymmetry(bool enabled) {
         session::mdesToggleSymmetry(candidate, newState), "SYMM");
     if (status.isErr()) {
       return status;
+    }
+    if (enabled) {
+      impl_->designDistribution = firstOperatingDistribution(candidate);
     }
   }
   impl_->composition = std::move(candidate);
@@ -767,13 +870,35 @@ Result<void> FullInverseDesignWorkspace::smoothTargetSegment() {
                     "No geometry has been adopted");
   }
   session::SessionComposition candidate = impl_->composition;
-  session::MdesSpectrumReport report;
-  const Result<void> status = commandStatus(
-      session::mdesSmoothTargetSegment(candidate, report), "SMOO");
-  if (status.isErr()) {
-    return status;
+  const FullInverseDesignDefinition current = designDefinition();
+  core::inverse::QSpecDistribution design;
+  design.s = candidate.inverse.shared.sspec;
+  design.q.reserve(current.designDistribution.points.size());
+  for (const auto& point : current.designDistribution.points) {
+    design.q.push_back(point.incompressibleVelocityRatio);
+  }
+  design.qp.assign(design.q.size(), 0.0);
+  if (design.s.size() != design.q.size()) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.notInitialized",
+                    "Design distribution is not initialized");
+  }
+  const auto smoothed = core::inverse::smooQ(
+      design, candidate.inverse.shared.target.iq1,
+      candidate.inverse.shared.target.iq2, candidate.inverse.flags.lqSlop);
+  if (smoothed.isErr()) {
+    return failVoid(ErrorCategory::invalidArgument,
+                    "fullInverse.invalidSegment", smoothed.error().message);
+  }
+  FullInverseDesignDefinition definition = current;
+  definition.designDistribution = distributionFromGrid(design.s, design.q);
+  InverseTargetDistribution compiledDesign;
+  const Result<void> applied =
+      applyDesignDefinition(candidate, definition, compiledDesign);
+  if (applied.isErr()) {
+    return applied;
   }
   impl_->composition = std::move(candidate);
+  impl_->designDistribution = std::move(compiledDesign);
   impl_->invalidateResult();
   return Result<void>::ok();
 }
@@ -790,6 +915,7 @@ Result<void> FullInverseDesignWorkspace::applyTargetFilter() {
   if (status.isErr()) {
     return status;
   }
+  impl_->designDistribution = firstOperatingDistribution(candidate);
   impl_->composition = std::move(candidate);
   impl_->invalidateResult();
   return Result<void>::ok();
@@ -888,6 +1014,10 @@ Result<FullInverseDesignResult> FullInverseDesignWorkspace::perturbAndExecute(
                                        : "fullInverse.numericalFailure"),
         perturb.message));
   }
+  const Result<void> derived = rebuildDerivedQspec(candidate);
+  if (derived.isErr()) {
+    return Result<FullInverseDesignResult>::fail(derived.error());
+  }
   Result<geometry::AirfoilGeometry> geometry = geometryFromBuffer(candidate);
   if (geometry.isErr()) {
     return Result<FullInverseDesignResult>::fail(geometry.error());
@@ -895,6 +1025,7 @@ Result<FullInverseDesignResult> FullInverseDesignWorkspace::perturbAndExecute(
   FullInverseDesignResult result;
   result.geometry = std::move(geometry.value());
   result.diagnostics = diagnosticsFromMapgen(perturb.execute.mapgen);
+  impl_->designDistribution = firstOperatingDistribution(candidate);
   impl_->composition = std::move(candidate);
   impl_->result = result;
   impl_->diagnostics = result.diagnostics;
@@ -973,6 +1104,7 @@ Result<void> FullInverseDesignWorkspace::resetToSource() {
     return Result<void>::fail(built.error());
   }
   impl_->composition = std::move(built.value());
+  impl_->designDistribution = currentDesignDistribution(impl_->composition);
   impl_->invalidateResult();
   impl_->checkpoint = impl_->snapshot();
   return Result<void>::ok();

@@ -101,6 +101,24 @@ struct FullInverseDesignDefinition {
   std::vector<double> operatingValues;
 };
 
+// One derived operating-point Qspec distribution, owned by the caller.
+// operatingValue uses the same public convention as FullInverseDesignDefinition
+// (degrees for alpha, dimensionless for lift coefficient). distribution is the
+// QSPCIR result for this operating value and is never the design input.
+struct FullInverseOperatingDistribution {
+  double operatingValue{};
+  InverseTargetDistribution distribution;
+};
+
+// Owning read-only snapshot of all Qspec columns derived from one compiled
+// Full Inverse shape state. The order matches the workspace operating values.
+// No internal Qspec/spline arrays are exposed.
+struct FullInverseOperatingSnapshot {
+  InverseOperatingSpecificationKind kind{
+      InverseOperatingSpecificationKind::alpha};
+  std::vector<FullInverseOperatingDistribution> distributions;
+};
+
 // Mixed Inverse (QDES) target segment. Indices are 0-based and both bounds
 // are inclusive (the canonical numerical core uses 0-based inclusive bounds).
 // They refer to the Mixed Inverse target distribution / panel contour. The
