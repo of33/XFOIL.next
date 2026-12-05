@@ -145,7 +145,7 @@ class Harness {
                              const QString& text) {
       errors.append(title + QStringLiteral(": ") + text);
     };
-    value.showInfo = [this](const QString&, const QString&) {};
+    value.showInfo = [](const QString&, const QString&) {};
     return value;
   }
 
