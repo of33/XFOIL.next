@@ -35,6 +35,7 @@
 #include "xfoil/Analyze.h"
 #include "xfoil/Progress.h"
 #include "xfoil/InverseDesignData.h"
+#include "xfoil/FullInverseDesignWorkspace.h"
 #include "xfoil/SequenceResult.h"
 #include "xfoil/Session.h"
 #include "xfoil/SkinFriction.h"
@@ -294,6 +295,36 @@ int main() {
         segment.firstIndex > segment.lastIndex ||
         xfoil::maxFullInverseOperatingValues != 5 ||
         xfoil::maxMixedInversePanels != 596) {
+      return 1;
+    }
+  }
+
+  {
+    xfoil::Session inverseSource;
+    const auto inverseNaca = inverseSource.setNaca("2412");
+    if (inverseNaca.isErr()) {
+      return 1;
+    }
+    xfoil::FullInverseDesignSetup inverseSetup;
+    inverseSetup.geometry = inverseNaca.value();
+    inverseSetup.paneling.panelCount = 80;
+    xfoil::FullInverseDesignWorkspace inverse;
+    if (inverse.adopt(std::move(inverseSetup)).isErr()) {
+      return 1;
+    }
+    xfoil::FullInverseDesignDefinition definition;
+    definition.designDistribution = inverse.currentDistribution();
+    definition.operatingKind =
+        xfoil::InverseOperatingSpecificationKind::alpha;
+    definition.operatingValues = {0.0, 2.0};
+    if (inverse.setDesignDefinition(definition).isErr() ||
+        inverse.resetDesignDistributionToCurrent().isErr() ||
+        inverse.coefficientSpectrum().isErr()) {
+      return 1;
+    }
+    const auto executed = inverse.execute();
+    if (executed.isErr() || executed.value().geometry.pointCount() < 2 ||
+        !inverse.hasResult() || !inverse.isDirty()) {
       return 1;
     }
   }

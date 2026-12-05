@@ -40,6 +40,7 @@
 #include "xfoil/Analyze.h"
 #include "xfoil/Progress.h"
 #include "xfoil/InverseDesignData.h"
+#include "xfoil/FullInverseDesignWorkspace.h"
 #include "xfoil/Session.h"
 #include "xfoil/SkinFriction.h"
 #include "xfoil/SessionOptions.h"
@@ -126,8 +127,34 @@ bool runApiWorkflow(const xfoil::geometry::AirfoilGeometry& memoryGeometry) {
   }
 
   Session first;
-  if (first.setNaca("2412", progress).isErr()) {
+  const auto nacaGeometry = first.setNaca("2412", progress);
+  if (nacaGeometry.isErr()) {
     return false;
+  }
+
+  {
+    xfoil::FullInverseDesignSetup setup;
+    setup.geometry = nacaGeometry.value();
+    setup.paneling.panelCount = 80;
+    xfoil::FullInverseDesignWorkspace inverse;
+    if (inverse.adopt(setup).isErr()) {
+      return false;
+    }
+    xfoil::FullInverseDesignDefinition definition;
+    definition.designDistribution = inverse.currentDistribution();
+    definition.operatingKind =
+        xfoil::InverseOperatingSpecificationKind::alpha;
+    definition.operatingValues = {0.0, 2.0};
+    if (inverse.setDesignDefinition(definition).isErr() ||
+        inverse.smoothTargetSegment().isErr() ||
+        inverse.coefficientSpectrum().isErr()) {
+      return false;
+    }
+    const auto executed = inverse.execute();
+    if (executed.isErr() || executed.value().geometry.pointCount() < 2 ||
+        !inverse.hasResult()) {
+      return false;
+    }
   }
   PanelingOptions options;
   options.panelCount = 180;

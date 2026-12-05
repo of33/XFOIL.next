@@ -37,6 +37,7 @@ xfoil/QuestionableInputPolicy.h   shared TSET confirmation policy value
 xfoil/CamberDesignWorkspace.h     owning Camber Design workspace and staging
 xfoil/CamberDesignConversion.h    Analysis surface Cp to loading draft
 xfoil/InverseDesignData.h         owning shared inverse-design data values
+xfoil/FullInverseDesignWorkspace.h owning Full Inverse (MDES) workspace
 xfoil/gui/AnalysisWorkflowSetup.h owning GUI host setup/view value types
 xfoil/gui/Export.h                optional GUI visibility/import-export macro
 xfoil/gui/GuiState.h              optional GUI workflow state values
@@ -795,6 +796,181 @@ The data models are owning values, are independent of Qt and the session and
 core layers, and perform no file, console or GUI I/O. This slice introduces no
 workspace, no widget, no automatic Full/Mixed target transfer, no resampling
 between the two point grids and no analysis-Cp-to-target conversion.
+
+## `xfoil::FullInverseDesignWorkspace`
+
+Header:
+
+```cpp
+#include "xfoil/FullInverseDesignWorkspace.h"
+```
+
+`FullInverseDesignWorkspace` is the public owning Full Inverse (MDES)
+workspace. It owns the source geometry, the explicit paneling options, an
+independent internal panel contour, the canonical MDES mapping state, the
+design definition, the optional result geometry and a clean checkpoint. It is
+independent of `XFoilSession`, `GeometryDesignWorkspace`,
+`CamberDesignWorkspace` and the optional Qt widgets. It is move-only.
+
+```cpp
+struct xfoil::FullInverseDesignSetup {
+  xfoil::geometry::AirfoilGeometry geometry;
+  xfoil::PanelingOptions paneling;
+};
+
+xfoil::FullInverseDesignWorkspace workspace;
+xfoil::FullInverseDesignSetup setup;
+setup.geometry = geometry;          // unpaneled, owning
+setup.paneling.panelCount = 160;    // explicit paneling options
+xfoil::Result<void> adopted = workspace.adopt(std::move(setup));
+```
+
+`adopt` copies the caller's geometry and paneling options, validates them,
+generates an independent panel contour with exactly the requested options,
+initializes the canonical MDES mapping state and initializes the design
+distribution to the current Q. On success no result exists, the diagnostics
+are `notRun`, and the workspace is clean. On failure the previous workspace
+state is unchanged. The workspace never normalizes, reorients, closes the
+trailing edge or runs an analysis.
+
+The source geometry remains the reset target. The internal panel contour and
+the MDES mapping state are private. `execute` produces an owning result
+geometry equivalent to the historical MDES buffer result; the source is never
+changed automatically and the result is never re-paneled or transferred.
+
+Queries (all owning except the lifetime-bound `sourceGeometry()` view):
+
+```cpp
+bool hasGeometry() const noexcept;
+const xfoil::geometry::AirfoilGeometry& sourceGeometry() const noexcept;
+xfoil::PanelingOptions panelingOptions() const;
+xfoil::InverseTargetDistribution currentDistribution() const;
+xfoil::FullInverseDesignDefinition designDefinition() const;
+xfoil::InverseTargetSegment targetSegment() const;
+bool hasResult() const noexcept;
+std::optional<xfoil::FullInverseDesignResult> result() const;
+xfoil::FullInverseDiagnostics diagnostics() const;
+bool isDirty() const;
+```
+
+`currentDistribution` is the captured current Q on the internal `SSPEC` grid.
+`designDefinition` returns one design distribution (column 1 on the internal
+grid), the global operating kind and one to five canonical operating values.
+
+The atomic design-definition setter replaces the complete definition:
+
+```cpp
+xfoil::Result<void> setDesignDefinition(
+    const xfoil::FullInverseDesignDefinition& definition);
+```
+
+MDES has exactly one design distribution (one shared `Cn` shape state) and one
+global operating kind. The definition must contain one to five operating values
+of the same kind; every value is either alpha in degrees or a dimensionless
+lift coefficient. Multiple independent input distributions and mixed alpha/CL
+entries are not accepted. The design distribution uses normalized arc length
+`S/S(N)` and the dimensionless incompressible target Q; it must contain a
+stagnation point (both signs) and is resampled onto the internal grid with the
+existing canonical spline primitives only. No GETVOV raw-arc normalization and
+no `QINCOM` compressibility conversion is applied by the caller. A successful
+change invalidates the previous result.
+
+The remaining operations are atomic:
+
+```cpp
+xfoil::Result<void> resetDesignDistributionToCurrent();  // QSET
+xfoil::Result<void> setSymmetry(bool enabled);           // SYMM
+xfoil::Result<void> setTrailingEdgeGap(double dx, double dy); // TGAP
+xfoil::Result<void> setTrailingEdgeAngle(double degrees); // TANG
+xfoil::Result<void> setTargetSegment(std::size_t firstIndex,
+                                     std::size_t lastIndex); // MARK
+xfoil::Result<void> clearTargetSegment();
+xfoil::Result<void> smoothTargetSegment();               // SMOO
+xfoil::Result<void> applyTargetFilter();                 // FILT
+xfoil::Result<void> setSlopeMatching(bool enabled);      // SLOP
+```
+
+`setTargetSegment` uses 0-based inclusive bounds on the internal target grid;
+`clearTargetSegment` restores the full-range default. `setSlopeMatching`
+affects later modified-target work and does not invalidate the current result.
+The trailing-edge gap components are in chord units; the trailing-edge angle is
+in degrees. `resetDesignDistributionToCurrent`, `setSymmetry`,
+`setTrailingEdgeGap`, `setTrailingEdgeAngle`, `smoothTargetSegment` and
+`applyTargetFilter` invalidate a previous result on success.
+
+The historical DUMP is available as an owning read-only report:
+
+```cpp
+struct xfoil::FullInverseCoefficientRow {
+  std::size_t mode{};
+  double cnReal{};
+  double cnImag{};
+  double piqReal{};
+  double piqImag{};
+};
+
+xfoil::Result<std::vector<xfoil::FullInverseCoefficientRow>>
+coefficientSpectrum() const;
+```
+
+It does not change dirty state and contains no file text.
+
+PERT followed by execution is one atomic operation:
+
+```cpp
+xfoil::Result<xfoil::FullInverseDesignResult> perturbAndExecute(
+    std::size_t modeIndex, double realIncrement, double imaginaryIncrement);
+```
+
+`modeIndex` is the public 0-based coefficient index. On any failure the
+coefficient state, result and workspace are unchanged.
+
+Execution:
+
+```cpp
+xfoil::Result<xfoil::FullInverseDesignResult> execute();
+```
+
+`execute` runs the canonical MAPGEN path on a candidate state, owns the
+generated geometry, stores and returns the result. A converged and a complete
+not-converged run both produce a result; the convergence status is carried in
+the diagnostics. No PANE, re-paneling, analysis start or host transfer occurs.
+If the core does not produce a complete geometry, the call fails and the
+previous workspace state is kept.
+
+Dirty and checkpoint:
+
+```cpp
+bool isDirty() const;
+xfoil::Result<void> markClean();
+xfoil::Result<void> resetToSource();
+```
+
+`isDirty` compares the complete dirty-relevant workspace state with the clean
+checkpoint. `markClean` records the current state as the checkpoint without
+changing source, design definition or result. `resetToSource` rebuilds the
+panel contour, mapping state and initial target from the unchanged source and
+stored paneling options, removes the result and establishes a clean checkpoint.
+
+All mutations operate on a complete candidate state and commit only on success;
+on failure the source, paneling options, panel contour, design definition,
+settings, segment, mapping state, result, diagnostics, checkpoint and dirty
+state are unchanged. Normal input errors are returned as values, not
+exceptions. Error codes use the stable `fullInverse.*` prefix (for example
+`fullInverse.noGeometry`, `fullInverse.invalidGeometry`,
+`fullInverse.invalidPaneling`, `fullInverse.panelingFailed`,
+`fullInverse.notInitialized`, `fullInverse.invalidDefinition`,
+`fullInverse.nonFiniteParameter`, `fullInverse.invalidDistribution`,
+`fullInverse.invalidSegment`, `fullInverse.invalidCoefficientIndex`,
+`fullInverse.capacityExceeded`, `fullInverse.numericalFailure`,
+`fullInverse.operationFailed` and `fullInverse.internal`).
+
+The workspace performs no file, console or GUI I/O, depends on no Qt type and
+uses no global mutable state. It exposes no raw circle arrays, mapping
+coefficients, session state or file paths. No Mixed Inverse (QDES) API,
+cancellation, widget, worker or host transfer is part of this type. The source
+geometry and the owning result value carry no analysis configuration,
+comparison polars or panelling of the result.
 
 ## Configuration
 

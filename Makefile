@@ -137,6 +137,7 @@ SESSION_SRCS := \
 	src/session/Analyze.cpp \
 	src/session/CamberDesignConversion.cpp \
 	src/session/CamberDesignWorkspace.cpp \
+	src/session/FullInverseDesignWorkspace.cpp \
 	src/session/GeometryDesignWorkspace.cpp \
 	src/session/PublicSession.cpp \
 	src/session/SessionOps.cpp \
@@ -351,6 +352,7 @@ CORE_TEST_SRCS := \
 	tests/core/CamberDesignWorkspaceHeaderProbe.cpp \
 	tests/core/GeometryDesignWorkspaceHeaderProbe.cpp \
 	tests/core/InverseDesignDataHeaderProbe.cpp \
+	tests/core/FullInverseDesignWorkspaceHeaderProbe.cpp \
 	tests/core/XcpDerivationTests.cpp \
 	tests/core/PolarTests.cpp \
 	tests/core/IoTests.cpp
@@ -425,6 +427,7 @@ TEST_SRCS := \
 	tests/unit/CoreQdesMenuHandlerTests.cpp \
 	tests/unit/SessionCommitTests.cpp \
 	tests/unit/InverseDesignDataTests.cpp \
+	tests/unit/FullInverseDesignWorkspaceTests.cpp \
 	tests/unit/CoreGdesMenuHandlerTests.cpp \
 	tests/unit/CoreGdesCambPlotCursorBoundaryTests.cpp \
 	tests/unit/CoreGdesCambCapacityTests.cpp \

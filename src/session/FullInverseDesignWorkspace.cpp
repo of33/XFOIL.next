@@ -1,0 +1,894 @@
+// XFOIL.next
+//
+// Copyright (C) 2026 Olaf Frommann
+// https://github.com/of33/XFOIL.next
+//
+// XFOIL.next is based on XFOIL 6.99 by Mark Drela and
+// Harold Youngren.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program. If not, see <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// File: src/session/FullInverseDesignWorkspace.cpp
+// Public Full Inverse (MDES) design workspace. All state mutations operate on
+// a complete candidate SessionComposition and commit only after success; the
+// MDES numerics are the existing session use cases and core kernels. No file,
+// console or environment I/O is performed.
+
+#include "xfoil/FullInverseDesignWorkspace.h"
+
+#include <algorithm>
+#include <cmath>
+#include <complex>
+#include <cstddef>
+#include <numbers>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "xfoil/core/Limits.h"
+#include "xfoil/core/Result.h"
+#include "xfoil/core/geometry/GeometryTypes.h"
+#include "xfoil/core/inverse/CircleGeometry.h"
+#include "xfoil/core/inverse/InverseState.h"
+#include "xfoil/core/inverse/QSpecKernels.h"
+#include "xfoil/core/math/Spline.h"
+#include "xfoil/session/SessionOps.h"
+#include "xfoil/session/SessionState.h"
+
+namespace xfoil {
+namespace {
+
+constexpr double kPi = std::numbers::pi_v<double>;
+constexpr std::size_t kMinPanelCount = 2;
+constexpr std::size_t kMaxPanelCount = 595;
+
+Error makeError(ErrorCategory category, std::string code, std::string message) {
+  return Error::make(category, std::move(code), std::move(message),
+                     "fullInverse");
+}
+
+Result<void> failVoid(ErrorCategory category, std::string code,
+                      std::string message) {
+  return Result<void>::fail(
+      makeError(category, std::move(code), std::move(message)));
+}
+
+bool finitePanelingOptions(const PanelingOptions& options) {
+  return std::isfinite(options.bunchingParameter) &&
+         std::isfinite(options.teToLeDensityRatio) &&
+         std::isfinite(options.refinementDensityRatio) &&
+         std::isfinite(options.upperRefinementStart) &&
+         std::isfinite(options.upperRefinementEnd) &&
+         std::isfinite(options.lowerRefinementStart) &&
+         std::isfinite(options.lowerRefinementEnd);
+}
+
+Result<session::SessionComposition> buildInitializedComposition(
+    const geometry::AirfoilGeometry& geometry, const PanelingOptions& options) {
+  session::SessionComposition candidate;
+
+  const GeometrySetResult set = session::setGeometry(candidate, geometry);
+  if (!set.success()) {
+    const ErrorCategory category =
+        set.error == GeometrySetError::tooManyPoints
+            ? ErrorCategory::capacityExceeded
+            : ErrorCategory::invalidArgument;
+    return Result<session::SessionComposition>::fail(
+        makeError(category, "fullInverse.invalidGeometry", set.message));
+  }
+
+  if (!finitePanelingOptions(options)) {
+    return Result<session::SessionComposition>::fail(
+        makeError(ErrorCategory::invalidArgument,
+                  "fullInverse.invalidPaneling",
+                  "Paneling parameters must be finite"));
+  }
+  if (options.panelCount < kMinPanelCount) {
+    return Result<session::SessionComposition>::fail(
+        makeError(ErrorCategory::invalidArgument,
+                  "fullInverse.invalidPaneling",
+                  "Number of panel nodes must be at least 2"));
+  }
+  if (options.panelCount > kMaxPanelCount) {
+    return Result<session::SessionComposition>::fail(
+        makeError(ErrorCategory::capacityExceeded,
+                  "fullInverse.invalidPaneling",
+                  "Panel count exceeds the supported maximum"));
+  }
+
+  core::paneling::PanelingParameters parameters = candidate.paneling.parameters;
+  parameters.panelCount = static_cast<int>(options.panelCount);
+  parameters.bunchingParam = options.bunchingParameter;
+  parameters.teToLeDensityRatio = options.teToLeDensityRatio;
+  parameters.refinementDensityRatio = options.refinementDensityRatio;
+  parameters.upperRefinementRange = {options.upperRefinementStart,
+                                    options.upperRefinementEnd};
+  parameters.lowerRefinementRange = {options.lowerRefinementStart,
+                                     options.lowerRefinementEnd};
+
+  const session::SessionOperationStatus stored =
+      session::setPanelingParameters(candidate, parameters);
+  if (!stored.ok) {
+    return Result<session::SessionComposition>::fail(
+        makeError(ErrorCategory::invalidArgument,
+                  "fullInverse.invalidPaneling", stored.message));
+  }
+
+  const session::PanelingApplyResult applied = session::applyPaneling(candidate);
+  if (!applied.ok) {
+    return Result<session::SessionComposition>::fail(
+        makeError(ErrorCategory::invalidState, "fullInverse.panelingFailed",
+                  applied.message));
+  }
+
+  const session::MdesNumericsInitResult init =
+      session::initializeMdesNumerics(candidate);
+  if (!init.isOk()) {
+    const ErrorCategory category =
+        init.status == session::MdesNumericsInitStatus::capacityError
+            ? ErrorCategory::capacityExceeded
+            : ErrorCategory::numericalFailure;
+    return Result<session::SessionComposition>::fail(
+        makeError(category, "fullInverse.initializationFailed", init.message));
+  }
+  return Result<session::SessionComposition>::ok(std::move(candidate));
+}
+
+Result<void> applyDesignDefinition(
+    session::SessionComposition& session,
+    const FullInverseDesignDefinition& definition) {
+  auto& inv = session.inverse;
+  const int nsp = inv.shared.nsp;
+  if (nsp < 2 ||
+      inv.shared.sspec.size() != static_cast<std::size_t>(nsp)) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.notInitialized",
+                    "Inverse state is not initialized");
+  }
+
+  if (definition.operatingValues.empty() ||
+      definition.operatingValues.size() > maxFullInverseOperatingValues) {
+    return failVoid(ErrorCategory::invalidArgument,
+                    "fullInverse.invalidDefinition",
+                    "One to five operating values are required");
+  }
+  for (const double value : definition.operatingValues) {
+    if (!std::isfinite(value)) {
+      return failVoid(ErrorCategory::invalidArgument,
+                      "fullInverse.nonFiniteParameter",
+                      "Operating values must be finite");
+    }
+  }
+
+  const auto& points = definition.designDistribution.points;
+  if (points.size() < 2) {
+    return failVoid(ErrorCategory::invalidArgument,
+                    "fullInverse.invalidDistribution",
+                    "At least two target points are required");
+  }
+  if (points.size() > core::splineWorkspaceCapacity) {
+    return failVoid(ErrorCategory::capacityExceeded,
+                    "fullInverse.capacityExceeded",
+                    "Target distribution exceeds the spline capacity");
+  }
+
+  std::vector<double> xs;
+  std::vector<double> ys;
+  xs.reserve(points.size());
+  ys.reserve(points.size());
+  for (std::size_t i = 0; i < points.size(); ++i) {
+    const double s = points[i].normalizedArcLength;
+    const double q = points[i].incompressibleVelocityRatio;
+    if (!std::isfinite(s) || !std::isfinite(q)) {
+      return failVoid(ErrorCategory::invalidArgument,
+                      "fullInverse.nonFiniteParameter",
+                      "Target points must be finite");
+    }
+    if (s < 0.0 || s > 1.0) {
+      return failVoid(ErrorCategory::invalidArgument,
+                      "fullInverse.invalidDistribution",
+                      "normalizedArcLength must be in [0,1]");
+    }
+    if (i > 0 && s <= xs.back()) {
+      return failVoid(ErrorCategory::invalidArgument,
+                      "fullInverse.invalidDistribution",
+                      "normalizedArcLength must be strictly increasing");
+    }
+    xs.push_back(s);
+    ys.push_back(q);
+  }
+
+  std::vector<double> yp(ys.size(), 0.0);
+  core::math::splind(ys, xs, yp, -999.0, -999.0);
+
+  core::inverse::QSpecDistribution design;
+  design.s.assign(inv.shared.sspec.begin(), inv.shared.sspec.end());
+  design.q.resize(static_cast<std::size_t>(nsp));
+  for (int i = 0; i < nsp; ++i) {
+    design.q[static_cast<std::size_t>(i)] = core::math::seval(
+        inv.shared.sspec[static_cast<std::size_t>(i)], ys, yp, xs);
+  }
+  design.qp.assign(static_cast<std::size_t>(nsp), 0.0);
+  bool hasPositive = false;
+  bool hasNegative = false;
+  for (const double value : design.q) {
+    if (value > 0.0) {
+      hasPositive = true;
+    } else if (value < 0.0) {
+      hasNegative = true;
+    }
+  }
+  if (!hasPositive || !hasNegative) {
+    return failVoid(ErrorCategory::invalidArgument,
+                    "fullInverse.invalidDistribution",
+                    "Target distribution must contain a stagnation point");
+  }
+  if (core::inverse::splQSpec(design).isErr()) {
+    return failVoid(ErrorCategory::numericalFailure,
+                    "fullInverse.numericalFailure",
+                    "Target distribution spline failed");
+  }
+
+  const int count = static_cast<int>(definition.operatingValues.size());
+  const bool alphaKind =
+      definition.operatingKind == InverseOperatingSpecificationKind::alpha;
+  const int iacqsp = alphaKind ? 1 : 2;
+
+  std::vector<core::inverse::QSpecDistribution> qspecs(
+      static_cast<std::size_t>(count));
+  for (int k = 0; k < count; ++k) {
+    const double value = definition.operatingValues[static_cast<std::size_t>(k)];
+    qspecs[static_cast<std::size_t>(k)].al =
+        alphaKind ? value * kPi / 180.0 : 0.0;
+    qspecs[static_cast<std::size_t>(k)].cl = alphaKind ? 0.0 : value;
+  }
+  qspecs[0].s = design.s;
+  qspecs[0].q = design.q;
+  qspecs[0].qp = design.qp;
+
+  core::inverse::FullInverseState state;
+  state.circle = inv.shared.circle;
+  state.minf = session.viscous.viscals.minf;
+  state.qinf = session.operating.qinf;
+  state.sspec = inv.shared.sspec;
+  state.nsp = nsp;
+
+  if (core::inverse::calcCoefficients(state.circle, design.q,
+                                      inv.flags.lqSym)
+          .isErr()) {
+    return failVoid(ErrorCategory::numericalFailure,
+                    "fullInverse.numericalFailure",
+                    "Cn coefficient computation failed");
+  }
+  for (int k = 0; k < count; ++k) {
+    if (core::inverse::qSpecCirc(state, qspecs[static_cast<std::size_t>(k)],
+                                 iacqsp)
+            .isErr()) {
+      return failVoid(ErrorCategory::numericalFailure,
+                      "fullInverse.numericalFailure",
+                      "Target-Q generation failed");
+    }
+  }
+
+  inv.shared.circle = state.circle;
+  inv.shared.qspecs = std::move(qspecs);
+  inv.shared.nqsp = count;
+  inv.shared.iacqsp = iacqsp;
+  inv.validity.qspec = session::QSpecValidity::present;
+  inv.validity.qspecOrigin = session::QSpecOrigin::menuEdits;
+  return Result<void>::ok();
+}
+
+Result<geometry::AirfoilGeometry> geometryFromBuffer(
+    const session::SessionComposition& session) {
+  const auto& buffer = session.geometry.buffer;
+  if (buffer.x.size() != buffer.y.size() || buffer.x.size() < 2) {
+    return Result<geometry::AirfoilGeometry>::fail(
+        makeError(ErrorCategory::internal, "fullInverse.internal",
+                  "Result buffer geometry is inconsistent"));
+  }
+  std::vector<Point2D> points;
+  points.reserve(buffer.x.size());
+  for (std::size_t i = 0; i < buffer.x.size(); ++i) {
+    if (!std::isfinite(buffer.x[i]) || !std::isfinite(buffer.y[i])) {
+      return Result<geometry::AirfoilGeometry>::fail(
+          makeError(ErrorCategory::numericalFailure,
+                    "fullInverse.numericalFailure",
+                    "Result geometry contains non-finite coordinates"));
+    }
+    points.push_back(Point2D{buffer.x[i], buffer.y[i]});
+  }
+  geometry::AirfoilGeometry geometry;
+  if (!geometry.assign(buffer.name, points).success()) {
+    return Result<geometry::AirfoilGeometry>::fail(
+        makeError(ErrorCategory::internal, "fullInverse.internal",
+                  "Result geometry assignment failed"));
+  }
+  return Result<geometry::AirfoilGeometry>::ok(std::move(geometry));
+}
+
+FullInverseDiagnostics diagnosticsFromMapgen(
+    const core::inverse::MapgenDiagnostics& mapgen) {
+  FullInverseDiagnostics diagnostics;
+  diagnostics.iterations = mapgen.iterations.size();
+  if (!mapgen.iterations.empty()) {
+    diagnostics.maxCoefficientIncrement = mapgen.iterations.back().dcnMax;
+  }
+  diagnostics.status = mapgen.converged
+                           ? InverseConvergenceStatus::converged
+                           : InverseConvergenceStatus::notConverged;
+  return diagnostics;
+}
+
+Result<void> commandStatus(session::MdesCommandStatus status,
+                           const char* what) {
+  switch (status) {
+    case session::MdesCommandStatus::ok:
+      return Result<void>::ok();
+    case session::MdesCommandStatus::notInitialized:
+      return failVoid(ErrorCategory::invalidState, "fullInverse.notInitialized",
+                      std::string{what} + ": inverse state is not initialized");
+    case session::MdesCommandStatus::invalidState:
+      return failVoid(ErrorCategory::invalidState, "fullInverse.operationFailed",
+                      std::string{what} + ": invalid inverse state");
+  }
+  return failVoid(ErrorCategory::internal, "fullInverse.internal",
+                  "Unknown MDES command status");
+}
+
+// Owning snapshot of the dirty-relevant inverse state.
+struct Snapshot {
+  std::vector<double> values;
+  bool hasResult{false};
+  std::string resultName;
+  std::vector<Point2D> resultPoints;
+  std::size_t iterations{0};
+  double maxCoefficientIncrement{0.0};
+  InverseConvergenceStatus status{InverseConvergenceStatus::notRun};
+};
+
+Snapshot makeSnapshot(
+    const session::SessionComposition& session,
+    const std::optional<FullInverseDesignResult>& result) {
+  Snapshot snapshot;
+  const auto& inv = session.inverse;
+  auto push = [&snapshot](double value) { snapshot.values.push_back(value); };
+
+  push(static_cast<double>(inv.shared.nqsp));
+  push(static_cast<double>(inv.shared.iacqsp));
+  push(inv.shared.algam);
+  push(inv.shared.clgam);
+  push(inv.shared.cmgam);
+  push(static_cast<double>(inv.shared.nsp));
+  push(inv.shared.ssple);
+  for (const double value : inv.shared.sspec) {
+    push(value);
+  }
+  for (const double value : inv.shared.qgamm) {
+    push(value);
+  }
+  for (const auto& distribution : inv.shared.qspecs) {
+    push(distribution.al);
+    push(distribution.cl);
+    push(distribution.cm);
+    for (const double value : distribution.q) {
+      push(value);
+    }
+  }
+  push(inv.flags.lqSym ? 1.0 : 0.0);
+  push(inv.flags.lqSlop ? 1.0 : 0.0);
+  push(static_cast<double>(inv.shared.target.iq1));
+  push(static_cast<double>(inv.shared.target.iq2));
+  push(inv.shared.target.liqset ? 1.0 : 0.0);
+  push(inv.shared.circle.dzte.real());
+  push(inv.shared.circle.dzte.imag());
+  push(inv.shared.circle.agte);
+  for (const auto& coefficient : inv.shared.circle.coeff.cn) {
+    push(coefficient.real());
+    push(coefficient.imag());
+  }
+
+  snapshot.hasResult = result.has_value();
+  if (result.has_value()) {
+    snapshot.iterations = result->diagnostics.iterations;
+    snapshot.maxCoefficientIncrement =
+        result->diagnostics.maxCoefficientIncrement;
+    snapshot.status = result->diagnostics.status;
+    snapshot.resultName = std::string{result->geometry.name()};
+    const auto coordinates = result->geometry.coordinates();
+    snapshot.resultPoints.assign(coordinates.begin(), coordinates.end());
+  }
+  return snapshot;
+}
+
+bool samePoints(const std::vector<Point2D>& left,
+                const std::vector<Point2D>& right) {
+  if (left.size() != right.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < left.size(); ++i) {
+    if (left[i].x != right[i].x || left[i].y != right[i].y) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool sameSnapshot(const Snapshot& left, const Snapshot& right) {
+  return left.values == right.values && left.hasResult == right.hasResult &&
+         left.resultName == right.resultName &&
+         samePoints(left.resultPoints, right.resultPoints) &&
+         left.iterations == right.iterations &&
+         left.maxCoefficientIncrement == right.maxCoefficientIncrement &&
+         left.status == right.status;
+}
+
+}  // namespace
+
+class FullInverseDesignWorkspace::Impl {
+ public:
+  geometry::AirfoilGeometry source;
+  PanelingOptions paneling;
+  bool hasSource{false};
+  session::SessionComposition composition;
+  std::optional<FullInverseDesignResult> result;
+  FullInverseDiagnostics diagnostics;
+  Snapshot checkpoint;
+
+  void invalidateResult() {
+    result.reset();
+    diagnostics = {};
+  }
+
+  [[nodiscard]] Snapshot snapshot() const {
+    return makeSnapshot(composition, result);
+  }
+};
+
+FullInverseDesignWorkspace::FullInverseDesignWorkspace()
+    : impl_(std::make_unique<Impl>()) {}
+
+FullInverseDesignWorkspace::~FullInverseDesignWorkspace() = default;
+
+FullInverseDesignWorkspace::FullInverseDesignWorkspace(
+    FullInverseDesignWorkspace&&) noexcept = default;
+
+FullInverseDesignWorkspace& FullInverseDesignWorkspace::operator=(
+    FullInverseDesignWorkspace&&) noexcept = default;
+
+Result<void> FullInverseDesignWorkspace::adopt(FullInverseDesignSetup setup) {
+  Result<session::SessionComposition> built =
+      buildInitializedComposition(setup.geometry, setup.paneling);
+  if (built.isErr()) {
+    return Result<void>::fail(built.error());
+  }
+  impl_->source = std::move(setup.geometry);
+  impl_->paneling = setup.paneling;
+  impl_->composition = std::move(built.value());
+  impl_->hasSource = true;
+  impl_->invalidateResult();
+  impl_->checkpoint = impl_->snapshot();
+  return Result<void>::ok();
+}
+
+bool FullInverseDesignWorkspace::hasGeometry() const noexcept {
+  return impl_->hasSource;
+}
+
+const geometry::AirfoilGeometry&
+FullInverseDesignWorkspace::sourceGeometry() const noexcept {
+  return impl_->source;
+}
+
+PanelingOptions FullInverseDesignWorkspace::panelingOptions() const {
+  return impl_->paneling;
+}
+
+InverseTargetDistribution FullInverseDesignWorkspace::currentDistribution()
+    const {
+  InverseTargetDistribution distribution;
+  const auto& inv = impl_->composition.inverse;
+  const std::size_t count =
+      std::min(inv.shared.sspec.size(), inv.shared.qgamm.size());
+  distribution.points.reserve(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    distribution.points.push_back(
+        InverseTargetPoint{inv.shared.sspec[i], inv.shared.qgamm[i]});
+  }
+  return distribution;
+}
+
+FullInverseDesignDefinition FullInverseDesignWorkspace::designDefinition()
+    const {
+  FullInverseDesignDefinition definition;
+  const auto& inv = impl_->composition.inverse;
+  definition.operatingKind =
+      inv.shared.iacqsp == 2
+          ? InverseOperatingSpecificationKind::liftCoefficient
+          : InverseOperatingSpecificationKind::alpha;
+  for (const auto& distribution : inv.shared.qspecs) {
+    definition.operatingValues.push_back(
+        definition.operatingKind == InverseOperatingSpecificationKind::alpha
+            ? distribution.al * 180.0 / kPi
+            : distribution.cl);
+  }
+  if (!inv.shared.qspecs.empty()) {
+    const auto& first = inv.shared.qspecs.front();
+    const std::size_t count =
+        std::min(inv.shared.sspec.size(), first.q.size());
+    definition.designDistribution.points.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+      definition.designDistribution.points.push_back(
+          InverseTargetPoint{inv.shared.sspec[i], first.q[i]});
+    }
+  }
+  return definition;
+}
+
+InverseTargetSegment FullInverseDesignWorkspace::targetSegment() const {
+  const auto& target = impl_->composition.inverse.shared.target;
+  InverseTargetSegment segment;
+  if (target.iq1 >= 0) {
+    segment.firstIndex = static_cast<std::size_t>(target.iq1);
+  }
+  if (target.iq2 >= 0) {
+    segment.lastIndex = static_cast<std::size_t>(target.iq2);
+  }
+  return segment;
+}
+
+bool FullInverseDesignWorkspace::hasResult() const noexcept {
+  return impl_->result.has_value();
+}
+
+std::optional<FullInverseDesignResult> FullInverseDesignWorkspace::result()
+    const {
+  return impl_->result;
+}
+
+FullInverseDiagnostics FullInverseDesignWorkspace::diagnostics() const {
+  return impl_->diagnostics;
+}
+
+bool FullInverseDesignWorkspace::isDirty() const {
+  if (!impl_->hasSource) {
+    return false;
+  }
+  return !sameSnapshot(impl_->snapshot(), impl_->checkpoint);
+}
+
+Result<void> FullInverseDesignWorkspace::setDesignDefinition(
+    const FullInverseDesignDefinition& definition) {
+  if (!impl_->hasSource) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.noGeometry",
+                    "No geometry has been adopted");
+  }
+  session::SessionComposition candidate = impl_->composition;
+  Result<void> applied = applyDesignDefinition(candidate, definition);
+  if (applied.isErr()) {
+    return applied;
+  }
+  impl_->composition = std::move(candidate);
+  impl_->invalidateResult();
+  return Result<void>::ok();
+}
+
+Result<void>
+FullInverseDesignWorkspace::resetDesignDistributionToCurrent() {
+  if (!impl_->hasSource) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.noGeometry",
+                    "No geometry has been adopted");
+  }
+  session::SessionComposition candidate = impl_->composition;
+  const Result<void> status =
+      commandStatus(session::mdesQspecReset(candidate), "QSET");
+  if (status.isErr()) {
+    return status;
+  }
+  impl_->composition = std::move(candidate);
+  impl_->invalidateResult();
+  return Result<void>::ok();
+}
+
+Result<void> FullInverseDesignWorkspace::setSymmetry(bool enabled) {
+  if (!impl_->hasSource) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.noGeometry",
+                    "No geometry has been adopted");
+  }
+  session::SessionComposition candidate = impl_->composition;
+  if (candidate.inverse.flags.lqSym != enabled) {
+    bool newState = false;
+    const Result<void> status = commandStatus(
+        session::mdesToggleSymmetry(candidate, newState), "SYMM");
+    if (status.isErr()) {
+      return status;
+    }
+  }
+  impl_->composition = std::move(candidate);
+  impl_->invalidateResult();
+  return Result<void>::ok();
+}
+
+Result<void> FullInverseDesignWorkspace::setTrailingEdgeGap(double dx,
+                                                            double dy) {
+  if (!impl_->hasSource) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.noGeometry",
+                    "No geometry has been adopted");
+  }
+  if (!std::isfinite(dx) || !std::isfinite(dy)) {
+    return failVoid(ErrorCategory::invalidArgument,
+                    "fullInverse.nonFiniteParameter",
+                    "Trailing-edge gap must be finite");
+  }
+  session::SessionComposition candidate = impl_->composition;
+  const Result<void> status =
+      commandStatus(session::mdesSetTeGap(candidate, dx, dy), "TGAP");
+  if (status.isErr()) {
+    return status;
+  }
+  impl_->composition = std::move(candidate);
+  impl_->invalidateResult();
+  return Result<void>::ok();
+}
+
+Result<void> FullInverseDesignWorkspace::setTrailingEdgeAngle(
+    double degrees) {
+  if (!impl_->hasSource) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.noGeometry",
+                    "No geometry has been adopted");
+  }
+  if (!std::isfinite(degrees)) {
+    return failVoid(ErrorCategory::invalidArgument,
+                    "fullInverse.nonFiniteParameter",
+                    "Trailing-edge angle must be finite");
+  }
+  session::SessionComposition candidate = impl_->composition;
+  const Result<void> status =
+      commandStatus(session::mdesSetTeAngle(candidate, degrees), "TANG");
+  if (status.isErr()) {
+    return status;
+  }
+  impl_->composition = std::move(candidate);
+  impl_->invalidateResult();
+  return Result<void>::ok();
+}
+
+Result<void> FullInverseDesignWorkspace::setTargetSegment(
+    std::size_t firstIndex, std::size_t lastIndex) {
+  if (!impl_->hasSource) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.noGeometry",
+                    "No geometry has been adopted");
+  }
+  const int nsp = impl_->composition.inverse.shared.nsp;
+  if (nsp < 2) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.notInitialized",
+                    "Inverse state is not initialized");
+  }
+  if (firstIndex >= lastIndex ||
+      lastIndex >= static_cast<std::size_t>(nsp)) {
+    return failVoid(ErrorCategory::invalidArgument,
+                    "fullInverse.invalidSegment",
+                    "Segment bounds must be distinct and inside 0..nsp-1");
+  }
+  session::SessionComposition candidate = impl_->composition;
+  const core::Status status = core::inverse::setTargetSegment(
+      candidate.inverse.shared.target, static_cast<int>(firstIndex),
+      static_cast<int>(lastIndex), nsp);
+  if (status.isErr()) {
+    return failVoid(ErrorCategory::invalidArgument,
+                    "fullInverse.invalidSegment", status.error().message);
+  }
+  impl_->composition = std::move(candidate);
+  return Result<void>::ok();
+}
+
+Result<void> FullInverseDesignWorkspace::clearTargetSegment() {
+  if (!impl_->hasSource) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.noGeometry",
+                    "No geometry has been adopted");
+  }
+  const int nsp = impl_->composition.inverse.shared.nsp;
+  if (nsp < 2) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.notInitialized",
+                    "Inverse state is not initialized");
+  }
+  session::SessionComposition candidate = impl_->composition;
+  candidate.inverse.shared.target.iq1 = 0;
+  candidate.inverse.shared.target.iq2 = nsp - 1;
+  candidate.inverse.shared.target.liqset = false;
+  impl_->composition = std::move(candidate);
+  return Result<void>::ok();
+}
+
+Result<void> FullInverseDesignWorkspace::smoothTargetSegment() {
+  if (!impl_->hasSource) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.noGeometry",
+                    "No geometry has been adopted");
+  }
+  session::SessionComposition candidate = impl_->composition;
+  session::MdesSpectrumReport report;
+  const Result<void> status = commandStatus(
+      session::mdesSmoothTargetSegment(candidate, report), "SMOO");
+  if (status.isErr()) {
+    return status;
+  }
+  impl_->composition = std::move(candidate);
+  impl_->invalidateResult();
+  return Result<void>::ok();
+}
+
+Result<void> FullInverseDesignWorkspace::applyTargetFilter() {
+  if (!impl_->hasSource) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.noGeometry",
+                    "No geometry has been adopted");
+  }
+  session::SessionComposition candidate = impl_->composition;
+  session::MdesSpectrumReport report;
+  const Result<void> status =
+      commandStatus(session::mdesApplyFilter(candidate, report), "FILT");
+  if (status.isErr()) {
+    return status;
+  }
+  impl_->composition = std::move(candidate);
+  impl_->invalidateResult();
+  return Result<void>::ok();
+}
+
+Result<void> FullInverseDesignWorkspace::setSlopeMatching(bool enabled) {
+  if (!impl_->hasSource) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.noGeometry",
+                    "No geometry has been adopted");
+  }
+  session::SessionComposition candidate = impl_->composition;
+  if (candidate.inverse.flags.lqSlop != enabled) {
+    (void)session::mdesToggleSlopeMatch(candidate);
+  }
+  impl_->composition = std::move(candidate);
+  return Result<void>::ok();
+}
+
+Result<std::vector<FullInverseCoefficientRow>>
+FullInverseDesignWorkspace::coefficientSpectrum() const {
+  session::MdesDumpData data;
+  const session::MdesDumpStatus status =
+      session::currentMdesCnDumpData(impl_->composition, data);
+  if (status != session::MdesDumpStatus::available) {
+    return Result<std::vector<FullInverseCoefficientRow>>::fail(
+        makeError(ErrorCategory::invalidState, "fullInverse.notInitialized",
+                  "Coefficient spectrum is not available"));
+  }
+  std::vector<FullInverseCoefficientRow> rows;
+  rows.reserve(data.rows.size());
+  for (const auto& row : data.rows) {
+    rows.push_back(FullInverseCoefficientRow{
+        static_cast<std::size_t>(row.m), row.cnReal, row.cnImag, row.piqReal,
+        row.piqImag});
+  }
+  return Result<std::vector<FullInverseCoefficientRow>>::ok(std::move(rows));
+}
+
+Result<FullInverseDesignResult> FullInverseDesignWorkspace::perturbAndExecute(
+    std::size_t modeIndex, double realIncrement, double imaginaryIncrement) {
+  if (!impl_->hasSource) {
+    return Result<FullInverseDesignResult>::fail(
+        makeError(ErrorCategory::invalidState, "fullInverse.noGeometry",
+                  "No geometry has been adopted"));
+  }
+  if (!std::isfinite(realIncrement) || !std::isfinite(imaginaryIncrement)) {
+    return Result<FullInverseDesignResult>::fail(
+        makeError(ErrorCategory::invalidArgument,
+                  "fullInverse.nonFiniteParameter",
+                  "Perturbation increments must be finite"));
+  }
+  session::SessionComposition candidate = impl_->composition;
+  const int mc = candidate.inverse.shared.circle.grid.mc;
+  if (mc < 1 || modeIndex >= static_cast<std::size_t>(mc)) {
+    return Result<FullInverseDesignResult>::fail(
+        makeError(ErrorCategory::invalidArgument,
+                  "fullInverse.invalidCoefficientIndex",
+                  "Coefficient index is outside 0..mc-1"));
+  }
+  const session::MdesPerturbResult perturb =
+      session::mdesPerturbCoefficientAndExecute(
+          candidate, static_cast<int>(modeIndex) + 1, realIncrement,
+          imaginaryIncrement);
+  if (perturb.status != session::MdesPerturbStatus::ok) {
+    const bool invalidIndex =
+        perturb.status == session::MdesPerturbStatus::invalidIndex;
+    const bool notInitialized =
+        perturb.status == session::MdesPerturbStatus::notInitialized;
+    return Result<FullInverseDesignResult>::fail(makeError(
+        invalidIndex ? ErrorCategory::invalidArgument
+                     : (notInitialized ? ErrorCategory::invalidState
+                                       : ErrorCategory::numericalFailure),
+        invalidIndex ? "fullInverse.invalidCoefficientIndex"
+                     : (notInitialized ? "fullInverse.notInitialized"
+                                       : "fullInverse.numericalFailure"),
+        perturb.message));
+  }
+  Result<geometry::AirfoilGeometry> geometry = geometryFromBuffer(candidate);
+  if (geometry.isErr()) {
+    return Result<FullInverseDesignResult>::fail(geometry.error());
+  }
+  FullInverseDesignResult result;
+  result.geometry = std::move(geometry.value());
+  result.diagnostics = diagnosticsFromMapgen(perturb.execute.mapgen);
+  impl_->composition = std::move(candidate);
+  impl_->result = result;
+  impl_->diagnostics = result.diagnostics;
+  return Result<FullInverseDesignResult>::ok(std::move(result));
+}
+
+Result<FullInverseDesignResult> FullInverseDesignWorkspace::execute() {
+  if (!impl_->hasSource) {
+    return Result<FullInverseDesignResult>::fail(
+        makeError(ErrorCategory::invalidState, "fullInverse.noGeometry",
+                  "No geometry has been adopted"));
+  }
+  session::SessionComposition candidate = impl_->composition;
+  const session::MdesExecuteResult executed =
+      session::executeMdesDesign(candidate);
+  if (executed.status == session::MdesExecuteStatus::notInitialized) {
+    return Result<FullInverseDesignResult>::fail(
+        makeError(ErrorCategory::invalidState, "fullInverse.notInitialized",
+                  executed.message));
+  }
+  if (executed.status == session::MdesExecuteStatus::coreError) {
+    return Result<FullInverseDesignResult>::fail(
+        makeError(ErrorCategory::numericalFailure,
+                  "fullInverse.numericalFailure", executed.message));
+  }
+  Result<geometry::AirfoilGeometry> geometry = geometryFromBuffer(candidate);
+  if (geometry.isErr()) {
+    return Result<FullInverseDesignResult>::fail(geometry.error());
+  }
+  FullInverseDesignResult result;
+  result.geometry = std::move(geometry.value());
+  result.diagnostics = diagnosticsFromMapgen(executed.mapgen);
+  impl_->composition = std::move(candidate);
+  impl_->result = result;
+  impl_->diagnostics = result.diagnostics;
+  return Result<FullInverseDesignResult>::ok(std::move(result));
+}
+
+Result<void> FullInverseDesignWorkspace::markClean() {
+  if (!impl_->hasSource) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.noGeometry",
+                    "No geometry has been adopted");
+  }
+  impl_->checkpoint = impl_->snapshot();
+  return Result<void>::ok();
+}
+
+Result<void> FullInverseDesignWorkspace::resetToSource() {
+  if (!impl_->hasSource) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.noGeometry",
+                    "No geometry has been adopted");
+  }
+  Result<session::SessionComposition> built =
+      buildInitializedComposition(impl_->source, impl_->paneling);
+  if (built.isErr()) {
+    return Result<void>::fail(built.error());
+  }
+  impl_->composition = std::move(built.value());
+  impl_->invalidateResult();
+  impl_->checkpoint = impl_->snapshot();
+  return Result<void>::ok();
+}
+
+}  // namespace xfoil
+
+// End: src/session/FullInverseDesignWorkspace.cpp
