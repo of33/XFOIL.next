@@ -50,6 +50,7 @@ using xfoil::InverseOperatingSpecificationKind;
 using xfoil::gui::InversePerturbRequest;
 using xfoil::InverseTargetPoint;
 using xfoil::InverseTargetSegment;
+using xfoil::gui::InverseMixedTargetDialog;
 using xfoil::gui::InversePerturbDialog;
 using xfoil::gui::InverseSegmentDialog;
 using xfoil::gui::InverseSpectrumDialog;
@@ -153,6 +154,83 @@ class InverseDesignDialogsTests : public QObject {
     }
     QCOMPARE(dialog.valuesTable()->rowCount(), 1);
     QVERIFY(dialog.collectDefinition().isOk());
+  }
+
+  void mixedTargetDialogKeepsGridReadOnly() {
+    xfoil::InverseTargetDistribution target;
+    target.points = {InverseTargetPoint{0.0, -1.0},
+                     InverseTargetPoint{0.5, 1.0},
+                     InverseTargetPoint{1.0, -0.5}};
+    InverseMixedTargetDialog dialog(target);
+    QCOMPARE(dialog.table()->rowCount(), 3);
+    QCOMPARE(dialog.table()->columnCount(), 2);
+    QVERIFY(!(dialog.table()->item(0, 0)->flags() &
+              Qt::ItemIsEditable));
+    QVERIFY(dialog.table()->item(0, 1)->flags() &
+            Qt::ItemIsEditable);
+    QVERIFY(dialog.findChild<QPushButton*>(
+                QStringLiteral("inverseTargetAddRowButton")) ==
+            nullptr);
+    QVERIFY(dialog.findChild<QPushButton*>(
+                QStringLiteral("inverseTargetSortButton")) ==
+            nullptr);
+    const auto parsed = dialog.collectTarget();
+    QVERIFY(parsed.isOk());
+    QCOMPARE(parsed.value().points.size(), std::size_t{3});
+    QCOMPARE(parsed.value().points[0].normalizedArcLength, 0.0);
+    QCOMPARE(parsed.value().points[2].normalizedArcLength, 1.0);
+
+    dialog.table()->item(1, 1)->setText(QStringLiteral("bad"));
+    QVERIFY(dialog.collectTarget().isErr());
+  }
+
+  void mixedTargetDialogShowsOnlySelectedSegment() {
+    xfoil::InverseTargetDistribution target;
+    target.points = {InverseTargetPoint{0.0, -1.0},
+                     InverseTargetPoint{0.3, -0.5},
+                     InverseTargetPoint{0.6, 0.8},
+                     InverseTargetPoint{1.0, -0.2}};
+    InverseMixedTargetDialog dialog(target, InverseTargetSegment{1, 2});
+    QCOMPARE(dialog.table()->rowCount(), 2);
+    QCOMPARE(dialog.table()->item(0, 0)->text(),
+             QLocale().toString(0.3, 'g', 12));
+    QCOMPARE(dialog.table()->item(1, 0)->text(),
+             QLocale().toString(0.6, 'g', 12));
+    dialog.table()->item(0, 1)->setText(QStringLiteral("0.25"));
+    const auto edited = dialog.collectTarget();
+    QVERIFY(edited.isOk());
+    QCOMPARE(edited.value().points.size(), std::size_t{4});
+    QCOMPARE(edited.value().points[0].incompressibleVelocityRatio, -1.0);
+    QCOMPARE(edited.value().points[1].incompressibleVelocityRatio, 0.25);
+    QCOMPARE(edited.value().points[3].incompressibleVelocityRatio, -0.2);
+    QCOMPARE(edited.value().points[1].normalizedArcLength, 0.3);
+    QCOMPARE(edited.value().points[2].normalizedArcLength, 0.6);
+  }
+
+  void mixedTargetDialogApplyCallbackKeepsGrid() {
+    xfoil::InverseTargetDistribution target;
+    target.points = {InverseTargetPoint{0.0, -1.0},
+                     InverseTargetPoint{1.0, 1.0}};
+    InverseMixedTargetDialog dialog(target);
+    bool applied = false;
+    std::size_t pointCount = 0;
+    double firstX = -1.0;
+    double lastX = -1.0;
+    dialog.setApplyCallback(
+        [&applied, &pointCount, &firstX,
+         &lastX](const xfoil::InverseTargetDistribution& value) {
+          applied = true;
+          pointCount = value.points.size();
+          firstX = value.points.front().normalizedArcLength;
+          lastX = value.points.back().normalizedArcLength;
+          return xfoil::Result<void>::ok();
+        });
+    dialog.applyButton()->click();
+    QVERIFY(applied);
+    QCOMPARE(pointCount, std::size_t{2});
+    QCOMPARE(firstX, 0.0);
+    QCOMPARE(lastX, 1.0);
+    QCOMPARE(dialog.result(), static_cast<int>(QDialog::Accepted));
   }
 
   void perturbDialogValidatesNumbers() {

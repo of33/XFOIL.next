@@ -159,7 +159,7 @@ class XFoilInverseDesignWidgetOperationsTests : public QObject {
 
     QVERIFY(child<QWidget>(widget, "fullInverseControls") != nullptr);
     QVERIFY(child<QWidget>(widget, "fullInverseTargetPanel") != nullptr);
-    QVERIFY(child<QWidget>(widget, "mixedInverseTargetPanel") == nullptr);
+    QVERIFY(child<QWidget>(widget, "mixedInverseTargetPanel") != nullptr);
     QVERIFY(!widget.isDirty());
     QVERIFY(!widget.fullInverseDirty());
     QVERIFY(!widget.mixedInverseDirty());

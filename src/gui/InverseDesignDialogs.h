@@ -29,6 +29,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <vector>
 
 #include <QDialog>
@@ -103,6 +104,44 @@ class InverseTargetDialog : public QDialog {
   QLabel* validationLabel_{};
   QPushButton* addValueButton_{};
   QPushButton* deleteValueButton_{};
+  QPushButton* applyButton_{};
+  ApplyCallback applyCallback_;
+};
+
+class InverseMixedTargetDialog : public QDialog {
+ public:
+  using ApplyCallback =
+      std::function<Result<void>(const InverseTargetDistribution&)>;
+
+  explicit InverseMixedTargetDialog(
+      const InverseTargetDistribution& target,
+      std::optional<InverseTargetSegment> segment = std::nullopt,
+      QWidget* parent = nullptr);
+
+  void setApplyCallback(ApplyCallback callback);
+  [[nodiscard]]
+  Result<InverseTargetDistribution> collectTarget() const;
+
+  [[nodiscard]]
+  QTableWidget* table() const noexcept {
+    return table_;
+  }
+  [[nodiscard]]
+  QPushButton* applyButton() const noexcept {
+    return applyButton_;
+  }
+  [[nodiscard]]
+  QLabel* validationLabel() const noexcept {
+    return validationLabel_;
+  }
+
+ private:
+  void onApply();
+
+  InverseTargetDistribution fullTarget_;
+  std::vector<std::size_t> displayedIndices_;
+  QTableWidget* table_{};
+  QLabel* validationLabel_{};
   QPushButton* applyButton_{};
   ApplyCallback applyCallback_;
 };

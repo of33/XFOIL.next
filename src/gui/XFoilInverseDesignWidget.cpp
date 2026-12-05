@@ -134,10 +134,32 @@ QString mixedStateText(const InverseWorkerSnapshot& snapshot) {
   if (!snapshot.hasGeometry) {
     return QStringLiteral("No airfoil");
   }
-  if (snapshot.mixedDirty) {
-    return QStringLiteral("Modified");
+  if (snapshot.mixedHasResult) {
+    switch (snapshot.mixedDiagnostics.status) {
+      case InverseConvergenceStatus::converged:
+        return QStringLiteral("Converged");
+      case InverseConvergenceStatus::notConverged:
+        return QStringLiteral("Not converged");
+      case InverseConvergenceStatus::notRun:
+        break;
+    }
   }
-  return QStringLiteral("Ready");
+  return snapshot.mixedDirty ? QStringLiteral("Modified")
+                             : QStringLiteral("Ready");
+}
+
+QColor mixedStateColor(const InverseWorkerSnapshot& snapshot) {
+  if (snapshot.mixedHasResult &&
+      snapshot.mixedDiagnostics.status ==
+          InverseConvergenceStatus::converged) {
+    return QColor(27, 94, 32);
+  }
+  if (snapshot.mixedHasResult &&
+      snapshot.mixedDiagnostics.status ==
+          InverseConvergenceStatus::notConverged) {
+    return QColor(176, 0, 32);
+  }
+  return QColor(75, 75, 75);
 }
 
 QColor stateColor(const InverseWorkerSnapshot& snapshot) {
@@ -235,12 +257,31 @@ class XFoilInverseDesignWidget::Impl {
     QLabel* status{};
   };
 
-  enum class JobKind { none, execute, perturb };
+  struct MixedControls {
+    QFrame* panel{};
+    QPushButton* editTarget{};
+    QPushButton* resetTarget{};
+    QPushButton* markSegment{};
+    QPushButton* setSegment{};
+    QPushButton* clearSegment{};
+    QPushButton* smooth{};
+    QCheckBox* slopeMatching{};
+    QCheckBox* endpointCurvature{};
+    QLineEdit* maxIterations{};
+    QPushButton* execute{};
+    QPushButton* restore{};
+    QPushButton* cancel{};
+    QLabel* diagnostics{};
+    QLabel* status{};
+  };
+
+  enum class JobKind { none, execute, perturb, mixedExecute };
 
   void build();
   void buildPage(ModePage& page, const QString& prefix,
                  const QString& distributionTitle, InverseDesignMode mode);
   void buildFullControls(QVBoxLayout* pageLayout);
+  void buildMixedControls(QVBoxLayout* pageLayout);
   void startWorker();
   void shutdown();
 
@@ -253,11 +294,27 @@ class XFoilInverseDesignWidget::Impl {
   void updateFullMappingDefaults();
   void setStatus(const QString& text, const QString& tooltip = {});
   void reportError(const Error& error);
+  void setMixedStatus(const QString& text,
+                      const QString& tooltip = {});
+  void reportMixedError(const Error& error);
+  bool mixedIterationLimitValid() const;
+  int mixedIterationLimit() const;
 
   void openTargetDialog();
   void openPerturbDialog();
   void openSegmentDialog();
   void openSpectrumDialog();
+  void openMixedTargetDialog();
+  void resetMixedTarget();
+  void openMixedSegmentDialog();
+  void clearMixedSegment();
+  void smoothMixedSegment();
+  void startMixedMark();
+  void stopMixedMark();
+  void cancelMixedMark();
+  void onMixedPointSelected(std::size_t index);
+  void startMixedExecute();
+  void restoreMixed();
   void applyGap();
   void applyAngle();
   void startExecute();
@@ -321,11 +378,25 @@ class XFoilInverseDesignWidget::Impl {
     return Result<void>::ok();
   }
 
+  template <typename Function>
+  Result<void> runMixedSync(Function&& function,
+                            const QString& successText) {
+    const Result<void> result =
+        invokeSync(std::forward<Function>(function));
+    if (result.isErr()) {
+      reportMixedError(result.error());
+      return result;
+    }
+    setMixedStatus(successText);
+    return Result<void>::ok();
+  }
+
   XFoilInverseDesignWidget* owner_{};
   QTabWidget* modeTabs_{};
   ModePage fullPage_{};
   ModePage mixedPage_{};
   FullControls fullControls_{};
+  MixedControls mixedControls_{};
   QThread* thread_{};
   GuiInverseDesignWorker* worker_{};
   bool workerReady_{false};
@@ -342,6 +413,8 @@ class XFoilInverseDesignWidget::Impl {
   bool symmetryState_{false};
   bool slopeMatchingState_{false};
   InversePerturbRequest lastPerturb_{};
+  bool mixedMarkActive_{false};
+  std::optional<std::size_t> mixedMarkFirst_;
 };
 
 void XFoilInverseDesignWidget::Impl::startWorker() {
@@ -377,6 +450,7 @@ void XFoilInverseDesignWidget::Impl::shutdown() {
     return;
   }
   shutdown_ = true;
+  stopMixedMark();
   if (worker_ != nullptr && busy_) {
     worker_->requestCancellation();
   }
@@ -524,6 +598,8 @@ void XFoilInverseDesignWidget::Impl::buildPage(
 
   if (mode == InverseDesignMode::fullInverse) {
     buildFullControls(pageLayout);
+  } else {
+    buildMixedControls(pageLayout);
   }
 
   page.resultSplitter = new QSplitter(Qt::Horizontal, page.page);
@@ -611,6 +687,13 @@ void XFoilInverseDesignWidget::Impl::buildPage(
                 ? GeometryDesignPlotView::ScaleMode::proportional
                 : GeometryDesignPlotView::ScaleMode::maximizeY);
       });
+
+  if (mode == InverseDesignMode::mixedInverse) {
+    page.distributionView->setPointSelectionCallback(
+        [this](std::size_t index) { onMixedPointSelected(index); });
+    page.distributionView->setSelectionCancelledCallback(
+        [this]() { cancelMixedMark(); });
+  }
 
   QObject::connect(page.showSourceCheck, &QCheckBox::toggled, owner_,
                    [this](bool checked) {
@@ -870,6 +953,211 @@ void XFoilInverseDesignWidget::Impl::buildFullControls(
                    [this]() { cancelJob(); });
 }
 
+void XFoilInverseDesignWidget::Impl::buildMixedControls(
+    QVBoxLayout* pageLayout) {
+  auto* controls = new QWidget(mixedPage_.page);
+  controls->setObjectName(QStringLiteral("mixedInverseControls"));
+  auto* grid = new QGridLayout(controls);
+  grid->setContentsMargins(0, 0, 0, 0);
+  grid->setHorizontalSpacing(4);
+  grid->setVerticalSpacing(4);
+  grid->setColumnStretch(0, 1);
+  grid->setColumnStretch(1, 1);
+
+  auto* targetContent = new QWidget(controls);
+  auto* targetLayout = new QHBoxLayout(targetContent);
+  targetLayout->setContentsMargins(2, 0, 2, 0);
+  targetLayout->setSpacing(4);
+  mixedControls_.editTarget =
+      new QPushButton(QStringLiteral("Edit target Q\u2026"),
+                      targetContent);
+  mixedControls_.editTarget->setObjectName(
+      QStringLiteral("mixedInverseEditTargetButton"));
+  mixedControls_.resetTarget = new QPushButton(
+      QStringLiteral("Reset target to current Q"), targetContent);
+  mixedControls_.resetTarget->setObjectName(
+      QStringLiteral("mixedInverseResetTargetButton"));
+  targetLayout->addWidget(mixedControls_.editTarget);
+  targetLayout->addWidget(mixedControls_.resetTarget);
+  targetLayout->addStretch(1);
+  grid->addWidget(makePanel(QStringLiteral("mixedInverseTargetPanel"),
+                            QStringLiteral("Target Q"), targetContent,
+                            controls),
+                  0, 0);
+
+  auto* segmentContent = new QWidget(controls);
+  auto* segment = new QGridLayout(segmentContent);
+  segment->setContentsMargins(2, 0, 2, 0);
+  segment->setHorizontalSpacing(4);
+  segment->setVerticalSpacing(2);
+  mixedControls_.markSegment = new QPushButton(
+      QStringLiteral("Mark target segment"), segmentContent);
+  mixedControls_.markSegment->setObjectName(
+      QStringLiteral("mixedInverseMarkSegmentButton"));
+  mixedControls_.markSegment->setCheckable(true);
+  mixedControls_.markSegment->setToolTip(
+      QStringLiteral("Select the first and second target-Q support points "
+                     "in the Q plot."));
+  mixedControls_.setSegment = new QPushButton(
+      QStringLiteral("Set segment by index\u2026"), segmentContent);
+  mixedControls_.setSegment->setObjectName(
+      QStringLiteral("mixedInverseSetSegmentButton"));
+  mixedControls_.clearSegment = new QPushButton(
+      QStringLiteral("Clear segment"), segmentContent);
+  mixedControls_.clearSegment->setObjectName(
+      QStringLiteral("mixedInverseClearSegmentButton"));
+  mixedControls_.smooth = new QPushButton(
+      QStringLiteral("Smooth target segment"), segmentContent);
+  mixedControls_.smooth->setObjectName(
+      QStringLiteral("mixedInverseSmoothButton"));
+  mixedControls_.smooth->setToolTip(
+      QStringLiteral("Smooth the marked segment, or the full target "
+                     "distribution when no segment is marked."));
+  segment->addWidget(mixedControls_.markSegment, 0, 0);
+  segment->addWidget(mixedControls_.setSegment, 0, 1);
+  segment->addWidget(mixedControls_.clearSegment, 1, 0);
+  segment->addWidget(mixedControls_.smooth, 1, 1);
+  grid->addWidget(makePanel(QStringLiteral("mixedInverseSegmentPanel"),
+                            QStringLiteral("Target Segment"),
+                            segmentContent, controls),
+                  0, 1);
+
+  auto* constraintsContent = new QWidget(controls);
+  auto* constraints = new QVBoxLayout(constraintsContent);
+  constraints->setContentsMargins(2, 0, 2, 0);
+  constraints->setSpacing(2);
+  mixedControls_.slopeMatching =
+      new QCheckBox(QStringLiteral("Slope matching"),
+                    constraintsContent);
+  mixedControls_.slopeMatching->setObjectName(
+      QStringLiteral("mixedInverseSlopeMatchingCheck"));
+  mixedControls_.slopeMatching->setToolTip(
+      QStringLiteral("Match the target-segment endpoint slopes (SLOP)."));
+  mixedControls_.endpointCurvature = new QCheckBox(
+      QStringLiteral("Endpoint curvature constraint"),
+      constraintsContent);
+  mixedControls_.endpointCurvature->setObjectName(
+      QStringLiteral("mixedInverseEndpointCurvatureCheck"));
+  mixedControls_.endpointCurvature->setToolTip(
+      QStringLiteral("Historical QDES CPXX endpoint curvature condition."));
+  constraints->addWidget(mixedControls_.slopeMatching);
+  constraints->addWidget(mixedControls_.endpointCurvature);
+  constraints->addStretch(1);
+  grid->addWidget(makePanel(QStringLiteral("mixedInverseConstraintsPanel"),
+                            QStringLiteral("Constraints"),
+                            constraintsContent, controls),
+                  1, 0);
+
+  auto* executeContent = new QWidget(controls);
+  auto* execute = new QGridLayout(executeContent);
+  execute->setContentsMargins(2, 0, 2, 0);
+  execute->setHorizontalSpacing(4);
+  execute->setVerticalSpacing(2);
+  execute->addWidget(new QLabel(QStringLiteral("Max iterations"),
+                                executeContent),
+                     0, 0);
+  mixedControls_.maxIterations = new QLineEdit(executeContent);
+  mixedControls_.maxIterations->setObjectName(
+      QStringLiteral("mixedInverseMaxIterationsEdit"));
+  mixedControls_.maxIterations->setPlaceholderText(
+      QStringLiteral("Required"));
+  mixedControls_.maxIterations->setMaximumWidth(80);
+  execute->addWidget(mixedControls_.maxIterations, 0, 1);
+  mixedControls_.execute = new QPushButton(
+      QStringLiteral("Execute Mixed Inverse"), executeContent);
+  mixedControls_.execute->setObjectName(
+      QStringLiteral("mixedInverseExecuteButton"));
+  mixedControls_.restore = new QPushButton(
+      QStringLiteral("Restore before last Execute"), executeContent);
+  mixedControls_.restore->setObjectName(
+      QStringLiteral("mixedInverseRestoreButton"));
+  mixedControls_.cancel =
+      new QPushButton(QStringLiteral("Cancel"), executeContent);
+  mixedControls_.cancel->setObjectName(
+      QStringLiteral("mixedInverseCancelButton"));
+  mixedControls_.cancel->setVisible(false);
+  mixedControls_.diagnostics = new QLabel(executeContent);
+  mixedControls_.diagnostics->setObjectName(
+      QStringLiteral("mixedInverseDiagnosticsLabel"));
+  mixedControls_.diagnostics->setStyleSheet(
+      QStringLiteral("color: #4b4b4b;"));
+  execute->addWidget(mixedControls_.execute, 0, 2);
+  execute->addWidget(mixedControls_.restore, 1, 0, 1, 2);
+  execute->addWidget(mixedControls_.cancel, 1, 2);
+  QHBoxLayout* executeHeader = nullptr;
+  QWidget* executePanel = makePanel(
+      QStringLiteral("mixedInverseExecutePanel"), QStringLiteral("Execute"),
+      executeContent, controls, &executeHeader);
+  executeHeader->addWidget(mixedControls_.diagnostics);
+  grid->addWidget(executePanel, 1, 1);
+
+  mixedControls_.status = new QLabel(controls);
+  mixedControls_.status->setObjectName(
+      QStringLiteral("mixedInverseStatusLabel"));
+  mixedControls_.status->setWordWrap(true);
+  mixedControls_.status->setStyleSheet(
+      QStringLiteral("color: #4b4b4b;"));
+  grid->addWidget(mixedControls_.status, 2, 0, 1, 2);
+  pageLayout->addWidget(controls);
+
+  QObject::connect(mixedControls_.editTarget, &QPushButton::clicked,
+                   owner_, [this]() { openMixedTargetDialog(); });
+  QObject::connect(mixedControls_.resetTarget, &QPushButton::clicked,
+                   owner_, [this]() { resetMixedTarget(); });
+  QObject::connect(mixedControls_.markSegment, &QPushButton::clicked,
+                   owner_, [this]() { startMixedMark(); });
+  QObject::connect(mixedControls_.setSegment, &QPushButton::clicked,
+                   owner_, [this]() { openMixedSegmentDialog(); });
+  QObject::connect(mixedControls_.clearSegment, &QPushButton::clicked,
+                   owner_, [this]() { clearMixedSegment(); });
+  QObject::connect(mixedControls_.smooth, &QPushButton::clicked,
+                   owner_, [this]() { smoothMixedSegment(); });
+  QObject::connect(mixedControls_.slopeMatching, &QCheckBox::toggled,
+                   owner_, [this](bool checked) {
+                     const bool previous =
+                         snapshot_.has_value()
+                             ? snapshot_->mixedSlopeMatching
+                             : false;
+                     const Result<void> result = runMixedSync(
+                         [this, checked]() {
+                           return worker_->setMixedSlopeMatching(checked);
+                         },
+                         QStringLiteral("Constraints updated"));
+                     if (result.isErr()) {
+                       QSignalBlocker blocker(
+                           mixedControls_.slopeMatching);
+                       mixedControls_.slopeMatching->setChecked(previous);
+                     }
+                   });
+  QObject::connect(
+      mixedControls_.endpointCurvature, &QCheckBox::toggled, owner_,
+      [this](bool checked) {
+        const bool previous =
+            snapshot_.has_value()
+                ? snapshot_->mixedEndpointCurvature
+                : false;
+        const Result<void> result = runMixedSync(
+            [this, checked]() {
+              return worker_->setMixedEndpointCurvatureConstraint(checked);
+            },
+            QStringLiteral("Constraints updated"));
+        if (result.isErr()) {
+          QSignalBlocker blocker(mixedControls_.endpointCurvature);
+          mixedControls_.endpointCurvature->setChecked(previous);
+        }
+      });
+  QObject::connect(mixedControls_.maxIterations, &QLineEdit::textChanged,
+                   owner_, [this](const QString&) {
+                     updateControls();
+                   });
+  QObject::connect(mixedControls_.execute, &QPushButton::clicked,
+                   owner_, [this]() { startMixedExecute(); });
+  QObject::connect(mixedControls_.restore, &QPushButton::clicked,
+                   owner_, [this]() { restoreMixed(); });
+  QObject::connect(mixedControls_.cancel, &QPushButton::clicked,
+                   owner_, [this]() { cancelJob(); });
+}
+
 void XFoilInverseDesignWidget::Impl::updateFullMappingDefaults() {
   if (fullControls_.symmetry == nullptr) {
     return;
@@ -895,6 +1183,7 @@ Result<void> XFoilInverseDesignWidget::Impl::applySetup(
   if (busy_) {
     return Result<void>::fail(busyError());
   }
+  stopMixedMark();
   auto result = invokeWorker(
       [this, setup = std::move(setup)]() mutable {
         return worker_->adoptSetup(
@@ -923,6 +1212,7 @@ Result<void> XFoilInverseDesignWidget::Impl::resetMode(
   if (busy_) {
     return Result<void>::fail(busyError());
   }
+  stopMixedMark();
   auto result = invokeWorker([this, mode]() {
     return worker_->resetMode(mode == InverseDesignMode::fullInverse
                                   ? 0
@@ -1008,7 +1298,8 @@ void XFoilInverseDesignWidget::Impl::refreshMixed(bool fit) {
       QString::number(snapshot.mixedSource.pointCount()));
   mixedPage_.stateLabel->setText(mixedStateText(snapshot));
   mixedPage_.stateLabel->setStyleSheet(
-      QStringLiteral("border: 0; color: #4b4b4b;"));
+      QStringLiteral("border: 0; color: %1;")
+          .arg(mixedStateColor(snapshot).name()));
   mixedPage_.geometryView->setGeometryData(
       snapshot.mixedSource, snapshot.mixedWorking, std::nullopt, fit);
   mixedPage_.geometryView->setShowSourceAirfoil(showSource_);
@@ -1022,6 +1313,25 @@ void XFoilInverseDesignWidget::Impl::refreshMixed(bool fit) {
   mixedPage_.differenceView->setSnapshot(
       distribution, snapshot.mixedSegment.has_value(),
       snapshot.mixedSegment.value_or(InverseTargetSegment{}), fit);
+
+  if (mixedControls_.diagnostics != nullptr) {
+    if (snapshot.mixedDiagnostics.status ==
+        InverseConvergenceStatus::notRun) {
+      mixedControls_.diagnostics->clear();
+    } else {
+      mixedControls_.diagnostics->setText(
+          QStringLiteral("Iterations: %1")
+              .arg(snapshot.mixedDiagnostics.iterations));
+    }
+  }
+  if (mixedControls_.slopeMatching != nullptr) {
+    QSignalBlocker slopeBlocker(mixedControls_.slopeMatching);
+    QSignalBlocker endpointBlocker(mixedControls_.endpointCurvature);
+    mixedControls_.slopeMatching->setChecked(
+        snapshot.mixedSlopeMatching);
+    mixedControls_.endpointCurvature->setChecked(
+        snapshot.mixedEndpointCurvature);
+  }
 }
 
 void XFoilInverseDesignWidget::Impl::updateControls() {
@@ -1049,12 +1359,46 @@ void XFoilInverseDesignWidget::Impl::updateControls() {
   setEnabled(fullControls_.execute, idle);
   setEnabled(fullControls_.perturb, idle);
   setEnabled(fullControls_.spectrum, idle);
-  setEnabled(fullControls_.cancel, busy_ && !cancelling_);
+  const bool fullJob =
+      busy_ && (activeJobKind_ == JobKind::execute ||
+                activeJobKind_ == JobKind::perturb);
+  setEnabled(fullControls_.cancel, fullJob && !cancelling_);
   if (fullControls_.cancel != nullptr) {
-    fullControls_.cancel->setVisible(busy_);
+    fullControls_.cancel->setVisible(fullJob);
     fullControls_.cancel->setText(
         cancelling_ ? QStringLiteral("Cancelling\u2026")
                     : QStringLiteral("Cancel"));
+  }
+
+  setEnabled(mixedControls_.editTarget, idle);
+  setEnabled(mixedControls_.resetTarget, idle);
+  setEnabled(mixedControls_.markSegment, idle);
+  setEnabled(mixedControls_.setSegment, idle);
+  setEnabled(mixedControls_.clearSegment, idle);
+  setEnabled(mixedControls_.smooth, idle);
+  setEnabled(mixedControls_.slopeMatching, idle);
+  setEnabled(mixedControls_.endpointCurvature, idle);
+  setEnabled(mixedControls_.maxIterations, idle);
+  const bool mixedSegment =
+      snapshot_.has_value() && snapshot_->mixedSegment.has_value();
+  setEnabled(mixedControls_.execute,
+             idle && mixedSegment && mixedIterationLimitValid());
+  setEnabled(mixedControls_.restore,
+             idle && snapshot_.has_value() && snapshot_->mixedCanRestore);
+  const bool mixedJob =
+      busy_ && activeJobKind_ == JobKind::mixedExecute;
+  setEnabled(mixedControls_.cancel, mixedJob && !cancelling_);
+  if (mixedControls_.cancel != nullptr) {
+    mixedControls_.cancel->setVisible(mixedJob);
+    mixedControls_.cancel->setText(
+        cancelling_ ? QStringLiteral("Cancelling\u2026")
+                    : QStringLiteral("Cancel"));
+  }
+  if (mixedControls_.execute != nullptr) {
+    mixedControls_.execute->setText(
+        busy_ && activeJobKind_ == JobKind::mixedExecute
+            ? QStringLiteral("Executing\u2026")
+            : QStringLiteral("Execute Mixed Inverse"));
   }
   fullPage_.resetButton->setEnabled(
       idle && snapshot_.has_value() && snapshot_->fullDirty);
@@ -1093,6 +1437,223 @@ void XFoilInverseDesignWidget::Impl::setStatus(const QString& text,
 void XFoilInverseDesignWidget::Impl::reportError(const Error& error) {
   setStatus(QString::fromStdString(error.message),
             QString::fromStdString(error.code));
+}
+
+void XFoilInverseDesignWidget::Impl::setMixedStatus(
+    const QString& text, const QString& tooltip) {
+  if (mixedControls_.status == nullptr) {
+    return;
+  }
+  mixedControls_.status->setText(text);
+  mixedControls_.status->setToolTip(tooltip.isEmpty() ? text : tooltip);
+}
+
+void XFoilInverseDesignWidget::Impl::reportMixedError(
+    const Error& error) {
+  setMixedStatus(QString::fromStdString(error.message),
+                 QString::fromStdString(error.code));
+}
+
+bool XFoilInverseDesignWidget::Impl::mixedIterationLimitValid() const {
+  return mixedIterationLimit() > 0;
+}
+
+int XFoilInverseDesignWidget::Impl::mixedIterationLimit() const {
+  if (mixedControls_.maxIterations == nullptr) {
+    return -1;
+  }
+  const QString text =
+      mixedControls_.maxIterations->text().trimmed();
+  if (text.isEmpty()) {
+    return -1;
+  }
+  bool ok = false;
+  int value = text.toInt(&ok);
+  if (!ok) {
+    value = QLocale::system().toInt(text, &ok);
+  }
+  if (!ok) {
+    value = QLocale::c().toInt(text, &ok);
+  }
+  return ok ? value : -1;
+}
+
+void XFoilInverseDesignWidget::Impl::openMixedTargetDialog() {
+  if (busy_ || !snapshot_.has_value()) {
+    return;
+  }
+  InverseMixedTargetDialog dialog(snapshot_->mixedTarget,
+                                    snapshot_->mixedSegment, owner_);
+  dialog.setApplyCallback(
+      [this](const InverseTargetDistribution& target) {
+        const Result<void> result = invokeSync([this, target]() {
+          return worker_->setMixedTargetDistribution(target);
+        });
+        if (result.isOk()) {
+          setMixedStatus(QStringLiteral("Target Q updated"));
+        }
+        return result;
+      });
+  dialog.exec();
+}
+
+void XFoilInverseDesignWidget::Impl::resetMixedTarget() {
+  (void)runMixedSync(
+      [this]() { return worker_->resetMixedTargetToCurrent(); },
+      QStringLiteral("Target reset to current Q"));
+}
+
+void XFoilInverseDesignWidget::Impl::openMixedSegmentDialog() {
+  if (busy_ || !snapshot_.has_value()) {
+    return;
+  }
+  const std::size_t count = snapshot_->mixedTarget.points.size();
+  if (count == 0) {
+    return;
+  }
+  InverseSegmentDialog dialog(count, owner_);
+  if (snapshot_->mixedSegment.has_value()) {
+    dialog.setSegment(*snapshot_->mixedSegment);
+  } else {
+    dialog.setSegment(InverseTargetSegment{0, count - 1});
+  }
+  dialog.setApplyCallback(
+      [this](const InverseTargetSegment& segment) {
+        const Result<void> result = invokeSync([this, segment]() {
+          return worker_->setMixedTargetSegment(segment.firstIndex,
+                                                segment.lastIndex);
+        });
+        if (result.isOk()) {
+          setMixedStatus(QStringLiteral("Target segment set"));
+        }
+        return result;
+      });
+  dialog.exec();
+}
+
+void XFoilInverseDesignWidget::Impl::clearMixedSegment() {
+  stopMixedMark();
+  (void)runMixedSync(
+      [this]() { return worker_->clearMixedTargetSegment(); },
+      QStringLiteral("Target segment cleared"));
+}
+
+void XFoilInverseDesignWidget::Impl::smoothMixedSegment() {
+  stopMixedMark();
+  (void)runMixedSync(
+      [this]() { return worker_->smoothMixedTargetSegment(); },
+      QStringLiteral("Target smoothed"));
+}
+
+void XFoilInverseDesignWidget::Impl::startMixedMark() {
+  if (busy_ || !snapshot_.has_value()) {
+    if (mixedControls_.markSegment != nullptr) {
+      mixedControls_.markSegment->setChecked(false);
+    }
+    return;
+  }
+  if (mixedMarkActive_) {
+    cancelMixedMark();
+    return;
+  }
+  mixedMarkActive_ = true;
+  mixedMarkFirst_.reset();
+  if (mixedControls_.markSegment != nullptr) {
+    mixedControls_.markSegment->setChecked(true);
+  }
+  mixedPage_.distributionView->setTemporaryPoint(std::nullopt);
+  mixedPage_.distributionView->setMarkerSelectionMode(true);
+  setMixedStatus(QStringLiteral("Select first target point"));
+}
+
+void XFoilInverseDesignWidget::Impl::stopMixedMark() {
+  if (mixedControls_.markSegment != nullptr) {
+    mixedControls_.markSegment->setChecked(false);
+  }
+  if (!mixedMarkActive_) {
+    return;
+  }
+  mixedMarkActive_ = false;
+  mixedMarkFirst_.reset();
+  if (mixedPage_.distributionView != nullptr) {
+    mixedPage_.distributionView->setMarkerSelectionMode(false);
+    mixedPage_.distributionView->setTemporaryPoint(std::nullopt);
+  }
+}
+
+void XFoilInverseDesignWidget::Impl::cancelMixedMark() {
+  if (!mixedMarkActive_) {
+    return;
+  }
+  stopMixedMark();
+  setMixedStatus(QStringLiteral("Selection cancelled"));
+}
+
+void XFoilInverseDesignWidget::Impl::onMixedPointSelected(
+    std::size_t index) {
+  if (!mixedMarkActive_ || busy_ || !snapshot_.has_value()) {
+    return;
+  }
+  if (!mixedMarkFirst_.has_value()) {
+    mixedMarkFirst_ = index;
+    mixedPage_.distributionView->setTemporaryPoint(index);
+    setMixedStatus(QStringLiteral("Select second target point"));
+    return;
+  }
+  std::size_t first = *mixedMarkFirst_;
+  std::size_t last = index;
+  if (first > last) {
+    std::swap(first, last);
+  }
+  stopMixedMark();
+  const Result<void> result = invokeSync([this, first, last]() {
+    return worker_->setMixedTargetSegment(first, last);
+  });
+  if (result.isOk()) {
+    setMixedStatus(QStringLiteral("Target segment set"));
+  } else {
+    reportMixedError(result.error());
+  }
+}
+
+void XFoilInverseDesignWidget::Impl::startMixedExecute() {
+  if (busy_ || !snapshot_.has_value() ||
+      !snapshot_->mixedSegment.has_value()) {
+    return;
+  }
+  if (!mixedIterationLimitValid()) {
+    setMixedStatus(
+        QStringLiteral("Enter a positive maximum iteration count."));
+    return;
+  }
+  const int limit = mixedIterationLimit();
+  stopMixedMark();
+  busy_ = true;
+  cancelling_ = false;
+  activeJobKind_ = JobKind::mixedExecute;
+  activeJobId_ = ++lastJobId_;
+  setMixedStatus(QStringLiteral("Executing Mixed Inverse\u2026"));
+  updateControls();
+  const qulonglong jobId = activeJobId_;
+  const bool invoked = QMetaObject::invokeMethod(
+      worker_,
+      [this, jobId, limit]() {
+        worker_->runMixedExecute(jobId,
+                                 static_cast<std::size_t>(limit));
+      },
+      Qt::QueuedConnection);
+  if (!invoked) {
+    busy_ = false;
+    activeJobKind_ = JobKind::none;
+    reportMixedError(workerFailureError());
+    updateControls();
+  }
+}
+
+void XFoilInverseDesignWidget::Impl::restoreMixed() {
+  (void)runMixedSync(
+      [this]() { return worker_->restoreMixedBeforeLastExecute(); },
+      QStringLiteral("Geometry restored"));
 }
 
 void XFoilInverseDesignWidget::Impl::openTargetDialog() {
@@ -1210,6 +1771,7 @@ void XFoilInverseDesignWidget::Impl::startExecute() {
   if (busy_ || !snapshot_.has_value() || !snapshot_->hasGeometry) {
     return;
   }
+  stopMixedMark();
   busy_ = true;
   cancelling_ = false;
   activeJobKind_ = JobKind::execute;
@@ -1233,6 +1795,7 @@ void XFoilInverseDesignWidget::Impl::startPerturb(
   if (busy_ || !snapshot_.has_value() || !snapshot_->hasGeometry) {
     return;
   }
+  stopMixedMark();
   busy_ = true;
   cancelling_ = false;
   activeJobKind_ = JobKind::perturb;
@@ -1273,6 +1836,19 @@ void XFoilInverseDesignWidget::Impl::onJobProgress(
   if (!busy_ || jobId != activeJobId_) {
     return;
   }
+  if (activeJobKind_ == JobKind::mixedExecute) {
+    if (progress.progress.iterationLimit.has_value()) {
+      setMixedStatus(
+          QStringLiteral("Mixed Inverse \u2014 Iteration %1 of %2")
+              .arg(progress.progress.iteration)
+              .arg(*progress.progress.iterationLimit));
+    } else {
+      setMixedStatus(
+          QStringLiteral("Mixed Inverse \u2014 Iteration %1")
+              .arg(progress.progress.iteration));
+    }
+    return;
+  }
   QString text = QStringLiteral("Full Inverse \u2014 Iteration %1")
                      .arg(progress.progress.iteration);
   if (progress.progress.residual.has_value()) {
@@ -1289,12 +1865,31 @@ void XFoilInverseDesignWidget::Impl::onJobFinished(
   if (jobId != activeJobId_) {
     return;
   }
+  const JobKind finishedKind = activeJobKind_;
   busy_ = false;
   cancelling_ = false;
   activeJobKind_ = JobKind::none;
   snapshot_ = std::move(snapshot);
   refreshAll(success);
-  if (success) {
+  if (finishedKind == JobKind::mixedExecute) {
+    if (success) {
+      if (snapshot_->mixedDiagnostics.status ==
+          InverseConvergenceStatus::converged) {
+        setMixedStatus(QStringLiteral("Mixed Inverse completed"));
+      } else if (snapshot_->mixedDiagnostics.status ==
+                 InverseConvergenceStatus::notConverged) {
+        setMixedStatus(
+            QStringLiteral("Mixed Inverse did not converge"));
+      } else {
+        setMixedStatus(QStringLiteral("Mixed Inverse completed"));
+      }
+    } else if (error.category == ErrorCategory::cancelled) {
+      setMixedStatus(QStringLiteral("Mixed Inverse cancelled"),
+                     QString::fromStdString(error.code));
+    } else {
+      reportMixedError(error);
+    }
+  } else if (success) {
     if (snapshot_->fullDiagnostics.status ==
         InverseConvergenceStatus::converged) {
       setStatus(QStringLiteral("Full inverse completed"));
@@ -1336,6 +1931,7 @@ InverseDesignMode XFoilInverseDesignWidget::currentMode() const noexcept {
 }
 
 void XFoilInverseDesignWidget::setCurrentMode(InverseDesignMode mode) {
+  impl_->cancelMixedMark();
   const int index = mode == InverseDesignMode::mixedInverse ? 1 : 0;
   if (impl_->modeTabs_->currentIndex() != index) {
     impl_->modeTabs_->setCurrentIndex(index);

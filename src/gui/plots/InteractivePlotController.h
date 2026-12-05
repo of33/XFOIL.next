@@ -56,6 +56,11 @@ class InteractivePlotController : public QObject {
   void setMarkerToggleCallback(ActionCallback callback);
 
   void setPointSelectionEnabled(bool enabled);
+  void setPanEnabled(bool enabled);
+  [[nodiscard]]
+  bool panEnabled() const noexcept {
+    return panEnabled_;
+  }
   [[nodiscard]]
   bool pointSelectionEnabled() const noexcept {
     return pointSelectionEnabled_;
@@ -86,6 +91,7 @@ class InteractivePlotController : public QObject {
   bool equalAspect_{false};
   bool markerToggle_{false};
   bool pointSelectionEnabled_{false};
+  bool panEnabled_{true};
   bool sampleMarkersEnabled_{false};
   bool leftPressed_{false};
   bool dragging_{false};

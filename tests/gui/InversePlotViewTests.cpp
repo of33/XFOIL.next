@@ -30,8 +30,10 @@
 #include <vector>
 
 #include <QApplication>
+#include <QCoreApplication>
 #include <QGuiApplication>
 #include <QLabel>
+#include <QPoint>
 #include <QWidget>
 #include <QtTest/QTest>
 
@@ -218,6 +220,33 @@ class InversePlotViewTests : public QObject {
     distributionView.setXRange(0.2, 0.8);
     QCOMPARE(differenceView.xRangeLower(), 0.2);
     QCOMPARE(differenceView.xRangeUpper(), 0.8);
+  }
+
+  void ctrlRightTogglesSupportMarkers() {
+    InversePlotView view(InversePlotView::Kind::distribution);
+    view.resize(500, 400);
+    view.show();
+    view.setSnapshot(exampleSnapshot(), false, InverseTargetSegment{},
+                     true);
+    QCoreApplication::processEvents();
+    QCustomPlot* plot = plotOf(view, QStringLiteral("inverseDistributionPlot"));
+    QCPGraph* current = graphOf(plot, QStringLiteral("inverseCurrentGraph"));
+    QCPGraph* target = graphOf(plot, QStringLiteral("inverseTargetGraph"));
+    QVERIFY(current != nullptr);
+    QVERIFY(target != nullptr);
+    QCOMPARE(current->scatterStyle().shape(), QCPScatterStyle::ssNone);
+    QCOMPARE(target->scatterStyle().shape(), QCPScatterStyle::ssNone);
+
+    const QPoint center(plot->width() / 2, plot->height() / 2);
+    QTest::mouseClick(plot, Qt::RightButton, Qt::ControlModifier, center);
+    QVERIFY(view.sampleMarkersEnabled());
+    QVERIFY(current->scatterStyle().shape() != QCPScatterStyle::ssNone);
+    QVERIFY(target->scatterStyle().shape() != QCPScatterStyle::ssNone);
+
+    QTest::mouseClick(plot, Qt::RightButton, Qt::ControlModifier, center);
+    QVERIFY(!view.sampleMarkersEnabled());
+    QCOMPARE(current->scatterStyle().shape(), QCPScatterStyle::ssNone);
+    QCOMPARE(target->scatterStyle().shape(), QCPScatterStyle::ssNone);
   }
 
   void emptyViewShowsNoInverseData() {

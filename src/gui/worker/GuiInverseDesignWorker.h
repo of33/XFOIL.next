@@ -69,7 +69,12 @@ struct InverseWorkerSnapshot {
   InverseTargetDistribution mixedTarget;
   InverseTargetDistribution mixedCurrent;
   std::optional<InverseTargetSegment> mixedSegment;
+  bool mixedHasResult{false};
+  geometry::AirfoilGeometry mixedResult;
   MixedInverseDiagnostics mixedDiagnostics;
+  bool mixedCanRestore{false};
+  bool mixedSlopeMatching{false};
+  bool mixedEndpointCurvature{false};
   bool mixedDirty{false};
 };
 
@@ -122,6 +127,26 @@ class GuiInverseDesignWorker : public QObject {
   Result<std::vector<FullInverseCoefficientRow>>
   coefficientSpectrum() const;
 
+  [[nodiscard]]
+  Result<InverseWorkerSnapshot> setMixedTargetDistribution(
+      const InverseTargetDistribution& target);
+  [[nodiscard]]
+  Result<InverseWorkerSnapshot> resetMixedTargetToCurrent();
+  [[nodiscard]]
+  Result<InverseWorkerSnapshot> setMixedTargetSegment(
+      std::size_t firstIndex, std::size_t lastIndex);
+  [[nodiscard]]
+  Result<InverseWorkerSnapshot> clearMixedTargetSegment();
+  [[nodiscard]]
+  Result<InverseWorkerSnapshot> smoothMixedTargetSegment();
+  [[nodiscard]]
+  Result<InverseWorkerSnapshot> setMixedSlopeMatching(bool enabled);
+  [[nodiscard]]
+  Result<InverseWorkerSnapshot> setMixedEndpointCurvatureConstraint(
+      bool enabled);
+  [[nodiscard]]
+  Result<InverseWorkerSnapshot> restoreMixedBeforeLastExecute();
+
   void requestCancellation() noexcept;
 
  public slots:
@@ -129,6 +154,7 @@ class GuiInverseDesignWorker : public QObject {
   void runFullPerturbAndExecute(qulonglong jobId, std::size_t modeIndex,
                                 double realIncrement,
                                 double imaginaryIncrement);
+  void runMixedExecute(qulonglong jobId, std::size_t maxIterations);
 
  signals:
   void jobFinished(qulonglong jobId, bool success, xfoil::Error error,
@@ -145,6 +171,8 @@ class GuiInverseDesignWorker : public QObject {
   MixedInverseDesignWorkspace mixed_;
   CancellationToken cancellation_;
   bool jobActive_{false};
+  bool mixedSlopeMatching_{false};
+  bool mixedEndpointCurvature_{false};
 };
 
 }  // namespace xfoil::gui

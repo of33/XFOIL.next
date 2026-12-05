@@ -33,9 +33,11 @@
 
 #include <QColor>
 #include <QFont>
+#include <QKeyEvent>
 #include <QGridLayout>
 #include <QLabel>
 #include <QPen>
+#include <QPoint>
 #include <QShowEvent>
 #include <QSizePolicy>
 #include <QTimer>
@@ -132,6 +134,17 @@ InversePlotView::InversePlotView(Kind kind, QWidget* parent)
   differenceGraph_->setScatterStyle(QCPScatterStyle::ssNone);
   differenceGraph_->setAdaptiveSampling(false);
 
+  temporaryMarker_ = plot_->addGraph(plot_->xAxis, plot_->yAxis);
+  temporaryMarker_->setObjectName(
+      QStringLiteral("inverseTemporaryTargetMarker"));
+  temporaryMarker_->setLineStyle(QCPGraph::lsNone);
+  temporaryMarker_->setScatterStyle(
+      QCPScatterStyle(QCPScatterStyle::ssDisc,
+                      QPen(targetColor(), 1.5), QBrush(targetColor()),
+                      9.0));
+  temporaryMarker_->setAdaptiveSampling(false);
+  temporaryMarker_->setVisible(false);
+
   segmentZone_ = new QCPItemRect(plot_);
   segmentZone_->setObjectName(QStringLiteral("inverseTargetSegmentZone"));
   segmentZone_->setClipToAxisRect(true);
@@ -160,6 +173,10 @@ InversePlotView::InversePlotView(Kind kind, QWidget* parent)
 
   interaction_ = new InteractivePlotController(plot_, false, true, this);
   interaction_->setPointSelectionEnabled(false);
+  interaction_->setClickCallback(
+      [this](const QPoint& position) { handlePointSelection(position); });
+  interaction_->setMarkerToggleCallback(
+      [this]() { setSampleMarkersEnabled(!sampleMarkersEnabled_); });
   fitCallback_ = [this]() { fitVisibleData(); };
   interaction_->setFitCallback([this]() {
     if (fitCallback_) {
@@ -199,6 +216,8 @@ void InversePlotView::setSnapshot(
     InverseTargetSegment segment, bool fit) {
   currentPointCount_ = snapshot.current.points.size();
   targetPointCount_ = snapshot.target.points.size();
+  targetPoints_ = snapshot.target.points;
+  setTemporaryPoint(std::nullopt);
 
   currentGraph_->data()->clear();
   targetGraph_->data()->clear();
@@ -312,6 +331,8 @@ void InversePlotView::clear() {
   targetGraph_->setVisible(false);
   differenceGraph_->setVisible(false);
   segmentZone_->setVisible(false);
+  setTemporaryPoint(std::nullopt);
+  targetPoints_.clear();
   updateEmptyHint();
   plot_->xAxis->setRange(0.0, 1.0);
   plot_->yAxis->setRange(0.0, 1.0);
@@ -469,6 +490,115 @@ double InversePlotView::yRangeLower() const {
 
 double InversePlotView::yRangeUpper() const {
   return plot_->yAxis->range().upper;
+}
+
+void InversePlotView::setPointSelectionCallback(
+    PointSelectionCallback callback) {
+  pointSelectionCallback_ = std::move(callback);
+}
+
+void InversePlotView::setSelectionCancelledCallback(
+    std::function<void()> callback) {
+  selectionCancelledCallback_ = std::move(callback);
+}
+
+void InversePlotView::setMarkerSelectionMode(bool enabled) {
+  markerSelectionMode_ = enabled;
+  if (interaction_ != nullptr) {
+    interaction_->setPointSelectionEnabled(enabled);
+    interaction_->setPanEnabled(!enabled);
+  }
+  if (enabled) {
+    setFocusPolicy(Qt::StrongFocus);
+    setFocus(Qt::OtherFocusReason);
+    plot_->setCursor(Qt::CrossCursor);
+  } else {
+    setTemporaryPoint(std::nullopt);
+    plot_->setCursor(Qt::ArrowCursor);
+  }
+}
+
+void InversePlotView::setSampleMarkersEnabled(bool enabled) {
+  sampleMarkersEnabled_ = enabled;
+  applySampleMarkers();
+}
+
+void InversePlotView::applySampleMarkers() {
+  const auto styleFor = [this](const QCPGraph* graph) {
+    return sampleMarkersEnabled_
+               ? QCPScatterStyle(QCPScatterStyle::ssCircle,
+                                 QPen(graph->pen().color(), 1.0),
+                                 Qt::NoBrush, 5.0)
+               : QCPScatterStyle(QCPScatterStyle::ssNone);
+  };
+  currentGraph_->setScatterStyle(styleFor(currentGraph_));
+  targetGraph_->setScatterStyle(styleFor(targetGraph_));
+  differenceGraph_->setScatterStyle(styleFor(differenceGraph_));
+  plot_->replot();
+}
+
+void InversePlotView::setTemporaryPoint(
+    std::optional<std::size_t> index) {
+  if (temporaryMarker_ == nullptr) {
+    return;
+  }
+  if (!index.has_value() || *index >= targetPoints_.size()) {
+    temporaryMarker_->data()->clear();
+    temporaryMarker_->setVisible(false);
+    plot_->replot();
+    return;
+  }
+  const InverseTargetPoint& point = targetPoints_[*index];
+  QVector<double> x;
+  QVector<double> y;
+  x.push_back(point.normalizedArcLength);
+  y.push_back(point.incompressibleVelocityRatio);
+  temporaryMarker_->setData(x, y, true);
+  temporaryMarker_->setVisible(true);
+  plot_->replot();
+}
+
+void InversePlotView::handlePointSelection(const QPoint& position) {
+  if (!markerSelectionMode_ || targetPoints_.empty() ||
+      !pointSelectionCallback_) {
+    return;
+  }
+  const double radius =
+      InteractivePlotController::selectionRadiusPixels();
+  bool found = false;
+  double bestDistance = 0.0;
+  std::size_t bestIndex = 0;
+  for (std::size_t index = 0; index < targetPoints_.size(); ++index) {
+    const double px =
+        plot_->xAxis->coordToPixel(
+            targetPoints_[index].normalizedArcLength);
+    const double py =
+        plot_->yAxis->coordToPixel(
+            targetPoints_[index].incompressibleVelocityRatio);
+    const double dx = px - position.x();
+    const double dy = py - position.y();
+    const double distance = std::hypot(dx, dy);
+    if (distance <= radius &&
+        (!found || distance < bestDistance)) {
+      found = true;
+      bestDistance = distance;
+      bestIndex = index;
+    }
+  }
+  if (found) {
+    pointSelectionCallback_(bestIndex);
+  }
+}
+
+void InversePlotView::keyPressEvent(QKeyEvent* event) {
+  if (event->key() == Qt::Key_Escape && markerSelectionMode_) {
+    if (selectionCancelledCallback_) {
+      selectionCancelledCallback_();
+    }
+    event->accept();
+    return;
+  }
+  QWidget::keyPressEvent(event);
 }
 
 void InversePlotView::setXRangeChangedCallback(XRangeCallback callback) {

@@ -87,7 +87,18 @@ Result<InverseWorkerSnapshot> GuiInverseDesignWorker::snapshot() const {
   result.mixedTarget = mixed_.targetDistribution();
   result.mixedCurrent = mixed_.currentDistribution();
   result.mixedSegment = mixed_.targetSegment();
+  result.mixedHasResult = mixed_.hasResult();
+  if (result.mixedHasResult) {
+    const std::optional<MixedInverseDesignResult> mixedResult =
+        mixed_.result();
+    if (mixedResult.has_value()) {
+      result.mixedResult = mixedResult->geometry;
+    }
+  }
   result.mixedDiagnostics = mixed_.diagnostics();
+  result.mixedCanRestore = mixed_.canRestore();
+  result.mixedSlopeMatching = mixedSlopeMatching_;
+  result.mixedEndpointCurvature = mixedEndpointCurvature_;
   result.mixedDirty = mixed_.isDirty();
 
   return Result<InverseWorkerSnapshot>::ok(std::move(result));
@@ -116,6 +127,8 @@ Result<InverseWorkerSnapshot> GuiInverseDesignWorker::adoptSetup(
 
   full_ = std::move(fullCandidate);
   mixed_ = std::move(mixedCandidate);
+  mixedSlopeMatching_ = false;
+  mixedEndpointCurvature_ = false;
   return snapshot();
 }
 
@@ -128,6 +141,10 @@ Result<InverseWorkerSnapshot> GuiInverseDesignWorker::resetMode(int mode) {
     result = full_.resetToSource();
   } else {
     result = mixed_.resetToSource();
+    if (result.isOk()) {
+      mixedSlopeMatching_ = false;
+      mixedEndpointCurvature_ = false;
+    }
   }
   if (result.isErr()) {
     return Result<InverseWorkerSnapshot>::fail(result.error());
@@ -257,6 +274,108 @@ GuiInverseDesignWorker::applyFullTargetFilter() {
   return snapshot();
 }
 
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::setMixedTargetDistribution(
+    const InverseTargetDistribution& target) {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result = mixed_.setTargetDistribution(target);
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::resetMixedTargetToCurrent() {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result = mixed_.resetTargetToCurrentDistribution();
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::setMixedTargetSegment(std::size_t firstIndex,
+                                              std::size_t lastIndex) {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result =
+      mixed_.setTargetSegment(firstIndex, lastIndex);
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::clearMixedTargetSegment() {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result = mixed_.clearTargetSegment();
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::smoothMixedTargetSegment() {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result = mixed_.smoothTargetSegment();
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::setMixedSlopeMatching(bool enabled) {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result = mixed_.setSlopeMatching(enabled);
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  mixedSlopeMatching_ = enabled;
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::setMixedEndpointCurvatureConstraint(bool enabled) {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result =
+      mixed_.setEndpointCurvatureConstraint(enabled);
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  mixedEndpointCurvature_ = enabled;
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::restoreMixedBeforeLastExecute() {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result = mixed_.restoreBeforeLastExecute();
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
 Result<std::vector<FullInverseCoefficientRow>>
 GuiInverseDesignWorker::coefficientSpectrum() const {
   if (jobActive()) {
@@ -319,6 +438,37 @@ void GuiInverseDesignWorker::runFullPerturbAndExecute(
     const Result<FullInverseDesignResult> result =
         full_.perturbAndExecute(modeIndex, realIncrement,
                                 imaginaryIncrement, control);
+    jobActive_ = false;
+    cancellation_.reset();
+    if (result.isErr()) {
+      Q_EMIT jobFinished(jobId, false, result.error(),
+                         snapshot().value());
+      return;
+    }
+    Q_EMIT jobFinished(jobId, true, Error{}, snapshot().value());
+  } catch (...) {
+    jobActive_ = false;
+    cancellation_.reset();
+    Q_EMIT jobFinished(jobId, false, exceptionError(),
+                       snapshot().value());
+  }
+}
+
+void GuiInverseDesignWorker::runMixedExecute(qulonglong jobId,
+                                            std::size_t maxIterations) {
+  if (jobActive()) {
+    Q_EMIT jobFinished(jobId, false, busyError(), snapshot().value());
+    return;
+  }
+  jobActive_ = true;
+  InverseExecutionControl control;
+  control.cancellation = &cancellation_;
+  control.progress = [this, jobId](const InverseIterationProgress& p) {
+    Q_EMIT jobProgress(jobId, InverseJobProgress{jobId, p});
+  };
+  try {
+    const Result<MixedInverseDesignResult> result =
+        mixed_.execute(maxIterations, control);
     jobActive_ = false;
     cancellation_.reset();
     if (result.isErr()) {

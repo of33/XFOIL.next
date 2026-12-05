@@ -30,6 +30,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <optional>
 
 #include <QWidget>
 
@@ -39,6 +40,8 @@ class QCPGraph;
 class QCPItemRect;
 class QCustomPlot;
 class QLabel;
+class QKeyEvent;
+class QPoint;
 class QShowEvent;
 
 namespace xfoil::gui {
@@ -71,6 +74,7 @@ class InversePlotView : public QWidget {
 
   using XRangeCallback = std::function<void(double lower, double upper)>;
   using FitCallback = std::function<void()>;
+  using PointSelectionCallback = std::function<void(std::size_t)>;
 
   explicit InversePlotView(Kind kind, QWidget* parent = nullptr);
   ~InversePlotView() override;
@@ -130,11 +134,27 @@ class InversePlotView : public QWidget {
 
   void setXRangeChangedCallback(XRangeCallback callback);
   void setFitCallback(FitCallback callback);
+  void setPointSelectionCallback(PointSelectionCallback callback);
+  void setSelectionCancelledCallback(std::function<void()> callback);
+  void setMarkerSelectionMode(bool enabled);
+  [[nodiscard]]
+  bool markerSelectionMode() const noexcept {
+    return markerSelectionMode_;
+  }
+  void setTemporaryPoint(std::optional<std::size_t> index);
+  void setSampleMarkersEnabled(bool enabled);
+  [[nodiscard]]
+  bool sampleMarkersEnabled() const noexcept {
+    return sampleMarkersEnabled_;
+  }
 
  protected:
   void showEvent(QShowEvent* event) override;
+  void keyPressEvent(QKeyEvent* event) override;
 
  private:
+  void handlePointSelection(const QPoint& position);
+  void applySampleMarkers();
   void updateEmptyHint();
   void applySegmentX(bool valid, double lower, double upper);
 
@@ -144,10 +164,16 @@ class InversePlotView : public QWidget {
   QCPGraph* currentGraph_{};
   QCPGraph* targetGraph_{};
   QCPGraph* differenceGraph_{};
+  QCPGraph* temporaryMarker_{};
   QCPItemRect* segmentZone_{};
   InteractivePlotController* interaction_{};
   XRangeCallback xRangeChanged_;
   FitCallback fitCallback_;
+  PointSelectionCallback pointSelectionCallback_;
+  std::function<void()> selectionCancelledCallback_;
+  std::vector<InverseTargetPoint> targetPoints_;
+  bool markerSelectionMode_{false};
+  bool sampleMarkersEnabled_{false};
   bool hasData_{false};
   bool hasTargetData_{false};
   bool hasDifferenceData_{false};

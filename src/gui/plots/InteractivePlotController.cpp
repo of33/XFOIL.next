@@ -101,6 +101,13 @@ void InteractivePlotController::setMarkerToggleCallback(
   markerToggleCallback_ = std::move(callback);
 }
 
+void InteractivePlotController::setPanEnabled(bool enabled) {
+  panEnabled_ = enabled;
+  if (!enabled) {
+    dragging_ = false;
+  }
+}
+
 void InteractivePlotController::setPointSelectionEnabled(bool enabled) {
   pointSelectionEnabled_ = enabled;
 }
@@ -163,10 +170,10 @@ bool InteractivePlotController::eventFilter(QObject* watched,
               QGuiApplication::styleHints()->startDragDistance()) {
         dragging_ = true;
       }
-      if (dragging_) {
+      if (dragging_ && panEnabled_) {
         panBy(lastPosition_, position);
-        lastPosition_ = position;
       }
+      lastPosition_ = position;
       return true;
     }
     case QEvent::MouseButtonRelease: {

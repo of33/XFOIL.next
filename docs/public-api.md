@@ -2127,7 +2127,8 @@ when the target and current grids match exactly; otherwise the view reports
 Inverse target segment appears as a subtle zone in the Q and difference plots
 only. Empty states are `No airfoil loaded`, `No inverse data` and
 `No inverse result`. The two right-hand plots share only their x range; pan,
-wheel zoom and right-click fit use the shared plot interaction contract.
+wheel zoom, right-click fit and Ctrl+right-click support-point markers use the
+shared plot interaction contract.
 
 #### Full Inverse operations (INV-5)
 
@@ -2161,10 +2162,36 @@ partial result. A complete not-converged run remains visible with a red
 `Not converged` state and the iteration diagnostics. The coefficient spectrum
 is read-only and changes no workspace or dirty state.
 
-The Mixed Inverse page remains a read-only preview of its worker-owned
-geometry and target/current plots; it has no operation groups in INV-5. No
-host transfer, analysis start, READ/DUMP file I/O, MainWindow tab or packaging
-is part of this operation surface.
+#### Mixed Inverse operations (INV-6)
+
+The Mixed Inverse page uses the same worker and busy contract. Its groups are:
+
+- `Target Q`: modal editor for the fixed current QDES grid. `S/S(N)` is
+  read-only, only `Q` is editable, and the dialog never adds, deletes, sorts
+  or resamples rows. When a target segment is marked, the editor shows only
+  that segment's rows and preserves the rest of the fixed grid on Apply.
+  `Reset target to current Q` calls the canonical QSET path.
+- `Target Segment`: interactive `Mark target segment` in the Q plot or a
+  0-based inclusive index dialog. The first click is a local draft marker;
+  the second click commits the sorted range to the worker. Escape, the button,
+  a mode switch, setup/reset or a job start cancels the local marking.
+- `Constraints`: `Slope matching` and `Endpoint curvature constraint`
+  (historical QDES CPXX), applied atomically through the worker.
+- `Execute`: explicit maximum iteration input, `Execute Mixed Inverse`,
+  `Restore before last Execute` and `Cancel`.
+
+Mixed execution uses the existing `InverseExecutionControl` cancellation
+token and iteration callback. Progress is `Mixed Inverse - Iteration N of M`
+without a residual or percentage. A complete not-converged run remains
+visible with a red `Not converged` state and the actual iteration count. The
+one-step restore is available only while the workspace reports a restore
+checkpoint; after a successful restore the target and segment remain, the
+result and diagnostics are cleared, and the button is disabled. Cancellation
+or failure leaves the last valid snapshot visible and creates no new result
+or restore checkpoint.
+
+No host transfer, analysis start, file I/O, READ/DUMP export, MainWindow tab,
+general undo/redo or packaging is part of the Mixed operation surface.
 
 ## Minimal example
 

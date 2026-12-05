@@ -432,6 +432,140 @@ InverseTargetDialog::collectDefinition() const {
   return Result<FullInverseDesignDefinition>::ok(std::move(definition));
 }
 
+InverseMixedTargetDialog::InverseMixedTargetDialog(
+    const InverseTargetDistribution& target,
+    std::optional<InverseTargetSegment> segment, QWidget* parent)
+    : QDialog(parent), fullTarget_(target) {
+  setWindowTitle(QStringLiteral("Mixed Target Q"));
+  setModal(true);
+  resize(560, 560);
+
+  const bool segmentMode =
+      segment.has_value() && !target.points.empty() &&
+      segment->firstIndex <= segment->lastIndex &&
+      segment->lastIndex < target.points.size();
+  const std::size_t first =
+      segmentMode ? segment->firstIndex : 0;
+  const std::size_t last =
+      target.points.empty()
+          ? 0
+          : (segmentMode ? segment->lastIndex
+                         : target.points.size() - 1);
+
+  auto* layout = new QVBoxLayout(this);
+  layout->setContentsMargins(8, 8, 8, 8);
+  layout->setSpacing(6);
+  auto* intro = new QLabel(
+      segmentMode
+          ? QStringLiteral(
+                "Editing target segment rows %1..%2 (0-based inclusive) on "
+                "the fixed QDES grid. S/S(N) is read-only; only Q is "
+                "editable.")
+                .arg(first)
+                .arg(last)
+          : QStringLiteral(
+                "Editing the full fixed QDES grid. Normalized arc length "
+                "S/S(N) is read-only; only Q is editable."),
+      this);
+  intro->setWordWrap(true);
+  layout->addWidget(intro);
+
+  if (!target.points.empty()) {
+    for (std::size_t index = first; index <= last; ++index) {
+      displayedIndices_.push_back(index);
+    }
+  }
+  table_ = new QTableWidget(
+      static_cast<int>(displayedIndices_.size()), 2, this);
+  table_->setObjectName(QStringLiteral("inverseMixedTargetTable"));
+  table_->setHorizontalHeaderLabels(
+      {QStringLiteral("Normalized arc length S/S(N)"),
+       QStringLiteral("Incompressible Q")});
+  table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+  table_->verticalHeader()->setVisible(false);
+  for (std::size_t rowIndex = 0; rowIndex < displayedIndices_.size();
+       ++rowIndex) {
+    const std::size_t fullIndex = displayedIndices_[rowIndex];
+    const int row = static_cast<int>(rowIndex);
+    const auto& point = target.points[fullIndex];
+    auto* xItem = new QTableWidgetItem(
+        formatNumber(point.normalizedArcLength));
+    xItem->setFlags(xItem->flags() & ~Qt::ItemIsEditable);
+    table_->setItem(row, 0, xItem);
+    table_->setItem(row, 1,
+                    new QTableWidgetItem(
+                        formatNumber(point.incompressibleVelocityRatio)));
+  }
+  layout->addWidget(table_, 1);
+
+  validationLabel_ = new QLabel(this);
+  validationLabel_->setObjectName(
+      QStringLiteral("inverseMixedTargetValidationLabel"));
+  validationLabel_->setWordWrap(true);
+  validationLabel_->setStyleSheet(QStringLiteral("color: #b00020;"));
+  layout->addWidget(validationLabel_);
+
+  auto* actions = new QHBoxLayout();
+  actions->addStretch(1);
+  applyButton_ = new QPushButton(QStringLiteral("Apply"), this);
+  applyButton_->setObjectName(
+      QStringLiteral("inverseMixedTargetApplyButton"));
+  auto* cancelButton = new QPushButton(QStringLiteral("Cancel"), this);
+  cancelButton->setObjectName(
+      QStringLiteral("inverseMixedTargetCancelButton"));
+  actions->addWidget(applyButton_);
+  actions->addWidget(cancelButton);
+  layout->addLayout(actions);
+
+  connect(table_, &QTableWidget::itemChanged, this,
+          [this]() { validationLabel_->clear(); });
+  connect(applyButton_, &QPushButton::clicked, this,
+          [this]() { onApply(); });
+  connect(cancelButton, &QPushButton::clicked, this,
+          [this]() { reject(); });
+}
+
+void InverseMixedTargetDialog::setApplyCallback(ApplyCallback callback) {
+  applyCallback_ = std::move(callback);
+}
+
+Result<InverseTargetDistribution>
+InverseMixedTargetDialog::collectTarget() const {
+  InverseTargetDistribution target = fullTarget_;
+  for (std::size_t rowIndex = 0; rowIndex < displayedIndices_.size();
+       ++rowIndex) {
+    const std::size_t fullIndex = displayedIndices_[rowIndex];
+    const int row = static_cast<int>(rowIndex);
+    QTableWidgetItem* qItem = table_->item(row, 1);
+    double q = 0.0;
+    if (qItem == nullptr || !parseNumber(qItem->text(), q)) {
+      return Result<InverseTargetDistribution>::fail(Error::make(
+          ErrorCategory::invalidArgument, "gui.invalidTarget",
+          "All target Q cells must be finite numbers.", "inverse.target"));
+    }
+    target.points[fullIndex].incompressibleVelocityRatio = q;
+  }
+  return Result<InverseTargetDistribution>::ok(std::move(target));
+}
+
+void InverseMixedTargetDialog::onApply() {
+  const Result<InverseTargetDistribution> target = collectTarget();
+  if (target.isErr()) {
+    validationLabel_->setText(
+        QString::fromStdString(target.error().message));
+    return;
+  }
+  if (applyCallback_) {
+    const Result<void> applied = applyCallback_(target.value());
+    if (applied.isErr()) {
+      validationLabel_->setText(
+          QString::fromStdString(applied.error().message));
+      return;
+    }
+  }
+  accept();
+}
+
 InversePerturbDialog::InversePerturbDialog(QWidget* parent)
     : QDialog(parent) {
   setWindowTitle(QStringLiteral("Perturb and Execute"));

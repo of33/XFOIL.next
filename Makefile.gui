@@ -283,6 +283,7 @@ GUI_TEST_OBJS := \
 	$(GUI_OBJ_DIR)/tests/XFoilInverseDesignWidgetTests.o \
 	$(GUI_OBJ_DIR)/tests/InverseDesignDialogsTests.o \
 	$(GUI_OBJ_DIR)/tests/XFoilInverseDesignWidgetOperationsTests.o \
+	$(GUI_OBJ_DIR)/tests/XFoilInverseDesignWidgetMixedOperationsTests.o \
 	$(GUI_OBJ_DIR)/tests/InversePlotViewTests.o \
 	$(GUI_OBJ_DIR)/tests/CamberPlotViewTests.o \
 	$(GUI_OBJ_DIR)/tests/CamberDraftDialogTests.o \
@@ -844,6 +845,15 @@ $(GUI_OBJ_DIR)/tests/XFoilInverseDesignWidgetOperationsTests.o: \
 		include/xfoil/gui/XFoilInverseDesignWidget.h \
 		src/gui/InverseDesignDialogs.h \
 		$(GUI_GEN_DIR)/XFoilInverseDesignWidgetOperationsTests.moc | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/tests/XFoilInverseDesignWidgetMixedOperationsTests.o: \
+		tests/gui/XFoilInverseDesignWidgetMixedOperationsTests.cpp \
+		include/xfoil/gui/XFoilInverseDesignWidget.h \
+		src/gui/InverseDesignDialogs.h \
+		src/gui/plots/InversePlotView.h \
+		$(GUI_GEN_DIR)/XFoilInverseDesignWidgetMixedOperationsTests.moc | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
 
