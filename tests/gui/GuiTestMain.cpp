@@ -53,6 +53,8 @@ int runXFoilCamberDesignWidgetTests(int argc, char** argv);
 int runXFoilCamberDesignWidgetOpsTests(int argc, char** argv);
 int runXFoilInverseDesignWidgetTests(int argc, char** argv);
 int runInversePlotViewTests(int argc, char** argv);
+int runInverseDesignDialogsTests(int argc, char** argv);
+int runXFoilInverseDesignWidgetOperationsTests(int argc, char** argv);
 int runCamberPlotViewTests(int argc, char** argv);
 int runCamberDraftDialogTests(int argc, char** argv);
 int runGuiFileAdaptersTests(int argc, char** argv);
@@ -90,6 +92,8 @@ int main(int argc, char** argv) {
   failures += runXFoilCamberDesignWidgetOpsTests(argc, argv);
   failures += runXFoilInverseDesignWidgetTests(argc, argv);
   failures += runInversePlotViewTests(argc, argv);
+  failures += runInverseDesignDialogsTests(argc, argv);
+  failures += runXFoilInverseDesignWidgetOperationsTests(argc, argv);
   failures += runCamberPlotViewTests(argc, argv);
   failures += runCamberDraftDialogTests(argc, argv);
   failures += runGuiFileAdaptersTests(argc, argv);

@@ -1,0 +1,340 @@
+// XFOIL.next
+//
+// Copyright (C) 2026 Olaf Frommann
+// https://github.com/of33/XFOIL.next
+//
+// XFOIL.next is based on XFOIL 6.99 by Mark Drela and
+// Harold Youngren.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program. If not, see <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// File: src/gui/worker/GuiInverseDesignWorker.cpp
+// Canonical owner of both inverse workspaces. All mutations and executions
+// happen on the worker thread; the GUI receives owning snapshots.
+
+#include "worker/GuiInverseDesignWorker.h"
+
+#include <exception>
+#include <utility>
+
+namespace xfoil::gui {
+namespace {
+
+Error busyError() {
+  return Error::make(ErrorCategory::invalidState, "gui.busy",
+                     "Another inverse design job is active.", "inverse");
+}
+
+Error exceptionError() {
+  return Error::make(ErrorCategory::internal, "gui.inverseWorkerException",
+                     "The inverse design worker caught an unexpected "
+                     "exception.",
+                     "inverse.worker");
+}
+
+}  // namespace
+
+GuiInverseDesignWorker::GuiInverseDesignWorker(QObject* parent)
+    : QObject(parent) {}
+
+GuiInverseDesignWorker::~GuiInverseDesignWorker() = default;
+
+
+Result<InverseWorkerSnapshot> GuiInverseDesignWorker::snapshot() const {
+  InverseWorkerSnapshot result;
+  result.hasGeometry =
+      full_.hasGeometry() && mixed_.hasGeometry();
+  if (!result.hasGeometry) {
+    return Result<InverseWorkerSnapshot>::ok(std::move(result));
+  }
+
+  result.fullSource = full_.sourceGeometry();
+  result.fullHasResult = full_.hasResult();
+  if (result.fullHasResult) {
+    const std::optional<FullInverseDesignResult> fullResult =
+        full_.result();
+    if (fullResult.has_value()) {
+      result.fullResult = fullResult->geometry;
+    }
+  }
+  result.fullDefinition = full_.designDefinition();
+  result.fullCurrent = full_.currentDistribution();
+  result.fullSegment = full_.targetSegment();
+  const std::size_t fullPointCount =
+      result.fullDefinition.designDistribution.points.size();
+  result.fullHasSegment =
+      fullPointCount > 0 &&
+      (result.fullSegment.firstIndex != 0 ||
+       result.fullSegment.lastIndex + 1 != fullPointCount);
+  result.fullDiagnostics = full_.diagnostics();
+  result.fullDirty = full_.isDirty();
+
+  result.mixedSource = mixed_.sourceGeometry();
+  result.mixedWorking = mixed_.workingGeometry();
+  result.mixedTarget = mixed_.targetDistribution();
+  result.mixedCurrent = mixed_.currentDistribution();
+  result.mixedSegment = mixed_.targetSegment();
+  result.mixedDiagnostics = mixed_.diagnostics();
+  result.mixedDirty = mixed_.isDirty();
+
+  return Result<InverseWorkerSnapshot>::ok(std::move(result));
+}
+
+Result<InverseWorkerSnapshot> GuiInverseDesignWorker::adoptSetup(
+    InverseWorkerSetup setup) {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+
+  FullInverseDesignWorkspace fullCandidate;
+  const Result<void> fullAdopted = fullCandidate.adopt(
+      FullInverseDesignSetup{setup.geometry, setup.paneling});
+  if (fullAdopted.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(fullAdopted.error());
+  }
+
+  MixedInverseDesignWorkspace mixedCandidate;
+  const Result<void> mixedAdopted = mixedCandidate.adopt(
+      MixedInverseDesignSetup{setup.geometry, setup.paneling,
+                              setup.mixedInverseAlphaDegrees});
+  if (mixedAdopted.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(mixedAdopted.error());
+  }
+
+  full_ = std::move(fullCandidate);
+  mixed_ = std::move(mixedCandidate);
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot> GuiInverseDesignWorker::resetMode(int mode) {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  Result<void> result = Result<void>::ok();
+  if (mode == 0) {
+    result = full_.resetToSource();
+  } else {
+    result = mixed_.resetToSource();
+  }
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::setFullDesignDefinition(
+    const FullInverseDesignDefinition& definition) {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result = full_.setDesignDefinition(definition);
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::resetFullTargetToCurrent() {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result = full_.resetDesignDistributionToCurrent();
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot> GuiInverseDesignWorker::setFullSymmetry(
+    bool enabled) {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result = full_.setSymmetry(enabled);
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot> GuiInverseDesignWorker::setFullTrailingEdgeGap(
+    double dx, double dy) {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result = full_.setTrailingEdgeGap(dx, dy);
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::setFullTrailingEdgeAngle(double degrees) {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result = full_.setTrailingEdgeAngle(degrees);
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot> GuiInverseDesignWorker::setFullSlopeMatching(
+    bool enabled) {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result = full_.setSlopeMatching(enabled);
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot> GuiInverseDesignWorker::setFullTargetSegment(
+    std::size_t firstIndex, std::size_t lastIndex) {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result =
+      full_.setTargetSegment(firstIndex, lastIndex);
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::clearFullTargetSegment() {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result = full_.clearTargetSegment();
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::smoothFullTargetSegment() {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result = full_.smoothTargetSegment();
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::applyFullTargetFilter() {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result = full_.applyTargetFilter();
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<std::vector<FullInverseCoefficientRow>>
+GuiInverseDesignWorker::coefficientSpectrum() const {
+  if (jobActive()) {
+    return Result<std::vector<FullInverseCoefficientRow>>::fail(
+        busyError());
+  }
+  return full_.coefficientSpectrum();
+}
+
+void GuiInverseDesignWorker::requestCancellation() noexcept {
+  cancellation_.requestCancellation();
+}
+
+void GuiInverseDesignWorker::runFullExecute(qulonglong jobId) {
+  if (jobActive()) {
+    Q_EMIT jobFinished(jobId, false, busyError(),
+                       snapshot().value());
+    return;
+  }
+  jobActive_ = true;
+  InverseExecutionControl control;
+  control.cancellation = &cancellation_;
+  control.progress = [this, jobId](const InverseIterationProgress& p) {
+    Q_EMIT jobProgress(jobId, InverseJobProgress{jobId, p});
+  };
+  try {
+    const Result<FullInverseDesignResult> result =
+        full_.execute(control);
+    jobActive_ = false;
+    cancellation_.reset();
+    if (result.isErr()) {
+      Q_EMIT jobFinished(jobId, false, result.error(),
+                         snapshot().value());
+      return;
+    }
+    Q_EMIT jobFinished(jobId, true, Error{}, snapshot().value());
+  } catch (...) {
+    jobActive_ = false;
+    cancellation_.reset();
+    Q_EMIT jobFinished(jobId, false, exceptionError(),
+                       snapshot().value());
+  }
+}
+
+void GuiInverseDesignWorker::runFullPerturbAndExecute(
+    qulonglong jobId, std::size_t modeIndex, double realIncrement,
+    double imaginaryIncrement) {
+  if (jobActive()) {
+    Q_EMIT jobFinished(jobId, false, busyError(),
+                       snapshot().value());
+    return;
+  }
+  jobActive_ = true;
+  InverseExecutionControl control;
+  control.cancellation = &cancellation_;
+  control.progress = [this, jobId](const InverseIterationProgress& p) {
+    Q_EMIT jobProgress(jobId, InverseJobProgress{jobId, p});
+  };
+  try {
+    const Result<FullInverseDesignResult> result =
+        full_.perturbAndExecute(modeIndex, realIncrement,
+                                imaginaryIncrement, control);
+    jobActive_ = false;
+    cancellation_.reset();
+    if (result.isErr()) {
+      Q_EMIT jobFinished(jobId, false, result.error(),
+                         snapshot().value());
+      return;
+    }
+    Q_EMIT jobFinished(jobId, true, Error{}, snapshot().value());
+  } catch (...) {
+    jobActive_ = false;
+    cancellation_.reset();
+    Q_EMIT jobFinished(jobId, false, exceptionError(),
+                       snapshot().value());
+  }
+}
+
+}  // namespace xfoil::gui
+
+// End: src/gui/worker/GuiInverseDesignWorker.cpp

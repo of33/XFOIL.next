@@ -2129,6 +2129,43 @@ only. Empty states are `No airfoil loaded`, `No inverse data` and
 `No inverse result`. The two right-hand plots share only their x range; pan,
 wheel zoom and right-click fit use the shared plot interaction contract.
 
+#### Full Inverse operations (INV-5)
+
+The widget owns one private `QThread` and one internal
+`GuiInverseDesignWorker`; that worker alone owns the canonical Full Inverse
+and Mixed Inverse workspaces. The GUI thread keeps only owning snapshots and
+never owns a second mutable workspace. Both workspaces are initialized
+atomically by `applySetup()`; a repeated setup keeps the selected mode and the
+read-only view state. One queued job may run at a time. While it runs,
+setup, reset and all mutating operation controls are rejected.
+
+The Full Inverse page adds the public workspace operations:
+
+- `Target Q`: modal editor for the normalized arc length `S/S(N)` and
+  incompressible `Q` table, a single Alpha/Lift-coefficient specification and
+  one to five operating values, plus `Reset target to current Q`;
+- `Mapping`: symmetry, trailing-edge gap X/Y and trailing-edge angle with
+  explicit apply actions, and slope matching;
+- `Refinement`: a 0-based inclusive smoothing-segment dialog, clear segment,
+  smooth target segment and the canonical target filter;
+- `Execute`: `Execute Full Inverse`, `Perturb and Execute...` with a 0-based
+  coefficient index and real/imaginary increments, and a read-only
+  coefficient spectrum report.
+
+`Execute` and PERT use the public `InverseExecutionControl` cancellation token
+and iteration callback. The compact status line shows `Full Inverse`,
+the iteration index and, when present, the maximum coefficient increment; it
+never shows a percentage. `Cancel` only requests the token. A cancelled or
+failed job leaves the last valid snapshot visible and does not commit a
+partial result. A complete not-converged run remains visible with a red
+`Not converged` state and the iteration diagnostics. The coefficient spectrum
+is read-only and changes no workspace or dirty state.
+
+The Mixed Inverse page remains a read-only preview of its worker-owned
+geometry and target/current plots; it has no operation groups in INV-5. No
+host transfer, analysis start, READ/DUMP file I/O, MainWindow tab or packaging
+is part of this operation surface.
+
 ## Minimal example
 
 ```cpp

@@ -1,0 +1,678 @@
+// XFOIL.next
+//
+// Copyright (C) 2026 Olaf Frommann
+// https://github.com/of33/XFOIL.next
+//
+// XFOIL.next is based on XFOIL 6.99 by Mark Drela and
+// Harold Youngren.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program. If not, see <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// File: src/gui/InverseDesignDialogs.cpp
+// Owning drafts for target Q, PERT, smoothing segment and coefficient
+// spectrum. No dialog mutates a workspace or performs file I/O.
+
+#include "InverseDesignDialogs.h"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+#include <QAbstractItemView>
+#include <QComboBox>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
+#include <QLineEdit>
+#include <QLocale>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QTableWidget>
+#include <QVBoxLayout>
+
+namespace xfoil::gui {
+namespace {
+
+bool parseNumber(const QString& text, double& value) {
+  const QString trimmed = text.trimmed();
+  if (trimmed.isEmpty()) {
+    return false;
+  }
+  bool ok = false;
+  value = QLocale::system().toDouble(trimmed, &ok);
+  if (!ok) {
+    value = QLocale::c().toDouble(trimmed, &ok);
+  }
+  return ok && std::isfinite(value);
+}
+
+QString formatNumber(double value) {
+  return QLocale().toString(value, 'g', 12);
+}
+
+Result<FullInverseDesignDefinition> failDefinition(const char* message) {
+  return Result<FullInverseDesignDefinition>::fail(Error::make(
+      ErrorCategory::invalidArgument, "gui.invalidTarget", message,
+      "inverse.target"));
+}
+
+}  // namespace
+
+InverseTargetDialog::InverseTargetDialog(
+    const FullInverseDesignDefinition& definition, QWidget* parent)
+    : QDialog(parent) {
+  setWindowTitle(QStringLiteral("Target Q"));
+  setModal(true);
+  resize(620, 620);
+
+  auto* layout = new QVBoxLayout(this);
+  layout->setContentsMargins(8, 8, 8, 8);
+  layout->setSpacing(6);
+
+  auto* intro = new QLabel(
+      QStringLiteral(
+          "Target distribution: normalized arc length S/S(N) and "
+          "incompressible Q. Values are not Cp."),
+      this);
+  intro->setWordWrap(true);
+  layout->addWidget(intro);
+
+  table_ = new QTableWidget(0, 2, this);
+  table_->setObjectName(QStringLiteral("inverseTargetTable"));
+  table_->setHorizontalHeaderLabels(
+      {QStringLiteral("Normalized arc length S/S(N)"),
+       QStringLiteral("Incompressible Q")});
+  table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+  table_->verticalHeader()->setVisible(false);
+  layout->addWidget(table_, 1);
+
+  auto* rowButtons = new QHBoxLayout();
+  auto* addRowButton =
+      new QPushButton(QStringLiteral("Add row"), this);
+  addRowButton->setObjectName(
+      QStringLiteral("inverseTargetAddRowButton"));
+  auto* deleteRowButton =
+      new QPushButton(QStringLiteral("Delete row"), this);
+  deleteRowButton->setObjectName(
+      QStringLiteral("inverseTargetDeleteRowButton"));
+  auto* sortButton = new QPushButton(QStringLiteral("Sort rows"), this);
+  sortButton->setObjectName(
+      QStringLiteral("inverseTargetSortButton"));
+  rowButtons->addWidget(addRowButton);
+  rowButtons->addWidget(deleteRowButton);
+  rowButtons->addWidget(sortButton);
+  rowButtons->addStretch(1);
+  layout->addLayout(rowButtons);
+
+  auto* specRow = new QHBoxLayout();
+  specRow->addWidget(new QLabel(QStringLiteral("Specification:"), this));
+  specCombo_ = new QComboBox(this);
+  specCombo_->setObjectName(QStringLiteral("inverseTargetSpecCombo"));
+  specCombo_->addItem(QStringLiteral("Alpha"),
+                      static_cast<int>(InverseOperatingSpecificationKind::alpha));
+  specCombo_->addItem(
+      QStringLiteral("Lift coefficient"),
+      static_cast<int>(
+          InverseOperatingSpecificationKind::liftCoefficient));
+  specCombo_->setCurrentIndex(
+      definition.operatingKind ==
+              InverseOperatingSpecificationKind::liftCoefficient
+          ? 1
+          : 0);
+  specRow->addWidget(specCombo_);
+  valueHeader_ = new QLabel(this);
+  valueHeader_->setObjectName(
+      QStringLiteral("inverseTargetValueHeader"));
+  specRow->addWidget(valueHeader_);
+  specRow->addStretch(1);
+  layout->addLayout(specRow);
+
+  kindNote_ = new QLabel(
+      QStringLiteral(
+          "Changing the specification keeps the numeric values and "
+          "changes their explicit meaning; no conversion is applied."),
+      this);
+  kindNote_->setObjectName(QStringLiteral("inverseTargetKindNote"));
+  kindNote_->setWordWrap(true);
+  kindNote_->setStyleSheet(QStringLiteral("color: #4b4b4b;"));
+  layout->addWidget(kindNote_);
+
+  valuesTable_ = new QTableWidget(0, 1, this);
+  valuesTable_->setObjectName(
+      QStringLiteral("inverseTargetValuesTable"));
+  valuesTable_->horizontalHeader()->setSectionResizeMode(
+      QHeaderView::Stretch);
+  valuesTable_->verticalHeader()->setVisible(false);
+  layout->addWidget(valuesTable_);
+
+  auto* valueButtons = new QHBoxLayout();
+  addValueButton_ = new QPushButton(QStringLiteral("Add value"), this);
+  addValueButton_->setObjectName(
+      QStringLiteral("inverseTargetAddValueButton"));
+  deleteValueButton_ =
+      new QPushButton(QStringLiteral("Delete value"), this);
+  deleteValueButton_->setObjectName(
+      QStringLiteral("inverseTargetDeleteValueButton"));
+  valueButtons->addWidget(addValueButton_);
+  valueButtons->addWidget(deleteValueButton_);
+  valueButtons->addStretch(1);
+  layout->addLayout(valueButtons);
+
+  validationLabel_ = new QLabel(this);
+  validationLabel_->setObjectName(
+      QStringLiteral("inverseTargetValidationLabel"));
+  validationLabel_->setWordWrap(true);
+  validationLabel_->setStyleSheet(QStringLiteral("color: #b00020;"));
+  layout->addWidget(validationLabel_);
+
+  auto* actions = new QHBoxLayout();
+  actions->addStretch(1);
+  applyButton_ = new QPushButton(QStringLiteral("Apply"), this);
+  applyButton_->setObjectName(
+      QStringLiteral("inverseTargetApplyButton"));
+  auto* cancelButton = new QPushButton(QStringLiteral("Cancel"), this);
+  cancelButton->setObjectName(
+      QStringLiteral("inverseTargetCancelButton"));
+  actions->addWidget(applyButton_);
+  actions->addWidget(cancelButton);
+  layout->addLayout(actions);
+
+  for (const InverseTargetPoint& point :
+       definition.designDistribution.points) {
+    const int row = table_->rowCount();
+    table_->insertRow(row);
+    table_->setItem(row, 0,
+                    new QTableWidgetItem(
+                        formatNumber(point.normalizedArcLength)));
+    table_->setItem(row, 1,
+                    new QTableWidgetItem(
+                        formatNumber(point.incompressibleVelocityRatio)));
+  }
+  for (const double value : definition.operatingValues) {
+    const int row = valuesTable_->rowCount();
+    valuesTable_->insertRow(row);
+    valuesTable_->setItem(row, 0,
+                          new QTableWidgetItem(formatNumber(value)));
+  }
+  if (valuesTable_->rowCount() == 0) {
+    valuesTable_->insertRow(0);
+    valuesTable_->setItem(0, 0, new QTableWidgetItem(QStringLiteral("0")));
+  }
+
+  updateValueHeader();
+  connect(table_, &QTableWidget::itemChanged, this,
+          [this]() { validationLabel_->clear(); });
+  connect(valuesTable_, &QTableWidget::itemChanged, this,
+          [this]() { validationLabel_->clear(); });
+  connect(addRowButton, &QPushButton::clicked, this,
+          [this]() { addRow(); });
+  connect(deleteRowButton, &QPushButton::clicked, this,
+          [this]() { deleteRow(); });
+  connect(sortButton, &QPushButton::clicked, this,
+          [this]() { sortRows(); });
+  connect(addValueButton_, &QPushButton::clicked, this,
+          [this]() { addValue(); });
+  connect(deleteValueButton_, &QPushButton::clicked, this,
+          [this]() { deleteValue(); });
+  connect(specCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
+          this, [this](int) { updateValueHeader(); });
+  connect(applyButton_, &QPushButton::clicked, this,
+          [this]() { onApply(); });
+  connect(cancelButton, &QPushButton::clicked, this,
+          [this]() { reject(); });
+}
+
+void InverseTargetDialog::setApplyCallback(ApplyCallback callback) {
+  applyCallback_ = std::move(callback);
+}
+
+void InverseTargetDialog::addRow() {
+  double x = 0.0;
+  double q = 0.0;
+  if (table_->rowCount() > 0) {
+    QTableWidgetItem* last =
+        table_->item(table_->rowCount() - 1, 0);
+    if (last != nullptr) {
+      parseNumber(last->text(), x);
+    }
+    x = std::min(1.0, x + 0.1);
+  }
+  const int row = table_->rowCount();
+  table_->insertRow(row);
+  table_->setItem(row, 0,
+                  new QTableWidgetItem(formatNumber(x)));
+  table_->setItem(row, 1,
+                  new QTableWidgetItem(formatNumber(q)));
+}
+
+void InverseTargetDialog::deleteRow() {
+  if (table_->rowCount() == 0) {
+    return;
+  }
+  int row = table_->currentRow();
+  if (row < 0) {
+    row = table_->rowCount() - 1;
+  }
+  table_->removeRow(row);
+}
+
+void InverseTargetDialog::sortRows() {
+  struct Row {
+    double x{};
+    double q{};
+  };
+  std::vector<Row> rows;
+  rows.reserve(static_cast<std::size_t>(table_->rowCount()));
+  for (int row = 0; row < table_->rowCount(); ++row) {
+    double x = 0.0;
+    double q = 0.0;
+    QTableWidgetItem* xItem = table_->item(row, 0);
+    QTableWidgetItem* qItem = table_->item(row, 1);
+    if (xItem == nullptr || qItem == nullptr ||
+        !parseNumber(xItem->text(), x) ||
+        !parseNumber(qItem->text(), q)) {
+      validationLabel_->setText(
+          QStringLiteral("All target cells must be finite numbers."));
+      return;
+    }
+    rows.push_back(Row{x, q});
+  }
+  std::sort(rows.begin(), rows.end(),
+            [](const Row& a, const Row& b) { return a.x < b.x; });
+  table_->setRowCount(0);
+  for (const Row& row : rows) {
+    const int index = table_->rowCount();
+    table_->insertRow(index);
+    table_->setItem(index, 0,
+                    new QTableWidgetItem(formatNumber(row.x)));
+    table_->setItem(index, 1,
+                    new QTableWidgetItem(formatNumber(row.q)));
+  }
+}
+
+void InverseTargetDialog::addValue() {
+  if (valuesTable_->rowCount() >=
+      static_cast<int>(maxFullInverseOperatingValues)) {
+    return;
+  }
+  const int row = valuesTable_->rowCount();
+  valuesTable_->insertRow(row);
+  valuesTable_->setItem(row, 0,
+                        new QTableWidgetItem(QStringLiteral("0")));
+}
+
+void InverseTargetDialog::deleteValue() {
+  if (valuesTable_->rowCount() <= 1) {
+    return;
+  }
+  int row = valuesTable_->currentRow();
+  if (row < 0) {
+    row = valuesTable_->rowCount() - 1;
+  }
+  valuesTable_->removeRow(row);
+}
+
+void InverseTargetDialog::updateValueHeader() {
+  const bool alpha =
+      specCombo_->currentData().toInt() ==
+      static_cast<int>(InverseOperatingSpecificationKind::alpha);
+  valueHeader_->setText(alpha ? QStringLiteral("Alpha [deg]")
+                              : QStringLiteral("CL [-]"));
+  valuesTable_->setHorizontalHeaderLabels(
+      {alpha ? QStringLiteral("Alpha [deg]")
+             : QStringLiteral("Lift coefficient CL")});
+}
+
+
+void InverseTargetDialog::onApply() {
+  const Result<FullInverseDesignDefinition> definition =
+      collectDefinition();
+  if (definition.isErr()) {
+    validationLabel_->setText(
+        QString::fromStdString(definition.error().message));
+    return;
+  }
+  if (applyCallback_) {
+    const Result<void> applied = applyCallback_(definition.value());
+    if (applied.isErr()) {
+      validationLabel_->setText(
+          QString::fromStdString(applied.error().message));
+      return;
+    }
+  }
+  accept();
+}
+
+Result<FullInverseDesignDefinition>
+InverseTargetDialog::collectDefinition() const {
+  FullInverseDesignDefinition definition;
+  definition.operatingKind =
+      specCombo_->currentData().toInt() ==
+              static_cast<int>(
+                  InverseOperatingSpecificationKind::liftCoefficient)
+          ? InverseOperatingSpecificationKind::liftCoefficient
+          : InverseOperatingSpecificationKind::alpha;
+
+  if (table_->rowCount() < 2) {
+    return failDefinition(
+        "At least two target points are required.");
+  }
+  std::vector<InverseTargetPoint> points;
+  points.reserve(static_cast<std::size_t>(table_->rowCount()));
+  double previousX = -1.0;
+  bool hasPositive = false;
+  bool hasNegative = false;
+  for (int row = 0; row < table_->rowCount(); ++row) {
+    QTableWidgetItem* xItem = table_->item(row, 0);
+    QTableWidgetItem* qItem = table_->item(row, 1);
+    if (xItem == nullptr || qItem == nullptr) {
+      return failDefinition("Every target row needs both cells.");
+    }
+    double x = 0.0;
+    double q = 0.0;
+    if (!parseNumber(xItem->text(), x) ||
+        !parseNumber(qItem->text(), q)) {
+      return failDefinition(
+          "All target cells must be finite numbers.");
+    }
+    if (x < 0.0 || x > 1.0) {
+      return failDefinition(
+          "normalizedArcLength must be in [0,1].");
+    }
+    if (row > 0 && x <= previousX) {
+      return failDefinition(
+          "normalizedArcLength must be strictly increasing.");
+    }
+    previousX = x;
+    if (q > 0.0) {
+      hasPositive = true;
+    } else if (q < 0.0) {
+      hasNegative = true;
+    }
+    points.push_back(InverseTargetPoint{x, q});
+  }
+  if (!hasPositive || !hasNegative) {
+    return failDefinition(
+        "Target distribution must contain a stagnation point.");
+  }
+  definition.designDistribution.points = std::move(points);
+
+  const int valueCount = valuesTable_->rowCount();
+  if (valueCount < 1 ||
+      valueCount >
+          static_cast<int>(maxFullInverseOperatingValues)) {
+    return failDefinition(
+        "One to five operating values are required.");
+  }
+  definition.operatingValues.reserve(
+      static_cast<std::size_t>(valueCount));
+  for (int row = 0; row < valueCount; ++row) {
+    QTableWidgetItem* item = valuesTable_->item(row, 0);
+    double value = 0.0;
+    if (item == nullptr || !parseNumber(item->text(), value)) {
+      return failDefinition(
+          "All operating values must be finite numbers.");
+    }
+    definition.operatingValues.push_back(value);
+  }
+  return Result<FullInverseDesignDefinition>::ok(std::move(definition));
+}
+
+InversePerturbDialog::InversePerturbDialog(QWidget* parent)
+    : QDialog(parent) {
+  setWindowTitle(QStringLiteral("Perturb and Execute"));
+  setModal(true);
+  resize(420, 230);
+
+  auto* layout = new QVBoxLayout(this);
+  layout->setContentsMargins(8, 8, 8, 8);
+  layout->setSpacing(6);
+  auto* form = new QFormLayout();
+  indexEdit_ = new QSpinBox(this);
+  indexEdit_->setObjectName(QStringLiteral("inversePerturbIndex"));
+  indexEdit_->setRange(0, 1000000);
+  indexEdit_->setToolTip(
+      QStringLiteral("Coefficient index in the public 0-based API."));
+  realEdit_ = new QLineEdit(QStringLiteral("0"), this);
+  realEdit_->setObjectName(QStringLiteral("inversePerturbReal"));
+  imaginaryEdit_ = new QLineEdit(QStringLiteral("0"), this);
+  imaginaryEdit_->setObjectName(
+      QStringLiteral("inversePerturbImaginary"));
+  form->addRow(QStringLiteral("Coefficient index (0-based)"),
+               indexEdit_);
+  form->addRow(QStringLiteral("Real increment"), realEdit_);
+  form->addRow(QStringLiteral("Imaginary increment"),
+               imaginaryEdit_);
+  layout->addLayout(form);
+
+  validationLabel_ = new QLabel(this);
+  validationLabel_->setObjectName(
+      QStringLiteral("inversePerturbValidationLabel"));
+  validationLabel_->setWordWrap(true);
+  validationLabel_->setStyleSheet(QStringLiteral("color: #b00020;"));
+  layout->addWidget(validationLabel_);
+
+  auto* actions = new QHBoxLayout();
+  actions->addStretch(1);
+  applyButton_ = new QPushButton(QStringLiteral("Apply"), this);
+  applyButton_->setObjectName(
+      QStringLiteral("inversePerturbApplyButton"));
+  auto* cancelButton = new QPushButton(QStringLiteral("Cancel"), this);
+  cancelButton->setObjectName(
+      QStringLiteral("inversePerturbCancelButton"));
+  actions->addWidget(applyButton_);
+  actions->addWidget(cancelButton);
+  layout->addLayout(actions);
+
+  connect(applyButton_, &QPushButton::clicked, this,
+          [this]() { onApply(); });
+  connect(cancelButton, &QPushButton::clicked, this,
+          [this]() { reject(); });
+}
+
+void InversePerturbDialog::setRequest(
+    const InversePerturbRequest& request) {
+  indexEdit_->setValue(static_cast<int>(std::min<std::size_t>(
+      request.modeIndex, 1000000)));
+  realEdit_->setText(formatNumber(request.realIncrement));
+  imaginaryEdit_->setText(formatNumber(request.imaginaryIncrement));
+}
+
+Result<InversePerturbRequest> InversePerturbDialog::request() const {
+  InversePerturbRequest request;
+  request.modeIndex = static_cast<std::size_t>(indexEdit_->value());
+  if (!parseNumber(realEdit_->text(), request.realIncrement) ||
+      !parseNumber(imaginaryEdit_->text(),
+                   request.imaginaryIncrement)) {
+    return Result<InversePerturbRequest>::fail(Error::make(
+        ErrorCategory::invalidArgument, "gui.invalidPerturbation",
+        "Real and imaginary increments must be finite numbers.",
+        "inverse.perturb"));
+  }
+  return Result<InversePerturbRequest>::ok(request);
+}
+
+void InversePerturbDialog::onApply() {
+  const Result<InversePerturbRequest> value = request();
+  if (value.isErr()) {
+    validationLabel_->setText(
+        QString::fromStdString(value.error().message));
+    return;
+  }
+  accept();
+}
+
+InverseSegmentDialog::InverseSegmentDialog(std::size_t pointCount,
+                                           QWidget* parent)
+    : QDialog(parent), pointCount_(pointCount) {
+  setWindowTitle(QStringLiteral("Smoothing Segment"));
+  setModal(true);
+  resize(380, 200);
+
+  auto* layout = new QVBoxLayout(this);
+  layout->setContentsMargins(8, 8, 8, 8);
+  layout->setSpacing(6);
+  auto* intro = new QLabel(
+      QStringLiteral(
+          "Smoothing target segment on the Full Inverse target grid "
+          "(0-based inclusive indices)."),
+      this);
+  intro->setWordWrap(true);
+  layout->addWidget(intro);
+
+  auto* form = new QFormLayout();
+  firstEdit_ = new QSpinBox(this);
+  firstEdit_->setObjectName(QStringLiteral("inverseSegmentFirst"));
+  lastEdit_ = new QSpinBox(this);
+  lastEdit_->setObjectName(QStringLiteral("inverseSegmentLast"));
+  const int maximum =
+      pointCount_ == 0 ? 0 : static_cast<int>(pointCount_ - 1);
+  firstEdit_->setRange(0, maximum);
+  lastEdit_->setRange(0, maximum);
+  form->addRow(QStringLiteral("First index (0-based inclusive)"),
+               firstEdit_);
+  form->addRow(QStringLiteral("Last index (0-based inclusive)"),
+               lastEdit_);
+  layout->addLayout(form);
+
+  validationLabel_ = new QLabel(this);
+  validationLabel_->setObjectName(
+      QStringLiteral("inverseSegmentValidationLabel"));
+  validationLabel_->setWordWrap(true);
+  validationLabel_->setStyleSheet(QStringLiteral("color: #b00020;"));
+  layout->addWidget(validationLabel_);
+
+  auto* actions = new QHBoxLayout();
+  actions->addStretch(1);
+  applyButton_ = new QPushButton(QStringLiteral("Apply"), this);
+  applyButton_->setObjectName(
+      QStringLiteral("inverseSegmentApplyButton"));
+  auto* cancelButton = new QPushButton(QStringLiteral("Cancel"), this);
+  cancelButton->setObjectName(
+      QStringLiteral("inverseSegmentCancelButton"));
+  actions->addWidget(applyButton_);
+  actions->addWidget(cancelButton);
+  layout->addLayout(actions);
+
+  connect(applyButton_, &QPushButton::clicked, this,
+          [this]() { onApply(); });
+  connect(cancelButton, &QPushButton::clicked, this,
+          [this]() { reject(); });
+}
+
+void InverseSegmentDialog::setSegment(
+    const InverseTargetSegment& segment) {
+  firstEdit_->setValue(static_cast<int>(segment.firstIndex));
+  lastEdit_->setValue(static_cast<int>(segment.lastIndex));
+}
+
+void InverseSegmentDialog::setApplyCallback(ApplyCallback callback) {
+  applyCallback_ = std::move(callback);
+}
+
+Result<InverseTargetSegment> InverseSegmentDialog::segment() const {
+  const std::size_t first =
+      static_cast<std::size_t>(firstEdit_->value());
+  const std::size_t last =
+      static_cast<std::size_t>(lastEdit_->value());
+  if (pointCount_ == 0 || first >= last || last >= pointCount_) {
+    return Result<InverseTargetSegment>::fail(Error::make(
+        ErrorCategory::invalidArgument, "gui.invalidSegment",
+        "Segment bounds must be distinct and inside the target grid.",
+        "inverse.segment"));
+  }
+  return Result<InverseTargetSegment>::ok(
+      InverseTargetSegment{first, last});
+}
+
+void InverseSegmentDialog::onApply() {
+  const Result<InverseTargetSegment> value = segment();
+  if (value.isErr()) {
+    validationLabel_->setText(
+        QString::fromStdString(value.error().message));
+    return;
+  }
+  if (applyCallback_) {
+    const Result<void> applied = applyCallback_(value.value());
+    if (applied.isErr()) {
+      validationLabel_->setText(
+          QString::fromStdString(applied.error().message));
+      return;
+    }
+  }
+  accept();
+}
+
+InverseSpectrumDialog::InverseSpectrumDialog(
+    const std::vector<FullInverseCoefficientRow>& rows, QWidget* parent)
+    : QDialog(parent) {
+  setWindowTitle(QStringLiteral("Coefficient Spectrum"));
+  setModal(true);
+  resize(620, 480);
+
+  auto* layout = new QVBoxLayout(this);
+  layout->setContentsMargins(8, 8, 8, 8);
+  layout->setSpacing(6);
+  auto* intro = new QLabel(
+      QStringLiteral(
+          "Read-only DUMP coefficient spectrum. Values are mapping "
+          "coefficients, not target Q."),
+      this);
+  intro->setWordWrap(true);
+  layout->addWidget(intro);
+
+  table_ = new QTableWidget(static_cast<int>(rows.size()), 5, this);
+  table_->setObjectName(QStringLiteral("inverseSpectrumTable"));
+  table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  table_->setHorizontalHeaderLabels(
+      {QStringLiteral("Mode"), QStringLiteral("Cn real"),
+       QStringLiteral("Cn imaginary"), QStringLiteral("PIQ real"),
+       QStringLiteral("PIQ imaginary")});
+  table_->horizontalHeader()->setSectionResizeMode(
+      QHeaderView::Stretch);
+  table_->verticalHeader()->setVisible(false);
+  for (std::size_t index = 0; index < rows.size(); ++index) {
+    const auto& row = rows[index];
+    const int tableRow = static_cast<int>(index);
+    table_->setItem(tableRow, 0,
+                    new QTableWidgetItem(
+                        QString::number(row.mode)));
+    table_->setItem(tableRow, 1,
+                    new QTableWidgetItem(formatNumber(row.cnReal)));
+    table_->setItem(tableRow, 2,
+                    new QTableWidgetItem(formatNumber(row.cnImag)));
+    table_->setItem(tableRow, 3,
+                    new QTableWidgetItem(formatNumber(row.piqReal)));
+    table_->setItem(tableRow, 4,
+                    new QTableWidgetItem(formatNumber(row.piqImag)));
+  }
+  layout->addWidget(table_, 1);
+
+  auto* actions = new QHBoxLayout();
+  actions->addStretch(1);
+  auto* closeButton = new QPushButton(QStringLiteral("Close"), this);
+  closeButton->setObjectName(
+      QStringLiteral("inverseSpectrumCloseButton"));
+  actions->addWidget(closeButton);
+  layout->addLayout(actions);
+  connect(closeButton, &QPushButton::clicked, this,
+          [this]() { accept(); });
+}
+
+}  // namespace xfoil::gui
+
+// End: src/gui/InverseDesignDialogs.cpp

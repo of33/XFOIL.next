@@ -22,35 +22,70 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // File: src/gui/XFoilInverseDesignWidget.cpp
-// Embeddable Inverse Design shell with two independent workspaces, a shared
-// read-only geometry view per mode and linked Q/difference plots.
+// Embeddable Inverse Design shell. A single worker owns both canonical
+// workspaces; the widget keeps owning snapshots and presents the Full
+// Inverse controls plus the read-only Mixed-Inverse preview.
 
 #include "xfoil/gui/XFoilInverseDesignWidget.h"
 
+#include <algorithm>
+#include <cmath>
+#include <type_traits>
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include <QCheckBox>
+#include <QColor>
 #include <QComboBox>
 #include <QFont>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
+#include <QLocale>
+#include <QMetaObject>
 #include <QPushButton>
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QTabWidget>
+#include <QThread>
 #include <QVBoxLayout>
 
-#include "xfoil/FullInverseDesignWorkspace.h"
-#include "xfoil/MixedInverseDesignWorkspace.h"
+#include "InverseDesignDialogs.h"
 #include "plots/GeometryDesignPlotView.h"
 #include "plots/InversePlotView.h"
+#include "worker/GuiInverseDesignWorker.h"
 
 namespace xfoil::gui {
 namespace {
+
+Error busyError() {
+  return Error::make(ErrorCategory::invalidState, "gui.busy",
+                     "Another inverse design job is active.", "inverse");
+}
+
+Error wrongThreadError() {
+  return Error::make(ErrorCategory::invalidState, "gui.wrongThread",
+                     "The inverse widget must be called from its GUI "
+                     "thread.",
+                     "inverse");
+}
+
+Error workerUnavailableError() {
+  return Error::make(ErrorCategory::invalidState, "gui.workerUnavailable",
+                     "The inverse design worker is not available.",
+                     "inverse.worker");
+}
+
+Error workerFailureError() {
+  return Error::make(ErrorCategory::internal, "gui.workerFailure",
+                     "The inverse design worker did not return a result.",
+                     "inverse.worker");
+}
 
 QString geometryName(const geometry::AirfoilGeometry& geometry) {
   const std::string_view name = geometry.name();
@@ -60,40 +95,64 @@ QString geometryName(const geometry::AirfoilGeometry& geometry) {
   return QString::fromUtf8(name.data(), static_cast<int>(name.size()));
 }
 
-QString fullStateText(const FullInverseDesignWorkspace& workspace) {
-  if (workspace.hasResult()) {
-    const auto result = workspace.result();
-    if (result.has_value()) {
-      switch (result->diagnostics.status) {
-        case InverseConvergenceStatus::converged:
-          return QStringLiteral("Converged");
-        case InverseConvergenceStatus::notConverged:
-          return QStringLiteral("Not converged");
-        case InverseConvergenceStatus::notRun:
-          break;
-      }
-    }
-  }
-  return workspace.isDirty() ? QStringLiteral("Modified")
-                             : QStringLiteral("Ready");
+QString numberText(double value) {
+  return QLocale().toString(value, 'g', 12);
 }
 
-QString mixedStateText(const MixedInverseDesignWorkspace& workspace) {
-  if (workspace.hasResult()) {
-    const auto result = workspace.result();
-    if (result.has_value()) {
-      switch (result->diagnostics.status) {
-        case InverseConvergenceStatus::converged:
-          return QStringLiteral("Converged");
-        case InverseConvergenceStatus::notConverged:
-          return QStringLiteral("Not converged");
-        case InverseConvergenceStatus::notRun:
-          break;
-      }
+bool parseNumber(const QString& text, double& value) {
+  const QString trimmed = text.trimmed();
+  if (trimmed.isEmpty()) {
+    return false;
+  }
+  bool ok = false;
+  value = QLocale::system().toDouble(trimmed, &ok);
+  if (!ok) {
+    value = QLocale::c().toDouble(trimmed, &ok);
+  }
+  return ok && std::isfinite(value);
+}
+
+QString stateText(const InverseWorkerSnapshot& snapshot) {
+  if (!snapshot.hasGeometry) {
+    return QStringLiteral("No airfoil");
+  }
+  if (snapshot.fullHasResult) {
+    switch (snapshot.fullDiagnostics.status) {
+      case InverseConvergenceStatus::converged:
+        return QStringLiteral("Converged");
+      case InverseConvergenceStatus::notConverged:
+        return QStringLiteral("Not converged");
+      case InverseConvergenceStatus::notRun:
+        break;
     }
   }
-  return workspace.isDirty() ? QStringLiteral("Modified")
-                             : QStringLiteral("Ready");
+  return snapshot.fullDirty ? QStringLiteral("Modified")
+                            : QStringLiteral("Ready");
+}
+
+QString mixedStateText(const InverseWorkerSnapshot& snapshot) {
+  if (!snapshot.hasGeometry) {
+    return QStringLiteral("No airfoil");
+  }
+  if (snapshot.mixedDirty) {
+    return QStringLiteral("Modified");
+  }
+  return QStringLiteral("Ready");
+}
+
+QColor stateColor(const InverseWorkerSnapshot& snapshot) {
+  if (!snapshot.fullHasResult) {
+    return QColor(75, 75, 75);
+  }
+  if (snapshot.fullDiagnostics.status ==
+      InverseConvergenceStatus::converged) {
+    return QColor(27, 94, 32);
+  }
+  if (snapshot.fullDiagnostics.status ==
+      InverseConvergenceStatus::notConverged) {
+    return QColor(176, 0, 32);
+  }
+  return QColor(75, 75, 75);
 }
 
 QFrame* makePanel(const QString& objectName, const QString& title,
@@ -133,6 +192,7 @@ QFrame* makePanel(const QString& objectName, const QString& title,
 class XFoilInverseDesignWidget::Impl {
  public:
   explicit Impl(XFoilInverseDesignWidget* owner) : owner_(owner) {}
+  ~Impl() { shutdown(); }
 
   struct ModePage {
     QWidget* page{};
@@ -152,28 +212,190 @@ class XFoilInverseDesignWidget::Impl {
     std::unique_ptr<InversePlotAxisLink> axisLink{};
   };
 
+  struct FullControls {
+    QFrame* panel{};
+    QPushButton* editTarget{};
+    QPushButton* resetTarget{};
+    QCheckBox* symmetry{};
+    QCheckBox* slopeMatching{};
+    QLineEdit* gapX{};
+    QLineEdit* gapY{};
+    QPushButton* applyGap{};
+    QLineEdit* teAngle{};
+    QPushButton* applyAngle{};
+    QPushButton* setSegment{};
+    QPushButton* clearSegment{};
+    QPushButton* smooth{};
+    QPushButton* filter{};
+    QPushButton* execute{};
+    QPushButton* perturb{};
+    QPushButton* spectrum{};
+    QPushButton* cancel{};
+    QLabel* diagnostics{};
+    QLabel* status{};
+  };
+
+  enum class JobKind { none, execute, perturb };
+
   void build();
   void buildPage(ModePage& page, const QString& prefix,
                  const QString& distributionTitle, InverseDesignMode mode);
-  void commit(FullInverseDesignWorkspace full,
-              MixedInverseDesignWorkspace mixed);
+  void buildFullControls(QVBoxLayout* pageLayout);
+  void startWorker();
+  void shutdown();
+
+  Result<void> applySetup(InverseDesignWorkflowSetup setup);
+  Result<void> resetMode(InverseDesignMode mode);
   void refreshAll(bool fit);
   void refreshFull(bool fit);
   void refreshMixed(bool fit);
-  Result<void> resetMode(InverseDesignMode mode);
+  void updateControls();
+  void updateFullMappingDefaults();
+  void setStatus(const QString& text, const QString& tooltip = {});
+  void reportError(const Error& error);
+
+  void openTargetDialog();
+  void openPerturbDialog();
+  void openSegmentDialog();
+  void openSpectrumDialog();
+  void applyGap();
+  void applyAngle();
+  void startExecute();
+  void startPerturb(const InversePerturbRequest& request);
+  void cancelJob();
+  void onJobProgress(qulonglong jobId, InverseJobProgress progress);
+  void onJobFinished(qulonglong jobId, bool success, Error error,
+                     InverseWorkerSnapshot snapshot);
+
+  template <typename Function>
+  auto invokeWorker(Function&& function)
+      -> std::optional<std::decay_t<decltype(function())>> {
+    using ResultType = std::decay_t<decltype(function())>;
+    if (!workerReady_ || worker_ == nullptr || thread_ == nullptr ||
+        !thread_->isRunning() ||
+        QThread::currentThread() != owner_->thread()) {
+      return std::nullopt;
+    }
+    std::optional<ResultType> result;
+    const bool invoked = QMetaObject::invokeMethod(
+        worker_, [&function, &result]() { result.emplace(function()); },
+        Qt::BlockingQueuedConnection);
+    if (!invoked) {
+      return std::nullopt;
+    }
+    return result;
+  }
+
+  template <typename Function>
+  Result<void> invokeSync(Function&& function) {
+    if (QThread::currentThread() != owner_->thread()) {
+      return Result<void>::fail(wrongThreadError());
+    }
+    if (busy_) {
+      return Result<void>::fail(busyError());
+    }
+    if (!workerReady_) {
+      return Result<void>::fail(workerUnavailableError());
+    }
+    auto result = invokeWorker(std::forward<Function>(function));
+    if (!result.has_value()) {
+      return Result<void>::fail(workerFailureError());
+    }
+    if (result->isErr()) {
+      return Result<void>::fail(result->error());
+    }
+    snapshot_ = std::move(result->value());
+    refreshAll(false);
+    return Result<void>::ok();
+  }
+
+  template <typename Function>
+  Result<void> runSync(Function&& function, const QString& successText) {
+    const Result<void> result =
+        invokeSync(std::forward<Function>(function));
+    if (result.isErr()) {
+      reportError(result.error());
+      return result;
+    }
+    setStatus(successText);
+    return Result<void>::ok();
+  }
 
   XFoilInverseDesignWidget* owner_{};
   QTabWidget* modeTabs_{};
   ModePage fullPage_{};
   ModePage mixedPage_{};
-  std::optional<FullInverseDesignWorkspace> full_{};
-  std::optional<MixedInverseDesignWorkspace> mixed_{};
+  FullControls fullControls_{};
+  QThread* thread_{};
+  GuiInverseDesignWorker* worker_{};
+  bool workerReady_{false};
+  bool shutdown_{false};
+  bool busy_{false};
+  bool cancelling_{false};
+  JobKind activeJobKind_{JobKind::none};
+  qulonglong lastJobId_{0};
+  qulonglong activeJobId_{0};
+  std::optional<InverseWorkerSnapshot> snapshot_;
   InverseDesignMode mode_{InverseDesignMode::fullInverse};
   bool showSource_{true};
   bool firstShow_{true};
+  bool symmetryState_{false};
+  bool slopeMatchingState_{false};
+  InversePerturbRequest lastPerturb_{};
 };
 
+void XFoilInverseDesignWidget::Impl::startWorker() {
+  thread_ = new QThread(owner_);
+  thread_->setObjectName(QStringLiteral("inverseWorkerThread"));
+  worker_ = new GuiInverseDesignWorker();
+  worker_->setObjectName(QStringLiteral("inverseDesignWorker"));
+  worker_->moveToThread(thread_);
+  qRegisterMetaType<InverseWorkerSnapshot>(
+      "xfoil::gui::InverseWorkerSnapshot");
+  qRegisterMetaType<InverseJobProgress>(
+      "xfoil::gui::InverseJobProgress");
+  QObject::connect(
+      worker_, &GuiInverseDesignWorker::jobFinished, owner_,
+      [this](qulonglong jobId, bool success, Error error,
+             InverseWorkerSnapshot snapshot) {
+        onJobFinished(jobId, success, std::move(error),
+                      std::move(snapshot));
+      },
+      Qt::QueuedConnection);
+  QObject::connect(
+      worker_, &GuiInverseDesignWorker::jobProgress, owner_,
+      [this](qulonglong jobId, InverseJobProgress progress) {
+        onJobProgress(jobId, std::move(progress));
+      },
+      Qt::QueuedConnection);
+  thread_->start();
+  workerReady_ = true;
+}
+
+void XFoilInverseDesignWidget::Impl::shutdown() {
+  if (shutdown_) {
+    return;
+  }
+  shutdown_ = true;
+  if (worker_ != nullptr && busy_) {
+    worker_->requestCancellation();
+  }
+  if (thread_ != nullptr) {
+    thread_->quit();
+    thread_->wait();
+  }
+  if (worker_ != nullptr) {
+    QObject::disconnect(worker_, nullptr, nullptr, nullptr);
+    delete worker_;
+    worker_ = nullptr;
+  }
+  delete thread_;
+  thread_ = nullptr;
+  workerReady_ = false;
+}
+
 void XFoilInverseDesignWidget::Impl::build() {
+  startWorker();
   auto* root = new QVBoxLayout(owner_);
   root->setContentsMargins(0, 0, 0, 0);
   root->setSpacing(0);
@@ -201,6 +423,7 @@ void XFoilInverseDesignWidget::Impl::build() {
                      mode_ = index == 1 ? InverseDesignMode::mixedInverse
                                         : InverseDesignMode::fullInverse;
                    });
+  updateControls();
 }
 
 void XFoilInverseDesignWidget::Impl::buildPage(
@@ -299,6 +522,10 @@ void XFoilInverseDesignWidget::Impl::buildPage(
 
   pageLayout->addWidget(page.workspaceBar);
 
+  if (mode == InverseDesignMode::fullInverse) {
+    buildFullControls(pageLayout);
+  }
+
   page.resultSplitter = new QSplitter(Qt::Horizontal, page.page);
   page.resultSplitter->setObjectName(prefix +
                                      QStringLiteral("ResultSplitter"));
@@ -393,119 +620,697 @@ void XFoilInverseDesignWidget::Impl::buildPage(
                    [this, mode]() { (void)resetMode(mode); });
 }
 
-void XFoilInverseDesignWidget::Impl::commit(
-    FullInverseDesignWorkspace full,
-    MixedInverseDesignWorkspace mixed) {
-  full_ = std::move(full);
-  mixed_ = std::move(mixed);
-  mode_ = InverseDesignMode::fullInverse;
-  showSource_ = true;
+void XFoilInverseDesignWidget::Impl::buildFullControls(
+    QVBoxLayout* pageLayout) {
+  auto* controls = new QWidget(fullPage_.page);
+  controls->setObjectName(QStringLiteral("fullInverseControls"));
+  auto* grid = new QGridLayout(controls);
+  grid->setContentsMargins(0, 0, 0, 0);
+  grid->setHorizontalSpacing(4);
+  grid->setVerticalSpacing(4);
+  grid->setColumnStretch(0, 1);
+  grid->setColumnStretch(1, 1);
 
+  auto* targetContent = new QWidget(controls);
+  auto* targetLayout = new QHBoxLayout(targetContent);
+  targetLayout->setContentsMargins(2, 0, 2, 0);
+  targetLayout->setSpacing(4);
+  fullControls_.editTarget =
+      new QPushButton(QStringLiteral("Edit target Q\u2026"),
+                      targetContent);
+  fullControls_.editTarget->setObjectName(
+      QStringLiteral("fullInverseEditTargetButton"));
+  fullControls_.resetTarget = new QPushButton(
+      QStringLiteral("Reset target to current Q"), targetContent);
+  fullControls_.resetTarget->setObjectName(
+      QStringLiteral("fullInverseResetTargetButton"));
+  targetLayout->addWidget(fullControls_.editTarget);
+  targetLayout->addWidget(fullControls_.resetTarget);
+  targetLayout->addStretch(1);
+  grid->addWidget(makePanel(QStringLiteral("fullInverseTargetPanel"),
+                            QStringLiteral("Target Q"), targetContent,
+                            controls),
+                  0, 0);
+
+  auto* mappingContent = new QWidget(controls);
+  auto* mapping = new QGridLayout(mappingContent);
+  mapping->setContentsMargins(2, 0, 2, 0);
+  mapping->setHorizontalSpacing(4);
+  mapping->setVerticalSpacing(2);
+  fullControls_.symmetry =
+      new QCheckBox(QStringLiteral("Symmetry"), mappingContent);
+  fullControls_.symmetry->setObjectName(
+      QStringLiteral("fullInverseSymmetryCheck"));
+  fullControls_.symmetry->setToolTip(
+      QStringLiteral("Force the target mapping symmetry (SYMM)."));
+  fullControls_.slopeMatching =
+      new QCheckBox(QStringLiteral("Slope matching"), mappingContent);
+  fullControls_.slopeMatching->setObjectName(
+      QStringLiteral("fullInverseSlopeMatchingCheck"));
+  fullControls_.slopeMatching->setToolTip(
+      QStringLiteral("Match the target-segment endpoint slopes (SLOP)."));
+  mapping->addWidget(fullControls_.symmetry, 0, 0);
+  mapping->addWidget(fullControls_.slopeMatching, 0, 1);
+  mapping->addWidget(new QLabel(QStringLiteral("TE gap X"), mappingContent),
+                     1, 0);
+  fullControls_.gapX = new QLineEdit(QStringLiteral("0"),
+                                     mappingContent);
+  fullControls_.gapX->setObjectName(QStringLiteral("fullInverseGapXEdit"));
+  fullControls_.gapX->setMaximumWidth(70);
+  mapping->addWidget(fullControls_.gapX, 1, 1);
+  mapping->addWidget(new QLabel(QStringLiteral("Y"), mappingContent),
+                     1, 2);
+  fullControls_.gapY = new QLineEdit(QStringLiteral("0"),
+                                     mappingContent);
+  fullControls_.gapY->setObjectName(QStringLiteral("fullInverseGapYEdit"));
+  fullControls_.gapY->setMaximumWidth(70);
+  mapping->addWidget(fullControls_.gapY, 1, 3);
+  fullControls_.applyGap =
+      new QPushButton(QStringLiteral("Apply gap"), mappingContent);
+  fullControls_.applyGap->setObjectName(
+      QStringLiteral("fullInverseApplyGapButton"));
+  mapping->addWidget(fullControls_.applyGap, 1, 4);
+  mapping->addWidget(new QLabel(QStringLiteral("TE angle [deg]"),
+                                mappingContent),
+                     2, 0);
+  fullControls_.teAngle = new QLineEdit(QStringLiteral("0"),
+                                        mappingContent);
+  fullControls_.teAngle->setObjectName(
+      QStringLiteral("fullInverseTeAngleEdit"));
+  fullControls_.teAngle->setMaximumWidth(70);
+  mapping->addWidget(fullControls_.teAngle, 2, 1);
+  fullControls_.applyAngle =
+      new QPushButton(QStringLiteral("Apply angle"), mappingContent);
+  fullControls_.applyAngle->setObjectName(
+      QStringLiteral("fullInverseApplyAngleButton"));
+  mapping->addWidget(fullControls_.applyAngle, 2, 2, 1, 3);
+  grid->addWidget(makePanel(QStringLiteral("fullInverseMappingPanel"),
+                            QStringLiteral("Mapping"), mappingContent,
+                            controls),
+                  0, 1);
+
+  auto* refinementContent = new QWidget(controls);
+  auto* refinement = new QGridLayout(refinementContent);
+  refinement->setContentsMargins(2, 0, 2, 0);
+  refinement->setHorizontalSpacing(4);
+  refinement->setVerticalSpacing(2);
+  fullControls_.setSegment = new QPushButton(
+      QStringLiteral("Set smoothing segment\u2026"), refinementContent);
+  fullControls_.setSegment->setObjectName(
+      QStringLiteral("fullInverseSetSegmentButton"));
+  fullControls_.clearSegment = new QPushButton(
+      QStringLiteral("Clear segment"), refinementContent);
+  fullControls_.clearSegment->setObjectName(
+      QStringLiteral("fullInverseClearSegmentButton"));
+  fullControls_.smooth = new QPushButton(
+      QStringLiteral("Smooth target segment"), refinementContent);
+  fullControls_.smooth->setObjectName(
+      QStringLiteral("fullInverseSmoothButton"));
+  fullControls_.filter = new QPushButton(
+      QStringLiteral("Apply target filter"), refinementContent);
+  fullControls_.filter->setObjectName(
+      QStringLiteral("fullInverseFilterButton"));
+  refinement->addWidget(fullControls_.setSegment, 0, 0);
+  refinement->addWidget(fullControls_.clearSegment, 0, 1);
+  refinement->addWidget(fullControls_.smooth, 1, 0);
+  refinement->addWidget(fullControls_.filter, 1, 1);
+  grid->addWidget(makePanel(QStringLiteral("fullInverseRefinementPanel"),
+                            QStringLiteral("Refinement"),
+                            refinementContent, controls),
+                  1, 0);
+
+  auto* executeContent = new QWidget(controls);
+  auto* execute = new QGridLayout(executeContent);
+  execute->setContentsMargins(2, 0, 2, 0);
+  execute->setHorizontalSpacing(4);
+  execute->setVerticalSpacing(2);
+  fullControls_.execute = new QPushButton(
+      QStringLiteral("Execute Full Inverse"), executeContent);
+  fullControls_.execute->setObjectName(
+      QStringLiteral("fullInverseExecuteButton"));
+  fullControls_.perturb = new QPushButton(
+      QStringLiteral("Perturb and Execute\u2026"), executeContent);
+  fullControls_.perturb->setObjectName(
+      QStringLiteral("fullInversePerturbButton"));
+  fullControls_.spectrum = new QPushButton(
+      QStringLiteral("Coefficient spectrum\u2026"), executeContent);
+  fullControls_.spectrum->setObjectName(
+      QStringLiteral("fullInverseSpectrumButton"));
+  fullControls_.cancel =
+      new QPushButton(QStringLiteral("Cancel"), executeContent);
+  fullControls_.cancel->setObjectName(
+      QStringLiteral("fullInverseCancelButton"));
+  fullControls_.cancel->setVisible(false);
+  fullControls_.diagnostics = new QLabel(executeContent);
+  fullControls_.diagnostics->setObjectName(
+      QStringLiteral("fullInverseDiagnosticsLabel"));
+  fullControls_.diagnostics->setStyleSheet(
+      QStringLiteral("color: #4b4b4b;"));
+  execute->addWidget(fullControls_.execute, 0, 0);
+  execute->addWidget(fullControls_.perturb, 0, 1);
+  execute->addWidget(fullControls_.spectrum, 0, 2);
+  execute->addWidget(fullControls_.cancel, 1, 0);
+  execute->addWidget(fullControls_.diagnostics, 1, 1, 1, 2);
+  grid->addWidget(makePanel(QStringLiteral("fullInverseExecutePanel"),
+                            QStringLiteral("Execute"),
+                            executeContent, controls),
+                  1, 1);
+
+  fullControls_.status = new QLabel(controls);
+  fullControls_.status->setObjectName(
+      QStringLiteral("fullInverseStatusLabel"));
+  fullControls_.status->setWordWrap(true);
+  fullControls_.status->setStyleSheet(
+      QStringLiteral("color: #4b4b4b;"));
+  grid->addWidget(fullControls_.status, 2, 0, 1, 2);
+
+  pageLayout->addWidget(controls);
+
+  QObject::connect(fullControls_.editTarget, &QPushButton::clicked,
+                   owner_, [this]() { openTargetDialog(); });
+  QObject::connect(fullControls_.resetTarget, &QPushButton::clicked,
+                   owner_, [this]() {
+                     const Result<void> result = runSync(
+                         [this]() {
+                           return worker_->resetFullTargetToCurrent();
+                         },
+                         QStringLiteral("Applied"));
+                     if (result.isErr()) {
+                       updateControls();
+                     }
+                   });
+  QObject::connect(fullControls_.symmetry, &QCheckBox::toggled, owner_,
+                   [this](bool checked) {
+                     const bool previous = symmetryState_;
+                     const Result<void> result = runSync(
+                         [this, checked]() {
+                           return worker_->setFullSymmetry(checked);
+                         },
+                         QStringLiteral("Applied"));
+                     if (result.isErr()) {
+                       QSignalBlocker blocker(fullControls_.symmetry);
+                       fullControls_.symmetry->setChecked(previous);
+                     } else {
+                       symmetryState_ = checked;
+                     }
+                   });
+  QObject::connect(fullControls_.slopeMatching, &QCheckBox::toggled,
+                   owner_, [this](bool checked) {
+                     const bool previous = slopeMatchingState_;
+                     const Result<void> result = runSync(
+                         [this, checked]() {
+                           return worker_->setFullSlopeMatching(checked);
+                         },
+                         QStringLiteral("Applied"));
+                     if (result.isErr()) {
+                       QSignalBlocker blocker(
+                           fullControls_.slopeMatching);
+                       fullControls_.slopeMatching->setChecked(previous);
+                     } else {
+                       slopeMatchingState_ = checked;
+                     }
+                   });
+  QObject::connect(fullControls_.applyGap, &QPushButton::clicked, owner_,
+                   [this]() { applyGap(); });
+  QObject::connect(fullControls_.applyAngle, &QPushButton::clicked,
+                   owner_, [this]() { applyAngle(); });
+  QObject::connect(fullControls_.setSegment, &QPushButton::clicked,
+                   owner_, [this]() { openSegmentDialog(); });
+  QObject::connect(fullControls_.clearSegment, &QPushButton::clicked,
+                   owner_, [this]() {
+                     (void)runSync(
+                         [this]() {
+                           return worker_->clearFullTargetSegment();
+                         },
+                         QStringLiteral("Applied"));
+                   });
+  QObject::connect(fullControls_.smooth, &QPushButton::clicked, owner_,
+                   [this]() {
+                     (void)runSync(
+                         [this]() {
+                           return worker_->smoothFullTargetSegment();
+                         },
+                         QStringLiteral("Applied"));
+                   });
+  QObject::connect(fullControls_.filter, &QPushButton::clicked, owner_,
+                   [this]() {
+                     (void)runSync(
+                         [this]() {
+                           return worker_->applyFullTargetFilter();
+                         },
+                         QStringLiteral("Applied"));
+                   });
+  QObject::connect(fullControls_.execute, &QPushButton::clicked, owner_,
+                   [this]() { startExecute(); });
+  QObject::connect(fullControls_.perturb, &QPushButton::clicked, owner_,
+                   [this]() { openPerturbDialog(); });
+  QObject::connect(fullControls_.spectrum, &QPushButton::clicked,
+                   owner_, [this]() { openSpectrumDialog(); });
+  QObject::connect(fullControls_.cancel, &QPushButton::clicked, owner_,
+                   [this]() { cancelJob(); });
+}
+
+void XFoilInverseDesignWidget::Impl::updateFullMappingDefaults() {
+  if (fullControls_.symmetry == nullptr) {
+    return;
+  }
+  symmetryState_ = false;
+  slopeMatchingState_ = false;
   {
-    QSignalBlocker blocker(modeTabs_);
-    modeTabs_->setCurrentIndex(0);
+    QSignalBlocker symmetryBlocker(fullControls_.symmetry);
+    QSignalBlocker slopeBlocker(fullControls_.slopeMatching);
+    fullControls_.symmetry->setChecked(false);
+    fullControls_.slopeMatching->setChecked(false);
   }
-  for (ModePage* page : {&fullPage_, &mixedPage_}) {
-    QSignalBlocker blocker(page->showSourceCheck);
-    page->showSourceCheck->setChecked(true);
-    page->geometryView->setShowSourceAirfoil(true);
-  }
+  fullControls_.gapX->setText(QStringLiteral("0"));
+  fullControls_.gapY->setText(QStringLiteral("0"));
+  fullControls_.teAngle->setText(QStringLiteral("0"));
+}
 
+Result<void> XFoilInverseDesignWidget::Impl::applySetup(
+    InverseDesignWorkflowSetup setup) {
+  if (QThread::currentThread() != owner_->thread()) {
+    return Result<void>::fail(wrongThreadError());
+  }
+  if (busy_) {
+    return Result<void>::fail(busyError());
+  }
+  auto result = invokeWorker(
+      [this, setup = std::move(setup)]() mutable {
+        return worker_->adoptSetup(
+            InverseWorkerSetup{std::move(setup.geometry),
+                               setup.paneling,
+                               setup.mixedInverseAlphaDegrees});
+      });
+  if (!result.has_value()) {
+    return Result<void>::fail(workerFailureError());
+  }
+  if (result->isErr()) {
+    return Result<void>::fail(result->error());
+  }
+  snapshot_ = std::move(result->value());
+  updateFullMappingDefaults();
   refreshAll(true);
-}
-
-void XFoilInverseDesignWidget::Impl::refreshAll(bool fit) {
-  if (full_.has_value()) {
-    refreshFull(fit);
-  }
-  if (mixed_.has_value()) {
-    refreshMixed(fit);
-  }
-}
-
-void XFoilInverseDesignWidget::Impl::refreshFull(bool fit) {
-  if (!full_.has_value()) {
-    return;
-  }
-  const FullInverseDesignWorkspace& workspace = *full_;
-  const std::optional<FullInverseDesignResult> result = workspace.result();
-  fullPage_.geometryHint->setVisible(!result.has_value());
-  const geometry::AirfoilGeometry working =
-      result.has_value() ? result->geometry : geometry::AirfoilGeometry{};
-  fullPage_.geometryView->setGeometryData(workspace.sourceGeometry(),
-                                          working, std::nullopt, fit);
-  fullPage_.geometryView->setShowSourceAirfoil(showSource_);
-
-  InverseDistributionSnapshot snapshot;
-  snapshot.target = workspace.designDefinition().designDistribution;
-  snapshot.current = workspace.currentDistribution();
-  fullPage_.distributionView->setSnapshot(snapshot, false,
-                                          InverseTargetSegment{}, fit);
-  fullPage_.differenceView->setSnapshot(snapshot, false,
-                                        InverseTargetSegment{}, fit);
-
-  fullPage_.airfoilLabel->setText(
-      geometryName(workspace.sourceGeometry()));
-  fullPage_.pointsLabel->setText(
-      QString::number(workspace.sourceGeometry().pointCount()));
-  fullPage_.stateLabel->setText(fullStateText(workspace));
-  fullPage_.resetButton->setEnabled(workspace.isDirty());
-}
-
-void XFoilInverseDesignWidget::Impl::refreshMixed(bool fit) {
-  if (!mixed_.has_value()) {
-    return;
-  }
-  const MixedInverseDesignWorkspace& workspace = *mixed_;
-  mixedPage_.geometryHint->setVisible(false);
-  mixedPage_.geometryView->setGeometryData(
-      workspace.sourceGeometry(), workspace.workingGeometry(),
-      std::nullopt, fit);
-  mixedPage_.geometryView->setShowSourceAirfoil(showSource_);
-
-  InverseDistributionSnapshot snapshot;
-  snapshot.target = workspace.targetDistribution();
-  snapshot.current = workspace.currentDistribution();
-  const std::optional<InverseTargetSegment> segment =
-      workspace.targetSegment();
-  mixedPage_.distributionView->setSnapshot(
-      snapshot, segment.has_value(),
-      segment.value_or(InverseTargetSegment{}), fit);
-  mixedPage_.differenceView->setSnapshot(
-      snapshot, segment.has_value(),
-      segment.value_or(InverseTargetSegment{}), fit);
-
-  mixedPage_.airfoilLabel->setText(
-      geometryName(workspace.sourceGeometry()));
-  mixedPage_.pointsLabel->setText(
-      QString::number(workspace.sourceGeometry().pointCount()));
-  mixedPage_.stateLabel->setText(mixedStateText(workspace));
-  mixedPage_.resetButton->setEnabled(workspace.isDirty());
+  setStatus(QStringLiteral("Geometry adopted"));
+  return Result<void>::ok();
 }
 
 Result<void> XFoilInverseDesignWidget::Impl::resetMode(
     InverseDesignMode mode) {
+  if (QThread::currentThread() != owner_->thread()) {
+    return Result<void>::fail(wrongThreadError());
+  }
+  if (busy_) {
+    return Result<void>::fail(busyError());
+  }
+  auto result = invokeWorker([this, mode]() {
+    return worker_->resetMode(mode == InverseDesignMode::fullInverse
+                                  ? 0
+                                  : 1);
+  });
+  if (!result.has_value()) {
+    return Result<void>::fail(workerFailureError());
+  }
+  if (result->isErr()) {
+    return Result<void>::fail(result->error());
+  }
+  snapshot_ = std::move(result->value());
   if (mode == InverseDesignMode::fullInverse) {
-    if (!full_.has_value()) {
-      return Result<void>::ok();
-    }
-    const Result<void> result = full_->resetToSource();
-    if (result.isErr()) {
-      return result;
-    }
-    refreshFull(true);
-    return Result<void>::ok();
+    updateFullMappingDefaults();
   }
-
-  if (!mixed_.has_value()) {
-    return Result<void>::ok();
-  }
-  const Result<void> result = mixed_->resetToSource();
-  if (result.isErr()) {
-    return result;
-  }
-  refreshMixed(true);
+  refreshAll(true);
+  setStatus(QStringLiteral("Reset to source"));
   return Result<void>::ok();
+}
+
+void XFoilInverseDesignWidget::Impl::refreshAll(bool fit) {
+  if (!snapshot_.has_value()) {
+    updateControls();
+    return;
+  }
+  refreshFull(fit);
+  refreshMixed(fit);
+  updateControls();
+}
+
+void XFoilInverseDesignWidget::Impl::refreshFull(bool fit) {
+  if (!snapshot_.has_value()) {
+    return;
+  }
+  const InverseWorkerSnapshot& snapshot = *snapshot_;
+  fullPage_.airfoilLabel->setText(geometryName(snapshot.fullSource));
+  fullPage_.pointsLabel->setText(
+      QString::number(snapshot.fullSource.pointCount()));
+  fullPage_.stateLabel->setText(stateText(snapshot));
+  fullPage_.stateLabel->setStyleSheet(
+      QStringLiteral("border: 0; color: %1;")
+          .arg(stateColor(snapshot).name()));
+
+  const geometry::AirfoilGeometry working =
+      snapshot.fullHasResult ? snapshot.fullResult
+                             : geometry::AirfoilGeometry{};
+  fullPage_.geometryView->setGeometryData(snapshot.fullSource, working,
+                                          std::nullopt, fit);
+  fullPage_.geometryView->setShowSourceAirfoil(showSource_);
+  fullPage_.geometryHint->setVisible(!snapshot.fullHasResult);
+
+  InverseDistributionSnapshot distribution;
+  distribution.target = snapshot.fullDefinition.designDistribution;
+  distribution.current = snapshot.fullCurrent;
+  const bool hasSegment = snapshot.fullHasSegment;
+  const InverseTargetSegment segment = snapshot.fullSegment;
+  fullPage_.distributionView->setSnapshot(distribution, hasSegment,
+                                          segment, fit);
+  fullPage_.differenceView->setSnapshot(distribution, hasSegment,
+                                        segment, fit);
+
+  if (fullControls_.diagnostics != nullptr) {
+    if (snapshot.fullDiagnostics.status ==
+        InverseConvergenceStatus::notRun) {
+      fullControls_.diagnostics->clear();
+    } else {
+      fullControls_.diagnostics->setText(
+          QStringLiteral("Iterations: %1   Max coefficient increment: %2")
+              .arg(snapshot.fullDiagnostics.iterations)
+              .arg(numberText(
+                  snapshot.fullDiagnostics.maxCoefficientIncrement)));
+    }
+  }
+}
+
+void XFoilInverseDesignWidget::Impl::refreshMixed(bool fit) {
+  if (!snapshot_.has_value()) {
+    return;
+  }
+  const InverseWorkerSnapshot& snapshot = *snapshot_;
+  mixedPage_.airfoilLabel->setText(geometryName(snapshot.mixedSource));
+  mixedPage_.pointsLabel->setText(
+      QString::number(snapshot.mixedSource.pointCount()));
+  mixedPage_.stateLabel->setText(mixedStateText(snapshot));
+  mixedPage_.stateLabel->setStyleSheet(
+      QStringLiteral("border: 0; color: #4b4b4b;"));
+  mixedPage_.geometryView->setGeometryData(
+      snapshot.mixedSource, snapshot.mixedWorking, std::nullopt, fit);
+  mixedPage_.geometryView->setShowSourceAirfoil(showSource_);
+
+  InverseDistributionSnapshot distribution;
+  distribution.target = snapshot.mixedTarget;
+  distribution.current = snapshot.mixedCurrent;
+  mixedPage_.distributionView->setSnapshot(
+      distribution, snapshot.mixedSegment.has_value(),
+      snapshot.mixedSegment.value_or(InverseTargetSegment{}), fit);
+  mixedPage_.differenceView->setSnapshot(
+      distribution, snapshot.mixedSegment.has_value(),
+      snapshot.mixedSegment.value_or(InverseTargetSegment{}), fit);
+}
+
+void XFoilInverseDesignWidget::Impl::updateControls() {
+  const bool has = snapshot_.has_value() && snapshot_->hasGeometry;
+  const bool idle = has && !busy_;
+  const auto setEnabled = [](QWidget* widget, bool enabled) {
+    if (widget != nullptr) {
+      widget->setEnabled(enabled);
+    }
+  };
+
+  setEnabled(fullControls_.editTarget, idle);
+  setEnabled(fullControls_.resetTarget, idle);
+  setEnabled(fullControls_.symmetry, idle);
+  setEnabled(fullControls_.slopeMatching, idle);
+  setEnabled(fullControls_.gapX, idle);
+  setEnabled(fullControls_.gapY, idle);
+  setEnabled(fullControls_.applyGap, idle);
+  setEnabled(fullControls_.teAngle, idle);
+  setEnabled(fullControls_.applyAngle, idle);
+  setEnabled(fullControls_.setSegment, idle);
+  setEnabled(fullControls_.clearSegment, idle);
+  setEnabled(fullControls_.smooth, idle);
+  setEnabled(fullControls_.filter, idle);
+  setEnabled(fullControls_.execute, idle);
+  setEnabled(fullControls_.perturb, idle);
+  setEnabled(fullControls_.spectrum, idle);
+  setEnabled(fullControls_.cancel, busy_ && !cancelling_);
+  if (fullControls_.cancel != nullptr) {
+    fullControls_.cancel->setVisible(busy_);
+    fullControls_.cancel->setText(
+        cancelling_ ? QStringLiteral("Cancelling\u2026")
+                    : QStringLiteral("Cancel"));
+  }
+  fullPage_.resetButton->setEnabled(
+      idle && snapshot_.has_value() && snapshot_->fullDirty);
+  mixedPage_.resetButton->setEnabled(
+      idle && snapshot_.has_value() && snapshot_->mixedDirty);
+
+  if (fullControls_.execute != nullptr) {
+    if (busy_ && activeJobKind_ == JobKind::execute) {
+      fullControls_.execute->setText(
+          QStringLiteral("Executing\u2026"));
+    } else {
+      fullControls_.execute->setText(
+          QStringLiteral("Execute Full Inverse"));
+    }
+  }
+  if (fullControls_.perturb != nullptr) {
+    if (busy_ && activeJobKind_ == JobKind::perturb) {
+      fullControls_.perturb->setText(
+          QStringLiteral("Executing\u2026"));
+    } else {
+      fullControls_.perturb->setText(
+          QStringLiteral("Perturb and Execute\u2026"));
+    }
+  }
+}
+
+void XFoilInverseDesignWidget::Impl::setStatus(const QString& text,
+                                               const QString& tooltip) {
+  if (fullControls_.status == nullptr) {
+    return;
+  }
+  fullControls_.status->setText(text);
+  fullControls_.status->setToolTip(tooltip.isEmpty() ? text : tooltip);
+}
+
+void XFoilInverseDesignWidget::Impl::reportError(const Error& error) {
+  setStatus(QString::fromStdString(error.message),
+            QString::fromStdString(error.code));
+}
+
+void XFoilInverseDesignWidget::Impl::openTargetDialog() {
+  if (busy_ || !snapshot_.has_value()) {
+    return;
+  }
+  InverseTargetDialog dialog(snapshot_->fullDefinition, owner_);
+  dialog.setApplyCallback(
+      [this](const FullInverseDesignDefinition& definition) {
+        const Result<void> result = invokeSync([this, definition]() {
+          return worker_->setFullDesignDefinition(definition);
+        });
+        if (result.isOk()) {
+          setStatus(QStringLiteral("Applied"));
+        }
+        return result;
+      });
+  dialog.exec();
+}
+
+void XFoilInverseDesignWidget::Impl::openPerturbDialog() {
+  if (busy_ || !snapshot_.has_value()) {
+    return;
+  }
+  InversePerturbDialog dialog(owner_);
+  dialog.setRequest(lastPerturb_);
+  if (dialog.exec() != QDialog::Accepted) {
+    return;
+  }
+  const Result<InversePerturbRequest> request = dialog.request();
+  if (request.isErr()) {
+    reportError(request.error());
+    return;
+  }
+  lastPerturb_ = request.value();
+  startPerturb(request.value());
+}
+
+void XFoilInverseDesignWidget::Impl::openSegmentDialog() {
+  if (busy_ || !snapshot_.has_value()) {
+    return;
+  }
+  const std::size_t count =
+      snapshot_->fullDefinition.designDistribution.points.size();
+  if (count == 0) {
+    return;
+  }
+  InverseSegmentDialog dialog(count, owner_);
+  if (snapshot_->fullHasSegment) {
+    dialog.setSegment(snapshot_->fullSegment);
+  } else {
+    dialog.setSegment(InverseTargetSegment{0, count - 1});
+  }
+  dialog.setApplyCallback(
+      [this](const InverseTargetSegment& segment) {
+        const Result<void> result = invokeSync([this, segment]() {
+          return worker_->setFullTargetSegment(segment.firstIndex,
+                                               segment.lastIndex);
+        });
+        if (result.isOk()) {
+          setStatus(QStringLiteral("Applied"));
+        }
+        return result;
+      });
+  dialog.exec();
+}
+
+void XFoilInverseDesignWidget::Impl::openSpectrumDialog() {
+  if (busy_ || !snapshot_.has_value()) {
+    return;
+  }
+  auto result = invokeWorker(
+      [this]() { return worker_->coefficientSpectrum(); });
+  if (!result.has_value()) {
+    reportError(workerFailureError());
+    return;
+  }
+  if (result->isErr()) {
+    reportError(result->error());
+    return;
+  }
+  InverseSpectrumDialog dialog(result->value(), owner_);
+  dialog.exec();
+}
+
+void XFoilInverseDesignWidget::Impl::applyGap() {
+  double dx = 0.0;
+  double dy = 0.0;
+  if (!parseNumber(fullControls_.gapX->text(), dx) ||
+      !parseNumber(fullControls_.gapY->text(), dy)) {
+    setStatus(QStringLiteral("TE gap values must be finite numbers."));
+    return;
+  }
+  (void)runSync(
+      [this, dx, dy]() {
+        return worker_->setFullTrailingEdgeGap(dx, dy);
+      },
+      QStringLiteral("Applied"));
+}
+
+void XFoilInverseDesignWidget::Impl::applyAngle() {
+  double degrees = 0.0;
+  if (!parseNumber(fullControls_.teAngle->text(), degrees)) {
+    setStatus(QStringLiteral("TE angle must be a finite number."));
+    return;
+  }
+  (void)runSync(
+      [this, degrees]() {
+        return worker_->setFullTrailingEdgeAngle(degrees);
+      },
+      QStringLiteral("Applied"));
+}
+
+void XFoilInverseDesignWidget::Impl::startExecute() {
+  if (busy_ || !snapshot_.has_value() || !snapshot_->hasGeometry) {
+    return;
+  }
+  busy_ = true;
+  cancelling_ = false;
+  activeJobKind_ = JobKind::execute;
+  activeJobId_ = ++lastJobId_;
+  setStatus(QStringLiteral("Executing\u2026"));
+  updateControls();
+  const qulonglong jobId = activeJobId_;
+  const bool invoked = QMetaObject::invokeMethod(
+      worker_, [this, jobId]() { worker_->runFullExecute(jobId); },
+      Qt::QueuedConnection);
+  if (!invoked) {
+    busy_ = false;
+    activeJobKind_ = JobKind::none;
+    reportError(workerFailureError());
+    updateControls();
+  }
+}
+
+void XFoilInverseDesignWidget::Impl::startPerturb(
+    const InversePerturbRequest& request) {
+  if (busy_ || !snapshot_.has_value() || !snapshot_->hasGeometry) {
+    return;
+  }
+  busy_ = true;
+  cancelling_ = false;
+  activeJobKind_ = JobKind::perturb;
+  activeJobId_ = ++lastJobId_;
+  setStatus(QStringLiteral("Executing\u2026"));
+  updateControls();
+  const qulonglong jobId = activeJobId_;
+  const std::size_t modeIndex = request.modeIndex;
+  const double realIncrement = request.realIncrement;
+  const double imaginaryIncrement = request.imaginaryIncrement;
+  const bool invoked = QMetaObject::invokeMethod(
+      worker_,
+      [this, jobId, modeIndex, realIncrement, imaginaryIncrement]() {
+        worker_->runFullPerturbAndExecute(
+            jobId, modeIndex, realIncrement, imaginaryIncrement);
+      },
+      Qt::QueuedConnection);
+  if (!invoked) {
+    busy_ = false;
+    activeJobKind_ = JobKind::none;
+    reportError(workerFailureError());
+    updateControls();
+  }
+}
+
+void XFoilInverseDesignWidget::Impl::cancelJob() {
+  if (!busy_ || cancelling_) {
+    return;
+  }
+  cancelling_ = true;
+  worker_->requestCancellation();
+  setStatus(QStringLiteral("Cancelling\u2026"));
+  updateControls();
+}
+
+void XFoilInverseDesignWidget::Impl::onJobProgress(
+    qulonglong jobId, InverseJobProgress progress) {
+  if (!busy_ || jobId != activeJobId_) {
+    return;
+  }
+  QString text = QStringLiteral("Full Inverse \u2014 Iteration %1")
+                     .arg(progress.progress.iteration);
+  if (progress.progress.residual.has_value()) {
+    text += QStringLiteral(
+                " \u2014 Max coefficient increment: %1")
+                .arg(numberText(*progress.progress.residual));
+  }
+  setStatus(text);
+}
+
+void XFoilInverseDesignWidget::Impl::onJobFinished(
+    qulonglong jobId, bool success, Error error,
+    InverseWorkerSnapshot snapshot) {
+  if (jobId != activeJobId_) {
+    return;
+  }
+  busy_ = false;
+  cancelling_ = false;
+  activeJobKind_ = JobKind::none;
+  snapshot_ = std::move(snapshot);
+  refreshAll(success);
+  if (success) {
+    if (snapshot_->fullDiagnostics.status ==
+        InverseConvergenceStatus::converged) {
+      setStatus(QStringLiteral("Full inverse completed"));
+    } else if (snapshot_->fullDiagnostics.status ==
+               InverseConvergenceStatus::notConverged) {
+      setStatus(QStringLiteral("Full inverse did not converge"));
+    } else {
+      setStatus(QStringLiteral("Full inverse completed"));
+    }
+  } else if (error.category == ErrorCategory::cancelled) {
+    setStatus(QStringLiteral("Full inverse cancelled"),
+              QString::fromStdString(error.code));
+  } else {
+    reportError(error);
+  }
+  updateControls();
 }
 
 XFoilInverseDesignWidget::XFoilInverseDesignWidget(QWidget* parent)
@@ -519,26 +1324,11 @@ XFoilInverseDesignWidget::~XFoilInverseDesignWidget() = default;
 
 Result<void> XFoilInverseDesignWidget::applySetup(
     InverseDesignWorkflowSetup setup) {
-  FullInverseDesignWorkspace full;
-  const Result<void> fullResult =
-      full.adopt(FullInverseDesignSetup{setup.geometry, setup.paneling});
-  if (fullResult.isErr()) {
-    return fullResult;
-  }
-
-  MixedInverseDesignWorkspace mixed;
-  const Result<void> mixedResult = mixed.adopt(MixedInverseDesignSetup{
-      setup.geometry, setup.paneling, setup.mixedInverseAlphaDegrees});
-  if (mixedResult.isErr()) {
-    return mixedResult;
-  }
-
-  impl_->commit(std::move(full), std::move(mixed));
-  return Result<void>::ok();
+  return impl_->applySetup(std::move(setup));
 }
 
 bool XFoilInverseDesignWidget::hasGeometry() const noexcept {
-  return impl_->full_.has_value() && impl_->mixed_.has_value();
+  return impl_->snapshot_.has_value() && impl_->snapshot_->hasGeometry;
 }
 
 InverseDesignMode XFoilInverseDesignWidget::currentMode() const noexcept {
@@ -554,11 +1344,11 @@ void XFoilInverseDesignWidget::setCurrentMode(InverseDesignMode mode) {
 }
 
 bool XFoilInverseDesignWidget::fullInverseDirty() const noexcept {
-  return impl_->full_.has_value() && impl_->full_->isDirty();
+  return impl_->snapshot_.has_value() && impl_->snapshot_->fullDirty;
 }
 
 bool XFoilInverseDesignWidget::mixedInverseDirty() const noexcept {
-  return impl_->mixed_.has_value() && impl_->mixed_->isDirty();
+  return impl_->snapshot_.has_value() && impl_->snapshot_->mixedDirty;
 }
 
 bool XFoilInverseDesignWidget::isDirty() const noexcept {
@@ -570,21 +1360,16 @@ bool XFoilInverseDesignWidget::isDirty() const noexcept {
 
 std::optional<geometry::AirfoilGeometry>
 XFoilInverseDesignWidget::activeOutputGeometry() const {
-  if (impl_->mode_ == InverseDesignMode::fullInverse) {
-    if (!impl_->full_.has_value()) {
-      return std::nullopt;
-    }
-    const std::optional<FullInverseDesignResult> result =
-        impl_->full_->result();
-    if (result.has_value()) {
-      return result->geometry;
-    }
-    return impl_->full_->sourceGeometry();
-  }
-  if (!impl_->mixed_.has_value()) {
+  if (!impl_->snapshot_.has_value() ||
+      !impl_->snapshot_->hasGeometry) {
     return std::nullopt;
   }
-  return impl_->mixed_->workingGeometry();
+  if (impl_->mode_ == InverseDesignMode::fullInverse) {
+    return impl_->snapshot_->fullHasResult
+               ? impl_->snapshot_->fullResult
+               : impl_->snapshot_->fullSource;
+  }
+  return impl_->snapshot_->mixedWorking;
 }
 
 Result<void> XFoilInverseDesignWidget::resetActiveModeToSource() {
