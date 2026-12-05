@@ -14,6 +14,7 @@ src/session/Analyze.cpp
 src/session/CamberDesignConversion.cpp
 src/session/CamberDesignWorkspace.cpp
 src/session/FullInverseDesignWorkspace.cpp
+src/session/MixedInverseDesignWorkspace.cpp
 src/session/GeometryDesignWorkspace.cpp
 src/session/PublicSession.cpp
 src/session/SessionOps.cpp

@@ -624,6 +624,7 @@ SESSION_ALLOWED_PUBLIC_HEADERS = (
     "xfoil/GeometryDesignWorkspace.h",
     "xfoil/InverseDesignData.h",
     "xfoil/FullInverseDesignWorkspace.h",
+    "xfoil/MixedInverseDesignWorkspace.h",
     "xfoil/QuestionableInputPolicy.h",
     "xfoil/XFoilSession.h",
 )

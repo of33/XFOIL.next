@@ -38,6 +38,7 @@ xfoil/CamberDesignWorkspace.h     owning Camber Design workspace and staging
 xfoil/CamberDesignConversion.h    Analysis surface Cp to loading draft
 xfoil/InverseDesignData.h         owning shared inverse-design data values
 xfoil/FullInverseDesignWorkspace.h owning Full Inverse (MDES) workspace
+xfoil/MixedInverseDesignWorkspace.h owning Mixed Inverse (QDES) workspace
 xfoil/gui/AnalysisWorkflowSetup.h owning GUI host setup/view value types
 xfoil/gui/Export.h                optional GUI visibility/import-export macro
 xfoil/gui/GuiState.h              optional GUI workflow state values
@@ -971,6 +972,173 @@ coefficients, session state or file paths. No Mixed Inverse (QDES) API,
 cancellation, widget, worker or host transfer is part of this type. The source
 geometry and the owning result value carry no analysis configuration,
 comparison polars or panelling of the result.
+
+## `xfoil::MixedInverseDesignWorkspace`
+
+Header:
+
+```cpp
+#include "xfoil/MixedInverseDesignWorkspace.h"
+```
+
+`MixedInverseDesignWorkspace` is the public owning Mixed Inverse (QDES)
+workspace. It owns the source geometry, the explicit paneling options and
+alpha, an independent internal panel contour, the canonical QDES/SPECAL state,
+one target Q distribution, the working geometry, a one-step execute-restore
+checkpoint and a clean checkpoint. It is independent of `XFoilSession`, the
+Geometry Design, Camber Design and Full Inverse workspaces and the optional Qt
+widgets. It is move-only.
+
+```cpp
+struct xfoil::MixedInverseDesignSetup {
+  xfoil::geometry::AirfoilGeometry geometry;
+  xfoil::PanelingOptions paneling;
+  double alphaDegrees{};
+};
+
+xfoil::MixedInverseDesignWorkspace workspace;
+xfoil::MixedInverseDesignSetup setup;
+setup.geometry = geometry;          // unpaneled, owning
+setup.paneling.panelCount = 160;    // explicit paneling options
+setup.alphaDegrees = 2.0;           // explicit angle of attack in degrees
+xfoil::Result<void> adopted = workspace.adopt(std::move(setup));
+```
+
+`adopt` copies and validates the setup, generates an independent panel contour
+with exactly the requested options, sets alpha and runs the canonical inviscid
+SPECAL/QDES initialization. The target distribution is initialized to the
+current Q. No segment, result or restore point exists and the workspace is
+clean. On failure the previous workspace state is unchanged. No analysis
+configuration, Reynolds number, Ncrit, transition setting, target distribution
+or file origin is part of the setup.
+
+The source geometry remains the reset target. The internal panel contour and
+the QDES state are private. `execute` updates the working geometry atomically;
+the source is never changed automatically and the result is never re-paneled or
+transferred.
+
+Queries (owning except the lifetime-bound `sourceGeometry()` view):
+
+```cpp
+bool hasGeometry() const noexcept;
+const xfoil::geometry::AirfoilGeometry& sourceGeometry() const noexcept;
+xfoil::geometry::AirfoilGeometry workingGeometry() const;
+xfoil::PanelingOptions panelingOptions() const;
+double alphaDegrees() const noexcept;
+xfoil::InverseTargetDistribution currentDistribution() const;
+xfoil::InverseTargetDistribution targetDistribution() const;
+std::optional<xfoil::InverseTargetSegment> targetSegment() const;
+bool hasResult() const noexcept;
+std::optional<xfoil::MixedInverseDesignResult> result() const;
+xfoil::MixedInverseDiagnostics diagnostics() const;
+bool canRestore() const noexcept;
+bool isDirty() const;
+```
+
+`currentDistribution` is the current inviscid Q on the current panel grid.
+`targetDistribution` is the one QDES target distribution. `targetSegment` is
+present only while a target segment is marked.
+
+Target distribution:
+
+```cpp
+xfoil::Result<void> setTargetDistribution(
+    const xfoil::InverseTargetDistribution& target);
+```
+
+The target is replaced atomically and owns its points. It must use exactly the
+workspace's current target grid: the point count and normalized-arc-length
+values obtained from `targetDistribution()` (after adoption this equals the
+current QDES/panel grid). The values are the dimensionless incompressible Q and
+must be finite. There is no resampling and no Analysis-Cp conversion. A
+successful change invalidates the previous result and the restore checkpoint.
+
+The remaining operations are atomic:
+
+```cpp
+xfoil::Result<void> resetTargetToCurrentDistribution();  // QSET
+xfoil::Result<void> setTargetSegment(std::size_t firstIndex,
+                                     std::size_t lastIndex); // MARK
+xfoil::Result<void> clearTargetSegment();
+xfoil::Result<void> smoothTargetSegment();               // SMOO
+xfoil::Result<void> setSlopeMatching(bool enabled);      // SLOP
+xfoil::Result<void> setEndpointCurvatureConstraint(bool enabled); // CPXX
+```
+
+`setTargetSegment` uses 0-based inclusive bounds on the current QDES/panel grid
+and requires distinct bounds; the canonical stagnation point must not lie in
+the segment. Execute is rejected while no segment is marked. `clearTargetSegment`
+keeps the target distribution and working geometry. `smoothTargetSegment`
+smooths inside the marked segment, or the full distribution when no segment is
+marked. `setSlopeMatching` controls tangent endpoint matching for a later
+modified target segment. `setEndpointCurvatureConstraint` is the historical
+CPXX second-difference (curvature) endpoint constraint of the target segment in
+the mixed-inverse solve. These design-affecting changes invalidate the previous
+result and the restore checkpoint.
+
+Execution and one-step restore:
+
+```cpp
+xfoil::Result<xfoil::MixedInverseDesignResult> execute(
+    std::size_t maxIterations);
+
+xfoil::Result<void> restoreBeforeLastExecute();
+```
+
+`execute` requires a marked target segment and an explicit iteration limit,
+runs the canonical MIXED solve on a candidate state, owns the generated working
+geometry as the result and stores it. A converged and a complete not-converged
+run both produce a result; the convergence status is carried in the
+diagnostics. A complete not-converged result updates the working geometry and
+records the restore point; a structural or numerical failure commits nothing.
+No PANE, re-paneling, analysis start or host transfer occurs.
+
+`restoreBeforeLastExecute` restores the working geometry to the state directly
+before the last successful execute. The target distribution and segment are
+retained (historical REST); the result and diagnostics are removed and the
+restore point is consumed. A second restore without a new execute fails. A
+later successful execute replaces the previous restore point. `canRestore`
+reports whether a one-step restore is available.
+
+Dirty and checkpoint:
+
+```cpp
+bool isDirty() const;
+xfoil::Result<void> markClean();
+xfoil::Result<void> resetToSource();
+```
+
+`isDirty` compares the complete dirty-relevant workspace state with the clean
+checkpoint (working geometry, alpha, target distribution, segment, slope
+matching, CPXX, result/diagnostics, restore availability and the
+restore-relevant buffer). `markClean` records the current state as the
+checkpoint without changing source, working geometry, target, result or
+restore point. `resetToSource` rebuilds the panel contour, QDES state and
+initial target from the unchanged source, paneling options and alpha, clears
+the segment, result, diagnostics and restore point and establishes a clean
+checkpoint. It is a source reset, not a checkpoint reset or undo.
+
+All mutations operate on a complete candidate state and commit only on success;
+on failure the source, working geometry, paneling options, alpha, panel
+contour, current Q, target, segment, settings, result, diagnostics, restore
+point, checkpoint and dirty state are unchanged. Normal input errors are
+returned as values, not exceptions. Error codes use the stable `mixedInverse.*`
+prefix (for example `mixedInverse.noGeometry`, `mixedInverse.invalidGeometry`,
+`mixedInverse.invalidPaneling`, `mixedInverse.panelingFailed`,
+`mixedInverse.notInitialized`, `mixedInverse.invalidTarget`,
+`mixedInverse.invalidSegment`, `mixedInverse.targetNotMarked`,
+`mixedInverse.stagnationInTarget`, `mixedInverse.nonFiniteParameter`,
+`mixedInverse.capacityExceeded`, `mixedInverse.noRestorePoint`,
+`mixedInverse.bufferTooSmall`, `mixedInverse.numericalFailure`,
+`mixedInverse.operationFailed` and `mixedInverse.internal`).
+
+The workspace performs no file, console or GUI I/O, depends on no Qt type and
+uses no global mutable state. It exposes no Jacobian/matrix arrays, qdof/psio,
+session state or file paths. No cancellation, progress, widget, worker or host
+transfer is part of this type. Unlike the Full Inverse workspace, this
+workspace holds exactly one target distribution and has no circle-mapping
+`Cn`/QSPCIR semantics; unlike a GUI editor, it exposes no cursor interaction.
+No Analysis-Cp-to-Qspec conversion is part of this type.
 
 ## Configuration
 

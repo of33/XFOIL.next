@@ -26,8 +26,11 @@
 // test shim is armed. PASS is printed after disarm.
 
 #include <cmath>
+#include <cstddef>
 #include <iostream>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <unistd.h>
@@ -41,6 +44,7 @@
 #include "xfoil/Progress.h"
 #include "xfoil/InverseDesignData.h"
 #include "xfoil/FullInverseDesignWorkspace.h"
+#include "xfoil/MixedInverseDesignWorkspace.h"
 #include "xfoil/Session.h"
 #include "xfoil/SkinFriction.h"
 #include "xfoil/SessionOptions.h"
@@ -75,6 +79,26 @@ xfoil::AnalysisConfig viscousConfig() {
   config.reynoldsNumber = 1.0e6;
   config.maximumIterations = 50;
   return config;
+}
+
+std::optional<std::pair<std::size_t, std::size_t>> stagnationFreeSegment(
+    const xfoil::InverseTargetDistribution& distribution) {
+  const std::size_t n = distribution.points.size();
+  for (std::size_t first = 0; first + 1 < n; ++first) {
+    std::size_t last = first;
+    while (last + 1 < n) {
+      const double a = distribution.points[last].incompressibleVelocityRatio;
+      const double b = distribution.points[last + 1].incompressibleVelocityRatio;
+      if (a >= 0.0 && b < 0.0) {
+        break;
+      }
+      ++last;
+      if (last - first >= 20) {
+        return std::pair<std::size_t, std::size_t>{first, last};
+      }
+    }
+  }
+  return std::nullopt;
 }
 
 bool runApiWorkflow(const xfoil::geometry::AirfoilGeometry& memoryGeometry) {
@@ -153,6 +177,34 @@ bool runApiWorkflow(const xfoil::geometry::AirfoilGeometry& memoryGeometry) {
     const auto executed = inverse.execute();
     if (executed.isErr() || executed.value().geometry.pointCount() < 2 ||
         !inverse.hasResult()) {
+      return false;
+    }
+  }
+  {
+    xfoil::MixedInverseDesignSetup setup;
+    setup.geometry = nacaGeometry.value();
+    setup.paneling.panelCount = 80;
+    setup.alphaDegrees = 2.0;
+    xfoil::MixedInverseDesignWorkspace mixed;
+    if (mixed.adopt(setup).isErr()) {
+      return false;
+    }
+    if (mixed.setTargetDistribution(mixed.currentDistribution()).isErr() ||
+        mixed.resetTargetToCurrentDistribution().isErr()) {
+      return false;
+    }
+    const auto segment = stagnationFreeSegment(mixed.currentDistribution());
+    if (!segment.has_value()) {
+      return false;
+    }
+    if (mixed.setTargetSegment(segment->first, segment->second).isErr()) {
+      return false;
+    }
+    const auto executed = mixed.execute(10);
+    if (executed.isErr() || !mixed.hasResult() || !mixed.canRestore()) {
+      return false;
+    }
+    if (mixed.restoreBeforeLastExecute().isErr() || mixed.canRestore()) {
       return false;
     }
   }

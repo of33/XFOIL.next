@@ -26,6 +26,8 @@
 // one-shot and stateful Session analysis, no file output.
 
 #include <iostream>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "xfoil/AnalysisConfig.h"
@@ -36,10 +38,35 @@
 #include "xfoil/Progress.h"
 #include "xfoil/InverseDesignData.h"
 #include "xfoil/FullInverseDesignWorkspace.h"
+#include "xfoil/MixedInverseDesignWorkspace.h"
 #include "xfoil/SequenceResult.h"
 #include "xfoil/Session.h"
 #include "xfoil/SkinFriction.h"
 #include "xfoil/geometry/AirfoilGeometry.h"
+
+namespace {
+
+std::optional<std::pair<std::size_t, std::size_t>> stagnationFreeSegment(
+    const xfoil::InverseTargetDistribution& distribution) {
+  const std::size_t n = distribution.points.size();
+  for (std::size_t first = 0; first + 1 < n; ++first) {
+    std::size_t last = first;
+    while (last + 1 < n) {
+      const double a = distribution.points[last].incompressibleVelocityRatio;
+      const double b = distribution.points[last + 1].incompressibleVelocityRatio;
+      if (a >= 0.0 && b < 0.0) {
+        break;
+      }
+      ++last;
+      if (last - first >= 20) {
+        return std::pair<std::size_t, std::size_t>{first, last};
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+}  // namespace
 
 int main() {
   std::vector<xfoil::Point2D> points = {
@@ -325,6 +352,41 @@ int main() {
     const auto executed = inverse.execute();
     if (executed.isErr() || executed.value().geometry.pointCount() < 2 ||
         !inverse.hasResult() || !inverse.isDirty()) {
+      return 1;
+    }
+  }
+
+  {
+    xfoil::Session mixedSource;
+    const auto mixedNaca = mixedSource.setNaca("2412");
+    if (mixedNaca.isErr()) {
+      return 1;
+    }
+    xfoil::MixedInverseDesignSetup mixedSetup;
+    mixedSetup.geometry = mixedNaca.value();
+    mixedSetup.paneling.panelCount = 80;
+    mixedSetup.alphaDegrees = 2.0;
+    xfoil::MixedInverseDesignWorkspace mixed;
+    if (mixed.adopt(mixedSetup).isErr()) {
+      return 1;
+    }
+    if (mixed.setTargetDistribution(mixed.currentDistribution()).isErr() ||
+        mixed.resetTargetToCurrentDistribution().isErr()) {
+      return 1;
+    }
+    const auto segment = stagnationFreeSegment(mixed.currentDistribution());
+    if (!segment.has_value()) {
+      return 1;
+    }
+    if (mixed.setTargetSegment(segment->first, segment->second).isErr()) {
+      return 1;
+    }
+    const auto mixedExecuted = mixed.execute(10);
+    if (mixedExecuted.isErr() || !mixed.hasResult() ||
+        !mixed.canRestore()) {
+      return 1;
+    }
+    if (mixed.restoreBeforeLastExecute().isErr() || mixed.canRestore()) {
       return 1;
     }
   }
