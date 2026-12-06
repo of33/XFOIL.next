@@ -222,16 +222,19 @@ TEST(unit, FullInverseWorkspaceOperatingValuesKeepCompiledShape) {
   const auto design2 = workspace.designDefinition();
   const auto derived2 = workspace.derivedOperatingDistributions();
 
-  definition.operatingValues = {6.0};
-  CHECK(workspace.setDesignDefinition(definition).isOk());
-  const auto alpha6 = workspace.execute();
-  CHECK(alpha6.isOk());
+  CHECK(workspace
+            .setOperatingSpecification(
+                xfoil::InverseOperatingSpecificationKind::alpha,
+                std::vector<double>{6.0})
+            .isOk());
+  CHECK(workspace.hasResult());
   const auto spectrum6 = workspace.coefficientSpectrum();
   CHECK(spectrum6.isOk());
   const auto design6 = workspace.designDefinition();
   const auto derived6 = workspace.derivedOperatingDistributions();
 
-  CHECK_EQ(maxGeometryDifference(alpha2.value(), alpha6.value()), 0.0);
+  CHECK_EQ(maxGeometryDifference(alpha2.value(), workspace.result().value()),
+           0.0);
   CHECK_EQ(maxSpectrumDifference(spectrum2.value(), spectrum6.value()), 0.0);
   CHECK_EQ(maxDistributionDifference(design2.designDistribution,
                                      design6.designDistribution),
@@ -346,6 +349,214 @@ TEST(unit, FullInverseWorkspaceInvalidDefinitionIsAtomicWithResult) {
                                  workspace.result().value()),
            0.0);
   CHECK_FALSE(workspace.isDirty());
+}
+
+TEST(unit, FullInverseWorkspaceInputStateAndEffectiveDistribution) {
+  FullInverseDesignWorkspace empty;
+  CHECK(empty.designInputState() ==
+        xfoil::FullInverseDesignInputState::active);
+  CHECK_FALSE(empty.effectiveOperatingDistribution().has_value());
+
+  FullInverseDesignWorkspace workspace;
+  CHECK(workspace.adopt(makeSetup(2412)).isOk());
+  CHECK(workspace.designInputState() ==
+        xfoil::FullInverseDesignInputState::active);
+  const auto effective = workspace.effectiveOperatingDistribution();
+  CHECK(effective.has_value());
+  CHECK_EQ(effective->operatingValue, 0.0);
+  CHECK(!effective->distribution.points.empty());
+}
+
+TEST(unit, FullInverseWorkspaceCnSpaceOperationsSupersedeDesignInput) {
+  for (int operation = 0; operation < 3; ++operation) {
+    FullInverseDesignWorkspace workspace;
+    CHECK(workspace.adopt(makeSetup(2412)).isOk());
+    FullInverseDesignDefinition definition =
+        makeDefinition(workspace.currentDistribution());
+    definition.operatingValues = {2.0};
+    CHECK(workspace.setDesignDefinition(definition).isOk());
+    const auto designBefore = workspace.designDefinition();
+    const auto spectrumBefore = workspace.coefficientSpectrum();
+    if (operation == 0) {
+      CHECK(workspace.applyTargetFilter().isOk());
+    } else if (operation == 1) {
+      CHECK(workspace.setSymmetry(true).isOk());
+    } else {
+      CHECK(workspace.perturbAndExecute(0, 1.0e-8, 0.0).isOk());
+    }
+    CHECK(workspace.designInputState() ==
+          xfoil::FullInverseDesignInputState::supersededByCompiledState);
+    const auto designAfter = workspace.designDefinition();
+    CHECK_EQ(maxDistributionDifference(designBefore.designDistribution,
+                                       designAfter.designDistribution),
+             0.0);
+    const auto effective = workspace.effectiveOperatingDistribution();
+    CHECK(effective.has_value());
+    CHECK_EQ(effective->operatingValue, 2.0);
+    CHECK(maxDistributionDifference(designAfter.designDistribution,
+                                    effective->distribution) > 0.1);
+    if (operation != 2) {
+      CHECK_FALSE(workspace.hasResult());
+    } else {
+      CHECK(workspace.hasResult());
+    }
+    CHECK(workspace.coefficientSpectrum().isOk());
+    CHECK(maxSpectrumDifference(spectrumBefore.value(),
+                                workspace.coefficientSpectrum().value()) >
+          0.0);
+  }
+}
+
+TEST(unit, FullInverseWorkspaceOperatingOnlyPreservesCompiledState) {
+  for (int operation = 0; operation < 3; ++operation) {
+    FullInverseDesignWorkspace workspace;
+    CHECK(workspace.adopt(makeSetup(2412)).isOk());
+    FullInverseDesignDefinition definition =
+        makeDefinition(workspace.currentDistribution());
+    definition.operatingValues = {2.0};
+    CHECK(workspace.setDesignDefinition(definition).isOk());
+    if (operation == 0) {
+      CHECK(workspace.applyTargetFilter().isOk());
+    } else if (operation == 1) {
+      CHECK(workspace.setSymmetry(true).isOk());
+    } else {
+      CHECK(workspace.perturbAndExecute(0, 1.0e-8, 0.0).isOk());
+    }
+    CHECK(workspace.execute().isOk());
+    const auto designBefore = workspace.designDefinition();
+    const auto spectrumBefore = workspace.coefficientSpectrum();
+    const auto geometryBefore = workspace.result();
+    const auto derivedBefore = workspace.derivedOperatingDistributions();
+    CHECK(derivedBefore.distributions.front().operatingValue == 2.0);
+
+    const std::vector<double> alpha6{6.0};
+    CHECK(workspace
+              .setOperatingSpecification(
+                  xfoil::InverseOperatingSpecificationKind::alpha, alpha6)
+              .isOk());
+    CHECK(workspace.hasResult());
+    CHECK(workspace.designInputState() ==
+          xfoil::FullInverseDesignInputState::supersededByCompiledState);
+    const auto designAfter = workspace.designDefinition();
+    CHECK_EQ(maxDistributionDifference(designBefore.designDistribution,
+                                       designAfter.designDistribution),
+             0.0);
+    CHECK_EQ(maxSpectrumDifference(spectrumBefore.value(),
+                                   workspace.coefficientSpectrum().value()),
+             0.0);
+    CHECK_EQ(maxGeometryDifference(geometryBefore.value(),
+                                   workspace.result().value()),
+             0.0);
+    const auto derivedAfter = workspace.derivedOperatingDistributions();
+    CHECK_EQ(derivedAfter.distributions.size(), std::size_t{1});
+    CHECK(derivedAfter.distributions.front().operatingValue == 6.0);
+    CHECK(maxDistributionDifference(
+              derivedBefore.distributions.front().distribution,
+              derivedAfter.distributions.front().distribution) > 0.1);
+    const auto effective = workspace.effectiveOperatingDistribution();
+    CHECK(effective.has_value());
+    CHECK_EQ(effective->operatingValue, 6.0);
+    CHECK(workspace.isDirty());
+  }
+}
+
+TEST(unit, FullInverseWorkspaceSupersededSetterDoesNotReactivate) {
+  FullInverseDesignWorkspace workspace;
+  CHECK(workspace.adopt(makeSetup(2412)).isOk());
+  FullInverseDesignDefinition definition =
+      makeDefinition(workspace.currentDistribution());
+  definition.operatingValues = {2.0};
+  CHECK(workspace.setDesignDefinition(definition).isOk());
+  CHECK(workspace.applyTargetFilter().isOk());
+  CHECK(workspace.execute().isOk());
+  const auto before = workspace.result();
+  CHECK(workspace.setDesignDefinition(definition).isOk());
+  CHECK(workspace.designInputState() ==
+        xfoil::FullInverseDesignInputState::supersededByCompiledState);
+  CHECK(workspace.hasResult());
+  CHECK_EQ(maxGeometryDifference(before.value(), workspace.result().value()),
+           0.0);
+  FullInverseDesignDefinition alpha6 = definition;
+  alpha6.operatingValues = {6.0};
+  CHECK(workspace.setDesignDefinition(alpha6).isOk());
+  CHECK(workspace.designInputState() ==
+        xfoil::FullInverseDesignInputState::supersededByCompiledState);
+  CHECK(workspace.hasResult());
+}
+
+TEST(unit, FullInverseWorkspaceUseEffectiveAsDesign) {
+  for (const auto kind : {xfoil::InverseOperatingSpecificationKind::alpha,
+                          xfoil::InverseOperatingSpecificationKind::liftCoefficient}) {
+    FullInverseDesignWorkspace workspace;
+    CHECK(workspace.adopt(makeSetup(2412)).isOk());
+    FullInverseDesignDefinition definition =
+        makeDefinition(workspace.currentDistribution());
+    definition.operatingKind = kind;
+    definition.operatingValues = {kind == xfoil::InverseOperatingSpecificationKind::alpha
+                                      ? 2.0
+                                      : 0.4};
+    CHECK(workspace.setDesignDefinition(definition).isOk());
+    CHECK(workspace.applyTargetFilter().isOk());
+    CHECK(workspace.execute().isOk());
+    const auto effective = workspace.effectiveOperatingDistribution();
+    CHECK(effective.has_value());
+    const auto spectrumBefore = workspace.coefficientSpectrum();
+    CHECK(workspace.useEffectiveOperatingDistributionAsDesign().isOk());
+    CHECK(workspace.designInputState() ==
+          xfoil::FullInverseDesignInputState::active);
+    CHECK_FALSE(workspace.hasResult());
+    const auto design = workspace.designDefinition();
+    CHECK_EQ(maxDistributionDifference(design.designDistribution,
+                                       effective->distribution),
+             0.0);
+    CHECK(design.operatingKind == kind);
+    CHECK_EQ(design.operatingValues.size(), std::size_t{1});
+    CHECK(design.operatingValues.front() == effective->operatingValue);
+    CHECK(workspace.execute().isOk());
+    CHECK(maxSpectrumDifference(spectrumBefore.value(),
+                                workspace.coefficientSpectrum().value()) <
+          1.0e-2);
+  }
+}
+
+TEST(unit, FullInverseWorkspaceQsetSmoothAndTrailingEdgeInputState) {
+  FullInverseDesignWorkspace workspace;
+  CHECK(workspace.adopt(makeSetup(2412)).isOk());
+  FullInverseDesignDefinition definition =
+      makeDefinition(workspace.currentDistribution());
+  CHECK(workspace.setDesignDefinition(definition).isOk());
+  CHECK(workspace.designInputState() ==
+        xfoil::FullInverseDesignInputState::active);
+  CHECK(workspace.smoothTargetSegment().isOk());
+  CHECK(workspace.designInputState() ==
+        xfoil::FullInverseDesignInputState::active);
+  CHECK(workspace.resetDesignDistributionToCurrent().isOk());
+  CHECK(workspace.designInputState() ==
+        xfoil::FullInverseDesignInputState::active);
+  CHECK(workspace.setTrailingEdgeGap(0.0, 0.0).isOk());
+  CHECK(workspace.designInputState() ==
+        xfoil::FullInverseDesignInputState::active);
+  CHECK(workspace.setTrailingEdgeAngle(10.0).isOk());
+  CHECK(workspace.designInputState() ==
+        xfoil::FullInverseDesignInputState::active);
+  CHECK(workspace.applyTargetFilter().isOk());
+  CHECK(workspace.designInputState() ==
+        xfoil::FullInverseDesignInputState::supersededByCompiledState);
+  const auto beforeTgap = workspace.designDefinition();
+  CHECK(workspace.setTrailingEdgeGap(0.0, 0.0025).isOk());
+  CHECK(workspace.designInputState() ==
+        xfoil::FullInverseDesignInputState::supersededByCompiledState);
+  CHECK_EQ(maxDistributionDifference(
+               beforeTgap.designDistribution,
+               workspace.designDefinition().designDistribution),
+           0.0);
+  CHECK(workspace.resetToSource().isOk());
+  CHECK(workspace.designInputState() ==
+        xfoil::FullInverseDesignInputState::active);
+  CHECK(workspace.setOperatingSpecification(
+                 xfoil::InverseOperatingSpecificationKind::alpha,
+                 std::vector<double>{3.0})
+            .isOk());
 }
 
 TEST(unit, FullInverseWorkspaceSetDesignDefinitionValidation) {
@@ -529,7 +740,9 @@ TEST(unit, FullInverseWorkspaceDirtyCheckpointReset) {
   CHECK(workspace.markClean().isOk());
   CHECK_FALSE(workspace.isDirty());
 
-  CHECK(workspace.setDesignDefinition(definition).isOk());
+  FullInverseDesignDefinition changed = definition;
+  changed.operatingValues = {0.0, 3.0};
+  CHECK(workspace.setDesignDefinition(changed).isOk());
   CHECK(workspace.isDirty());
   CHECK(workspace.resetToSource().isOk());
   CHECK_FALSE(workspace.isDirty());

@@ -702,6 +702,11 @@ enum class xfoil::InverseOperatingSpecificationKind {
   liftCoefficient
 };
 
+enum class xfoil::FullInverseDesignInputState {
+  active,
+  supersededByCompiledState
+};
+
 struct xfoil::FullInverseDesignDefinition {
   xfoil::InverseTargetDistribution designDistribution;
   xfoil::InverseOperatingSpecificationKind operatingKind{
@@ -734,10 +739,17 @@ the design definition.
 
 The Full Inverse state has three separate levels:
 
-- the authoritative design distribution, which is the `CNCALC` input;
-- the compiled `Cn`/`PIQ`/mapping state produced from that distribution;
+- the design input, which is the `CNCALC` input while its state is `active`;
+- the compiled `Cn`/`PIQ`/mapping state produced from that input;
 - the derived operating distributions produced by `QSPCIR` from the compiled
   state and the alpha/CL values.
+
+`FullInverseDesignInputState::active` means the stored design distribution is
+the authoritative input that produced the current compiled state.
+`supersededByCompiledState` means `FILT`, `SYMM` or `PERT` changed the
+compiled state; the stored design is retained as user history, but it is no
+longer the effective target. It is not invalid, deleted or automatically
+reused.
 
 `FullInverseOperatingSnapshot` is an owning read-only view of the derived
 operating distributions. It is not an independent design input: changing an
@@ -914,6 +926,9 @@ xfoil::PanelingOptions panelingOptions() const;
 xfoil::InverseTargetDistribution currentDistribution() const;
 xfoil::FullInverseDesignDefinition designDefinition() const;
 xfoil::FullInverseOperatingSnapshot derivedOperatingDistributions() const;
+xfoil::FullInverseDesignInputState designInputState() const noexcept;
+std::optional<xfoil::FullInverseOperatingDistribution>
+effectiveOperatingDistribution() const;
 xfoil::InverseTargetSegment targetSegment() const;
 bool hasResult() const noexcept;
 std::optional<xfoil::FullInverseDesignResult> result() const;
@@ -922,11 +937,13 @@ bool isDirty() const;
 ```
 
 `currentDistribution` is the captured current Q on the internal `SSPEC` grid.
-`designDefinition` returns the authoritative stored design distribution, the
-global operating kind and one to five canonical operating values. It never
-returns a QSPCIR-derived operating column. `derivedOperatingDistributions`
-returns the owning QSPCIR snapshot for the same compiled state; those values
-are read-only derivations and are not accepted as design input.
+`designDefinition` returns the stored design input, the global operating kind
+and one to five canonical operating values. It never returns a QSPCIR-derived
+operating column. `derivedOperatingDistributions` returns the owning QSPCIR
+snapshot for the same compiled state; those values are read-only derivations
+and are not accepted as design input. `effectiveOperatingDistribution` is the
+first derived operating column (`Alpha <value> deg` or `CL <value>`), and is
+absent for an empty workspace.
 
 The atomic design-definition setter replaces the complete definition:
 
@@ -951,10 +968,31 @@ all derived columns, then commit atomically. On failure none of the design,
 operating, compiled, derived, result, diagnostics, segment, checkpoint or dirty
 state changes. A genuine design-Q change invalidates the previous result. An
 operating-only alpha/CL change regenerates only derived operating
-distributions and preserves a geometrically identical result. The target-Q
-editor edits the design distribution; the alpha/CL list edits only operating
-values. `execute` consumes the compiled `Cn`/mapping state, never an arbitrary
-Qspec column.
+distributions and preserves CN, mapping and result geometry. The target-Q
+editor edits the design distribution only while the input is `active`; the
+alpha/CL list may also update operating values while the input is
+`supersededByCompiledState`. `execute` consumes the compiled `Cn`/mapping
+state, never an arbitrary Qspec column.
+
+The operating-only API is:
+
+```cpp
+xfoil::Result<void> setOperatingSpecification(
+    xfoil::InverseOperatingSpecificationKind kind,
+    std::span<const double> values);
+
+xfoil::Result<void> useEffectiveOperatingDistributionAsDesign();
+```
+
+`setOperatingSpecification` validates one to five finite values, runs QSPCIR
+against the existing compiled Cn state and leaves design input, CN, mapping and
+result unchanged. The input state is preserved.
+
+`useEffectiveOperatingDistributionAsDesign` is the only explicit adoption of
+the effective distribution as a new design target. It keeps the effective
+first operating value, recompiles CN, regenerates all derived columns, sets the
+input state to `active` and invalidates the result. It is never automatic and
+may introduce the documented small QSPCIR-to-CNCALC roundtrip difference.
 
 The remaining operations are atomic:
 
@@ -978,8 +1016,12 @@ The trailing-edge gap components are in chord units; the trailing-edge angle is
 in degrees. `resetDesignDistributionToCurrent` stores the current Q as the new
 authoritative design distribution, recompiles `Cn` and regenerates all derived
 columns. `smoothTargetSegment` smooths the stored design distribution before
-recompiling. `setTrailingEdgeGap`, `setTrailingEdgeAngle`, `setSymmetry` and
-`applyTargetFilter` invalidate a previous result on success.
+recompiling and sets the input state to `active`. `resetDesignDistributionToCurrent`
+also sets `active`. `applyTargetFilter` and an effective `setSymmetry(true)`
+invalidate the previous result and set `supersededByCompiledState`; they keep
+the stored design input unchanged. `setTrailingEdgeGap` and
+`setTrailingEdgeAngle` change mapping/TE settings without changing the design
+input or its active/superseded status, and invalidate the previous result.
 
 The historical DUMP is available as an owning read-only report:
 

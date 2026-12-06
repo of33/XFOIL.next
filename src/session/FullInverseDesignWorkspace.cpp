@@ -132,16 +132,6 @@ InverseTargetDistribution currentDesignDistribution(
   return distributionFromGrid(inv.shared.sspec, inv.shared.qgamm);
 }
 
-InverseTargetDistribution firstOperatingDistribution(
-    const session::SessionComposition& session) {
-  const auto& inv = session.inverse;
-  if (inv.shared.qspecs.empty()) {
-    return {};
-  }
-  return distributionFromGrid(inv.shared.qspecs.front().s,
-                              inv.shared.qspecs.front().q);
-}
-
 Result<void> rebuildDerivedQspec(session::SessionComposition& session) {
   auto& inv = session.inverse;
   if (inv.shared.qspecs.empty() ||
@@ -267,42 +257,55 @@ Result<session::SessionComposition> buildInitializedComposition(
   return Result<session::SessionComposition>::ok(std::move(candidate));
 }
 
-Result<void> applyDesignDefinition(
-    session::SessionComposition& session,
-    const FullInverseDesignDefinition& definition,
-    InverseTargetDistribution& compiledDesign) {
-  auto& inv = session.inverse;
+struct PreparedDesign {
+  core::inverse::QSpecDistribution design;
+  InverseTargetDistribution canonical;
+  InverseOperatingSpecificationKind kind{
+      InverseOperatingSpecificationKind::alpha};
+  std::vector<double> operatingValues;
+  int iacqsp{1};
+};
+
+Result<PreparedDesign> prepareDesignDefinition(
+    const session::SessionComposition& session,
+    const FullInverseDesignDefinition& definition) {
+  const auto& inv = session.inverse;
   const int nsp = inv.shared.nsp;
   if (nsp < 2 ||
       inv.shared.sspec.size() != static_cast<std::size_t>(nsp)) {
-    return failVoid(ErrorCategory::invalidState, "fullInverse.notInitialized",
-                    "Inverse state is not initialized");
+    return Result<PreparedDesign>::fail(
+        makeError(ErrorCategory::invalidState, "fullInverse.notInitialized",
+                  "Inverse state is not initialized"));
   }
 
   if (definition.operatingValues.empty() ||
       definition.operatingValues.size() > maxFullInverseOperatingValues) {
-    return failVoid(ErrorCategory::invalidArgument,
-                    "fullInverse.invalidDefinition",
-                    "One to five operating values are required");
+    return Result<PreparedDesign>::fail(
+        makeError(ErrorCategory::invalidArgument,
+                  "fullInverse.invalidDefinition",
+                  "One to five operating values are required"));
   }
   for (const double value : definition.operatingValues) {
     if (!std::isfinite(value)) {
-      return failVoid(ErrorCategory::invalidArgument,
-                      "fullInverse.nonFiniteParameter",
-                      "Operating values must be finite");
+      return Result<PreparedDesign>::fail(
+          makeError(ErrorCategory::invalidArgument,
+                    "fullInverse.nonFiniteParameter",
+                    "Operating values must be finite"));
     }
   }
 
   const auto& points = definition.designDistribution.points;
   if (points.size() < 2) {
-    return failVoid(ErrorCategory::invalidArgument,
-                    "fullInverse.invalidDistribution",
-                    "At least two target points are required");
+    return Result<PreparedDesign>::fail(
+        makeError(ErrorCategory::invalidArgument,
+                  "fullInverse.invalidDistribution",
+                  "At least two target points are required"));
   }
   if (points.size() > core::splineWorkspaceCapacity) {
-    return failVoid(ErrorCategory::capacityExceeded,
-                    "fullInverse.capacityExceeded",
-                    "Target distribution exceeds the spline capacity");
+    return Result<PreparedDesign>::fail(
+        makeError(ErrorCategory::capacityExceeded,
+                  "fullInverse.capacityExceeded",
+                  "Target distribution exceeds the spline capacity"));
   }
 
   std::vector<double> xs;
@@ -310,41 +313,44 @@ Result<void> applyDesignDefinition(
   xs.reserve(points.size());
   ys.reserve(points.size());
   for (std::size_t i = 0; i < points.size(); ++i) {
-    const double s = points[i].normalizedArcLength;
-    const double q = points[i].incompressibleVelocityRatio;
-    if (!std::isfinite(s) || !std::isfinite(q)) {
-      return failVoid(ErrorCategory::invalidArgument,
-                      "fullInverse.nonFiniteParameter",
-                      "Target points must be finite");
+    const double sValue = points[i].normalizedArcLength;
+    const double qValue = points[i].incompressibleVelocityRatio;
+    if (!std::isfinite(sValue) || !std::isfinite(qValue)) {
+      return Result<PreparedDesign>::fail(
+          makeError(ErrorCategory::invalidArgument,
+                    "fullInverse.nonFiniteParameter",
+                    "Target points must be finite"));
     }
-    if (s < 0.0 || s > 1.0) {
-      return failVoid(ErrorCategory::invalidArgument,
-                      "fullInverse.invalidDistribution",
-                      "normalizedArcLength must be in [0,1]");
+    if (sValue < 0.0 || sValue > 1.0) {
+      return Result<PreparedDesign>::fail(
+          makeError(ErrorCategory::invalidArgument,
+                    "fullInverse.invalidDistribution",
+                    "normalizedArcLength must be in [0,1]"));
     }
-    if (i > 0 && s <= xs.back()) {
-      return failVoid(ErrorCategory::invalidArgument,
-                      "fullInverse.invalidDistribution",
-                      "normalizedArcLength must be strictly increasing");
+    if (i > 0 && sValue <= xs.back()) {
+      return Result<PreparedDesign>::fail(
+          makeError(ErrorCategory::invalidArgument,
+                    "fullInverse.invalidDistribution",
+                    "normalizedArcLength must be strictly increasing"));
     }
-    xs.push_back(s);
-    ys.push_back(q);
+    xs.push_back(sValue);
+    ys.push_back(qValue);
   }
 
   std::vector<double> yp(ys.size(), 0.0);
   core::math::splind(ys, xs, yp, -999.0, -999.0);
 
-  core::inverse::QSpecDistribution design;
-  design.s.assign(inv.shared.sspec.begin(), inv.shared.sspec.end());
-  design.q.resize(static_cast<std::size_t>(nsp));
+  PreparedDesign prepared;
+  prepared.design.s.assign(inv.shared.sspec.begin(), inv.shared.sspec.end());
+  prepared.design.q.resize(static_cast<std::size_t>(nsp));
   for (int i = 0; i < nsp; ++i) {
-    design.q[static_cast<std::size_t>(i)] = core::math::seval(
+    prepared.design.q[static_cast<std::size_t>(i)] = core::math::seval(
         inv.shared.sspec[static_cast<std::size_t>(i)], ys, yp, xs);
   }
-  design.qp.assign(static_cast<std::size_t>(nsp), 0.0);
+  prepared.design.qp.assign(static_cast<std::size_t>(nsp), 0.0);
   bool hasPositive = false;
   bool hasNegative = false;
-  for (const double value : design.q) {
+  for (const double value : prepared.design.q) {
     if (value > 0.0) {
       hasPositive = true;
     } else if (value < 0.0) {
@@ -352,32 +358,49 @@ Result<void> applyDesignDefinition(
     }
   }
   if (!hasPositive || !hasNegative) {
-    return failVoid(ErrorCategory::invalidArgument,
-                    "fullInverse.invalidDistribution",
-                    "Target distribution must contain a stagnation point");
+    return Result<PreparedDesign>::fail(
+        makeError(ErrorCategory::invalidArgument,
+                  "fullInverse.invalidDistribution",
+                  "Target distribution must contain a stagnation point"));
   }
-  if (core::inverse::splQSpec(design).isErr()) {
-    return failVoid(ErrorCategory::numericalFailure,
-                    "fullInverse.numericalFailure",
-                    "Target distribution spline failed");
+  if (core::inverse::splQSpec(prepared.design).isErr()) {
+    return Result<PreparedDesign>::fail(
+        makeError(ErrorCategory::numericalFailure,
+                  "fullInverse.numericalFailure",
+                  "Target distribution spline failed"));
   }
+  prepared.canonical =
+      distributionFromGrid(prepared.design.s, prepared.design.q);
+  prepared.kind = definition.operatingKind;
+  prepared.operatingValues = definition.operatingValues;
+  prepared.iacqsp =
+      definition.operatingKind == InverseOperatingSpecificationKind::alpha
+          ? 1
+          : 2;
+  return Result<PreparedDesign>::ok(std::move(prepared));
+}
 
-  const int count = static_cast<int>(definition.operatingValues.size());
+Result<void> compilePreparedDesign(session::SessionComposition& session,
+                                   const PreparedDesign& prepared,
+                                   InverseTargetDistribution& compiledDesign) {
+  auto& inv = session.inverse;
+  const int nsp = inv.shared.nsp;
+  const int count = static_cast<int>(prepared.operatingValues.size());
   const bool alphaKind =
-      definition.operatingKind == InverseOperatingSpecificationKind::alpha;
-  const int iacqsp = alphaKind ? 1 : 2;
+      prepared.kind == InverseOperatingSpecificationKind::alpha;
 
   std::vector<core::inverse::QSpecDistribution> qspecs(
       static_cast<std::size_t>(count));
   for (int k = 0; k < count; ++k) {
-    const double value = definition.operatingValues[static_cast<std::size_t>(k)];
+    const double value =
+        prepared.operatingValues[static_cast<std::size_t>(k)];
     qspecs[static_cast<std::size_t>(k)].al =
         alphaKind ? value * kPi / 180.0 : 0.0;
     qspecs[static_cast<std::size_t>(k)].cl = alphaKind ? 0.0 : value;
+    qspecs[static_cast<std::size_t>(k)].s = prepared.design.s;
   }
-  qspecs[0].s = design.s;
-  qspecs[0].q = design.q;
-  qspecs[0].qp = design.qp;
+  qspecs[0].q = prepared.design.q;
+  qspecs[0].qp = prepared.design.qp;
 
   core::inverse::FullInverseState state;
   state.circle = inv.shared.circle;
@@ -386,7 +409,7 @@ Result<void> applyDesignDefinition(
   state.sspec = inv.shared.sspec;
   state.nsp = nsp;
 
-  if (core::inverse::calcCoefficients(state.circle, design.q,
+  if (core::inverse::calcCoefficients(state.circle, prepared.design.q,
                                       inv.flags.lqSym)
           .isErr()) {
     return failVoid(ErrorCategory::numericalFailure,
@@ -395,7 +418,7 @@ Result<void> applyDesignDefinition(
   }
   for (int k = 0; k < count; ++k) {
     if (core::inverse::qSpecCirc(state, qspecs[static_cast<std::size_t>(k)],
-                                 iacqsp)
+                                 prepared.iacqsp)
             .isErr()) {
       return failVoid(ErrorCategory::numericalFailure,
                       "fullInverse.numericalFailure",
@@ -404,13 +427,92 @@ Result<void> applyDesignDefinition(
   }
 
   inv.shared.circle = state.circle;
-  compiledDesign = distributionFromGrid(design.s, design.q);
+  compiledDesign = prepared.canonical;
+  inv.shared.qspecs = std::move(qspecs);
+  inv.shared.nqsp = count;
+  inv.shared.iacqsp = prepared.iacqsp;
+  inv.validity.qspec = session::QSpecValidity::present;
+  inv.validity.qspecOrigin = session::QSpecOrigin::menuEdits;
+  return Result<void>::ok();
+}
+
+Result<void> applyOperatingSpecificationValues(
+    session::SessionComposition& session,
+    InverseOperatingSpecificationKind kind,
+    std::span<const double> values) {
+  auto& inv = session.inverse;
+  if (inv.shared.qspecs.empty() ||
+      inv.shared.sspec.size() != static_cast<std::size_t>(inv.shared.nsp)) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.notInitialized",
+                    "Inverse state is not initialized");
+  }
+  if (values.empty() || values.size() > maxFullInverseOperatingValues) {
+    return failVoid(ErrorCategory::invalidArgument,
+                    "fullInverse.invalidDefinition",
+                    "One to five operating values are required");
+  }
+  for (const double value : values) {
+    if (!std::isfinite(value)) {
+      return failVoid(ErrorCategory::invalidArgument,
+                      "fullInverse.nonFiniteParameter",
+                      "Operating values must be finite");
+    }
+  }
+  const bool alphaKind =
+      kind == InverseOperatingSpecificationKind::alpha;
+  const int iacqsp = alphaKind ? 1 : 2;
+  const int count = static_cast<int>(values.size());
+
+  core::inverse::FullInverseState state;
+  state.circle = inv.shared.circle;
+  state.minf = session.viscous.viscals.minf;
+  state.qinf = session.operating.qinf;
+  state.sspec = inv.shared.sspec;
+  state.nsp = inv.shared.nsp;
+
+  std::vector<core::inverse::QSpecDistribution> qspecs(
+      static_cast<std::size_t>(count));
+  for (int k = 0; k < count; ++k) {
+    auto& distribution = qspecs[static_cast<std::size_t>(k)];
+    distribution.s = state.sspec;
+    const double value = values[static_cast<std::size_t>(k)];
+    distribution.al = alphaKind ? value * kPi / 180.0 : 0.0;
+    distribution.cl = alphaKind ? 0.0 : value;
+    if (core::inverse::qSpecCirc(state, distribution, iacqsp).isErr()) {
+      return failVoid(ErrorCategory::numericalFailure,
+                      "fullInverse.numericalFailure",
+                      "Target-Q generation failed");
+    }
+  }
   inv.shared.qspecs = std::move(qspecs);
   inv.shared.nqsp = count;
   inv.shared.iacqsp = iacqsp;
   inv.validity.qspec = session::QSpecValidity::present;
   inv.validity.qspecOrigin = session::QSpecOrigin::menuEdits;
   return Result<void>::ok();
+}
+
+bool sameOperatingSpecification(
+    const session::SessionComposition& session,
+    InverseOperatingSpecificationKind kind,
+    std::span<const double> values) {
+  const auto& inv = session.inverse;
+  const int expected = kind == InverseOperatingSpecificationKind::alpha ? 1 : 2;
+  if (inv.shared.iacqsp != expected ||
+      inv.shared.qspecs.size() != values.size()) {
+    return false;
+  }
+  for (std::size_t k = 0; k < values.size(); ++k) {
+    const auto& d = inv.shared.qspecs[k];
+    if (kind == InverseOperatingSpecificationKind::alpha) {
+      if (d.al != values[k] * kPi / 180.0) {
+        return false;
+      }
+    } else if (d.cl != values[k]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 Result<geometry::AirfoilGeometry> geometryFromBuffer(
@@ -484,6 +586,7 @@ struct Snapshot {
 Snapshot makeSnapshot(
     const session::SessionComposition& session,
     const InverseTargetDistribution& designDistribution,
+    FullInverseDesignInputState designInputState,
     const std::optional<FullInverseDesignResult>& result) {
   Snapshot snapshot;
   const auto& inv = session.inverse;
@@ -502,6 +605,7 @@ Snapshot makeSnapshot(
   for (const double value : inv.shared.qgamm) {
     push(value);
   }
+  push(designInputState == FullInverseDesignInputState::active ? 0.0 : 1.0);
   for (const auto& point : designDistribution.points) {
     push(point.incompressibleVelocityRatio);
   }
@@ -572,6 +676,8 @@ class FullInverseDesignWorkspace::Impl {
   std::optional<FullInverseDesignResult> result;
   FullInverseDiagnostics diagnostics;
   InverseTargetDistribution designDistribution;
+  FullInverseDesignInputState designInputState{
+      FullInverseDesignInputState::active};
   Snapshot checkpoint;
 
   void invalidateResult() {
@@ -580,7 +686,8 @@ class FullInverseDesignWorkspace::Impl {
   }
 
   [[nodiscard]] Snapshot snapshot() const {
-    return makeSnapshot(composition, designDistribution, result);
+    return makeSnapshot(composition, designDistribution, designInputState,
+                        result);
   }
 };
 
@@ -605,6 +712,7 @@ Result<void> FullInverseDesignWorkspace::adopt(FullInverseDesignSetup setup) {
   impl_->paneling = setup.paneling;
   impl_->composition = std::move(built.value());
   impl_->designDistribution = currentDesignDistribution(impl_->composition);
+  impl_->designInputState = FullInverseDesignInputState::active;
   impl_->hasSource = true;
   impl_->invalidateResult();
   impl_->checkpoint = impl_->snapshot();
@@ -678,6 +786,77 @@ FullInverseDesignWorkspace::derivedOperatingDistributions() const {
   return snapshot;
 }
 
+FullInverseDesignInputState
+FullInverseDesignWorkspace::designInputState() const noexcept {
+  return impl_->designInputState;
+}
+
+std::optional<FullInverseOperatingDistribution>
+FullInverseDesignWorkspace::effectiveOperatingDistribution() const {
+  const auto& inv = impl_->composition.inverse;
+  if (inv.shared.qspecs.empty() ||
+      inv.shared.sspec.size() != static_cast<std::size_t>(inv.shared.nsp)) {
+    return std::nullopt;
+  }
+  const auto& first = inv.shared.qspecs.front();
+  FullInverseOperatingDistribution effective;
+  effective.operatingValue =
+      inv.shared.iacqsp == 2 ? first.cl : first.al * 180.0 / kPi;
+  effective.distribution = distributionFromGrid(first.s, first.q);
+  return effective;
+}
+
+Result<void> FullInverseDesignWorkspace::setOperatingSpecification(
+    InverseOperatingSpecificationKind kind, std::span<const double> values) {
+  if (!impl_->hasSource) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.noGeometry",
+                    "No geometry has been adopted");
+  }
+  session::SessionComposition candidate = impl_->composition;
+  const Result<void> status =
+      applyOperatingSpecificationValues(candidate, kind, values);
+  if (status.isErr()) {
+    return status;
+  }
+  impl_->composition = std::move(candidate);
+  return Result<void>::ok();
+}
+
+Result<void>
+FullInverseDesignWorkspace::useEffectiveOperatingDistributionAsDesign() {
+  if (!impl_->hasSource) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.noGeometry",
+                    "No geometry has been adopted");
+  }
+  const auto effective = effectiveOperatingDistribution();
+  if (!effective.has_value()) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.notInitialized",
+                    "Effective operating distribution is not available");
+  }
+  FullInverseDesignDefinition definition = designDefinition();
+  definition.designDistribution = effective->distribution;
+  definition.operatingKind = impl_->composition.inverse.shared.iacqsp == 2
+                                 ? InverseOperatingSpecificationKind::liftCoefficient
+                                 : InverseOperatingSpecificationKind::alpha;
+  definition.operatingValues = {effective->operatingValue};
+  session::SessionComposition candidate = impl_->composition;
+  auto prepared = prepareDesignDefinition(candidate, definition);
+  if (prepared.isErr()) {
+    return Result<void>::fail(prepared.error());
+  }
+  InverseTargetDistribution compiledDesign;
+  const Result<void> applied =
+      compilePreparedDesign(candidate, prepared.value(), compiledDesign);
+  if (applied.isErr()) {
+    return applied;
+  }
+  impl_->composition = std::move(candidate);
+  impl_->designDistribution = std::move(compiledDesign);
+  impl_->designInputState = FullInverseDesignInputState::active;
+  impl_->invalidateResult();
+  return Result<void>::ok();
+}
+
 InverseTargetSegment FullInverseDesignWorkspace::targetSegment() const {
   const auto& target = impl_->composition.inverse.shared.target;
   InverseTargetSegment segment;
@@ -717,19 +896,36 @@ Result<void> FullInverseDesignWorkspace::setDesignDefinition(
                     "No geometry has been adopted");
   }
   session::SessionComposition candidate = impl_->composition;
+  auto prepared = prepareDesignDefinition(candidate, definition);
+  if (prepared.isErr()) {
+    return Result<void>::fail(prepared.error());
+  }
+  const bool designChanged =
+      !sameDesignDistribution(impl_->designDistribution,
+                              prepared.value().canonical);
+  if (!designChanged) {
+    if (sameOperatingSpecification(candidate, definition.operatingKind,
+                                   definition.operatingValues)) {
+      return Result<void>::ok();
+    }
+    const Result<void> operating = applyOperatingSpecificationValues(
+        candidate, definition.operatingKind, definition.operatingValues);
+    if (operating.isErr()) {
+      return operating;
+    }
+    impl_->composition = std::move(candidate);
+    return Result<void>::ok();
+  }
   InverseTargetDistribution compiledDesign;
-  Result<void> applied =
-      applyDesignDefinition(candidate, definition, compiledDesign);
+  const Result<void> applied = compilePreparedDesign(
+      candidate, prepared.value(), compiledDesign);
   if (applied.isErr()) {
     return applied;
   }
-  const bool designChanged =
-      !sameDesignDistribution(impl_->designDistribution, compiledDesign);
   impl_->composition = std::move(candidate);
   impl_->designDistribution = std::move(compiledDesign);
-  if (designChanged) {
-    impl_->invalidateResult();
-  }
+  impl_->designInputState = FullInverseDesignInputState::active;
+  impl_->invalidateResult();
   return Result<void>::ok();
 }
 
@@ -746,6 +942,7 @@ FullInverseDesignWorkspace::resetDesignDistributionToCurrent() {
     return status;
   }
   impl_->designDistribution = currentDesignDistribution(candidate);
+  impl_->designInputState = FullInverseDesignInputState::active;
   impl_->composition = std::move(candidate);
   impl_->invalidateResult();
   return Result<void>::ok();
@@ -765,7 +962,8 @@ Result<void> FullInverseDesignWorkspace::setSymmetry(bool enabled) {
       return status;
     }
     if (enabled) {
-      impl_->designDistribution = firstOperatingDistribution(candidate);
+      impl_->designInputState =
+          FullInverseDesignInputState::supersededByCompiledState;
     }
   }
   impl_->composition = std::move(candidate);
@@ -891,14 +1089,19 @@ Result<void> FullInverseDesignWorkspace::smoothTargetSegment() {
   }
   FullInverseDesignDefinition definition = current;
   definition.designDistribution = distributionFromGrid(design.s, design.q);
+  auto prepared = prepareDesignDefinition(candidate, definition);
+  if (prepared.isErr()) {
+    return Result<void>::fail(prepared.error());
+  }
   InverseTargetDistribution compiledDesign;
-  const Result<void> applied =
-      applyDesignDefinition(candidate, definition, compiledDesign);
+  const Result<void> applied = compilePreparedDesign(
+      candidate, prepared.value(), compiledDesign);
   if (applied.isErr()) {
     return applied;
   }
   impl_->composition = std::move(candidate);
   impl_->designDistribution = std::move(compiledDesign);
+  impl_->designInputState = FullInverseDesignInputState::active;
   impl_->invalidateResult();
   return Result<void>::ok();
 }
@@ -915,7 +1118,8 @@ Result<void> FullInverseDesignWorkspace::applyTargetFilter() {
   if (status.isErr()) {
     return status;
   }
-  impl_->designDistribution = firstOperatingDistribution(candidate);
+  impl_->designInputState =
+      FullInverseDesignInputState::supersededByCompiledState;
   impl_->composition = std::move(candidate);
   impl_->invalidateResult();
   return Result<void>::ok();
@@ -1025,7 +1229,8 @@ Result<FullInverseDesignResult> FullInverseDesignWorkspace::perturbAndExecute(
   FullInverseDesignResult result;
   result.geometry = std::move(geometry.value());
   result.diagnostics = diagnosticsFromMapgen(perturb.execute.mapgen);
-  impl_->designDistribution = firstOperatingDistribution(candidate);
+  impl_->designInputState =
+      FullInverseDesignInputState::supersededByCompiledState;
   impl_->composition = std::move(candidate);
   impl_->result = result;
   impl_->diagnostics = result.diagnostics;
@@ -1105,6 +1310,7 @@ Result<void> FullInverseDesignWorkspace::resetToSource() {
   }
   impl_->composition = std::move(built.value());
   impl_->designDistribution = currentDesignDistribution(impl_->composition);
+  impl_->designInputState = FullInverseDesignInputState::active;
   impl_->invalidateResult();
   impl_->checkpoint = impl_->snapshot();
   return Result<void>::ok();

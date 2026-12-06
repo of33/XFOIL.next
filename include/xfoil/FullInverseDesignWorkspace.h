@@ -40,6 +40,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "xfoil/Export.h"
@@ -123,6 +124,29 @@ class XFOIL_API FullInverseDesignWorkspace {
   // distributions, not design inputs.
   [[nodiscard]]
   FullInverseOperatingSnapshot derivedOperatingDistributions() const;
+
+  // Status of the stored design distribution relative to the compiled state.
+  [[nodiscard]]
+  FullInverseDesignInputState designInputState() const noexcept;
+
+  // Owning effective operating distribution: the first QSPCIR column for the
+  // first operating value. Absent for an empty/uninitialized workspace. This is
+  // operating-point dependent and never the design input.
+  [[nodiscard]]
+  std::optional<FullInverseOperatingDistribution>
+  effectiveOperatingDistribution() const;
+
+  // Operating-only update: re-runs QSPCIR from the existing compiled CN state.
+  // The design distribution, CN/PIQ, mapping and existing result are unchanged.
+  [[nodiscard]]
+  Result<void> setOperatingSpecification(
+      InverseOperatingSpecificationKind kind,
+      std::span<const double> values);
+
+  // Explicitly adopts the current effective operating distribution as the new
+  // design distribution and recompiles CN. This is never automatic.
+  [[nodiscard]]
+  Result<void> useEffectiveOperatingDistributionAsDesign();
 
   // Effective 0-based inclusive smoothing target segment on the internal
   // canonical grid. The default is the full range.

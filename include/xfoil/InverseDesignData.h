@@ -79,6 +79,16 @@ enum class InverseOperatingSpecificationKind {
   liftCoefficient
 };
 
+// Public status of the stored design distribution relative to the compiled
+// inverse state. active means CNCALC was last compiled from the stored design
+// input. supersededByCompiledState means a CN-space operation (FILT/SYMM/PERT)
+// changed the effective state; the stored design is retained as user history,
+// not as the current effective target.
+enum class FullInverseDesignInputState {
+  active,
+  supersededByCompiledState
+};
+
 // A complete Full Inverse design definition.
 //
 // MDES has exactly one design distribution (one shared Cn shape state) and one
