@@ -694,7 +694,8 @@ struct xfoil::InverseCpStagnationAnchor {
   double stagnationPressureCoefficient{};
 };
 
-inline constexpr std::size_t xfoil::maxInverseCpPoints = 2500;
+inline constexpr std::size_t xfoil::inverseCpSplineBoundary = 2500;
+inline constexpr std::size_t xfoil::maxInverseCpSamplingPoints = 2500;
 
 xfoil::Result<double> xfoil::incompressibleQMagnitudeFromCp(
     double pressureCoefficient,
@@ -763,13 +764,18 @@ coverage per side (endpoints exactly `0` and `1`), and Cp not above the
 stagnation Cp. Upper and lower may use different `x/c` grids.
 
 `inverseCpTargetToQ` evaluates each side's Cp at the sample `x/c` with the
-canonical `splind`/`seval` neutral spline, converts to `|Q|`, applies the
-sampling-grid sign and returns an owning `InverseTargetDistribution` on the
-given `SSPEC` stations. It does not extrapolate, mutate a workspace, apply a
-MDES/QDES target or execute. `inverseQToCpTarget` is the reverse projection:
-each distribution point must correspond index-wise to the sampling grid (same
-`SSPEC`), Cp is produced by CPCALC and each side is sorted by ascending `x/c`.
-It performs no GUI `-Cp` negation.
+canonical neutral spline, converts to `|Q|`, applies the sampling-grid sign and
+returns an owning `InverseTargetDistribution` on the given `SSPEC` stations. At
+the stagnation sample the Cp is evaluated on the explicitly given side at the
+anchor `x/c` and must equal the Mach-dependent stagnation Cp
+`1/(BETA + BFAC)` within the canonical inverse convergence tolerance
+`5.0e-7` (`QCCALC AEPS` / `SCINIT SEPS`). A mismatch fails with
+`inverseCp.stagnationMismatch`; a valid anchor sets `Q = 0` exactly. The
+conversion does not extrapolate, mutate a workspace, apply a MDES/QDES target
+or execute. `inverseQToCpTarget` is the reverse projection: each distribution
+point must correspond index-wise to the sampling grid (same `SSPEC`), Cp is
+produced by CPCALC and each side is sorted by ascending `x/c`. It performs no
+GUI `-Cp` negation.
 
 Implemented error codes:
 
@@ -783,6 +789,7 @@ inverseCp.cpOutOfRange
 inverseCp.invalidMach
 inverseCp.invalidSamplingGrid
 inverseCp.stagnationAmbiguous
+inverseCp.stagnationMismatch
 inverseCp.incompleteCoverage
 inverseCp.interpolationFailed
 inverseCp.capacityExceeded
@@ -790,13 +797,18 @@ inverseCp.numericalFailure
 ```
 
 All conversions are pure: inputs are unchanged, all returned data is owned by
-the caller, and there is no file, console, environment or Qt dependency. The
-public capacity is `maxInverseCpPoints = 2500`, mirroring the canonical spline
-capacity. Workspace adapters that build the sampling grid from a Full or Mixed
-Inverse workspace, QDES segment selection, analysis/host integration, file
-import and any Cp GUI are later slices. Analysis busy/convergence/viscous/
-geometry-mismatch warnings are host concerns and are not part of this
-conversion.
+the caller, and there is no file, console, environment or Qt dependency. A Cp
+target side is interpolated with the neutral SPLIND up to
+`inverseCpSplineBoundary = 2500` points and with the canonical non-oscillating
+SPLINA above it; there is no artificial per-side point cap, so upper and lower
+are independent and their combined point count may exceed 2500. The sampling
+grid and its output distribution are validated separately against
+`maxInverseCpSamplingPoints = 2500`, the canonical target-distribution spline
+capacity; that is not a cap on the Cp target side point counts. Workspace
+adapters that build the sampling grid from a Full or Mixed Inverse workspace,
+QDES segment selection, analysis/host integration, file import and any Cp GUI
+are later slices. Analysis busy/convergence/viscous/geometry-mismatch warnings
+are host concerns and are not part of this conversion.
 
 ## Inverse-design data models
 

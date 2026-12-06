@@ -159,9 +159,14 @@ int main() {
         std::abs(magnitude.value() - 0.5) > 1.0e-10) {
       return 1;
     }
+    const xfoil::Result<double> stagnation =
+        xfoil::pressureCoefficientFromIncompressibleQ(0.0, cpContext);
+    if (stagnation.isErr()) {
+      return 1;
+    }
     xfoil::InverseCpTarget target;
-    target.upper = {{0.0, 0.8}, {0.5, 0.0}, {1.0, -0.8}};
-    target.lower = {{0.0, 0.8}, {0.5, 0.0}, {1.0, -0.8}};
+    target.upper = {{0.0, stagnation.value()}, {0.5, 0.0}, {1.0, -0.8}};
+    target.lower = {{0.0, stagnation.value()}, {0.5, 0.0}, {1.0, -0.8}};
     const std::vector<xfoil::InverseCpSampleLocation> grid{
         {0.0, 1.0, xfoil::InverseCpSide::upper,
          xfoil::InverseQSign::positive},

@@ -43,6 +43,11 @@ namespace {
 
 constexpr const char* kContext = "inverseCp";
 
+// Canonical inverse convergence tolerance: QCCALC AEPS and SCINIT SEPS are
+// both 5.0e-7 (core::inverse::CircleGeometry). The same documented inverse
+// accuracy is used for the stagnation-Cp consistency check.
+constexpr double kStagnationCpTolerance = 5.0e-7;
+
 Error makeError(ErrorCategory category, const char* code, const char* message) {
   return Error::make(category, code, message, kContext);
 }
@@ -88,11 +93,6 @@ Result<void> validateCpSide(const std::vector<InverseCpPoint>& side,
   if (side.size() < 2) {
     return failVoid(ErrorCategory::invalidArgument, "inverseCp.tooFewPoints",
                     "A Cp target side needs at least two points");
-  }
-  if (side.size() > xfoil::maxInverseCpPoints) {
-    return failVoid(ErrorCategory::capacityExceeded,
-                    "inverseCp.capacityExceeded",
-                    "A Cp target side exceeds the supported capacity");
   }
   for (std::size_t index = 0; index < side.size(); ++index) {
     const InverseCpPoint& point = side[index];
@@ -146,8 +146,14 @@ Result<SideSpline> buildSideSpline(
   }
   spline.coefficients.assign(points.size(), 0.0);
   try {
-    core::math::splind(spline.cp, spline.x, spline.coefficients, -999.0,
-                       -999.0);
+    if (points.size() <= xfoil::inverseCpSplineBoundary) {
+      core::math::splind(spline.cp, spline.x, spline.coefficients, -999.0,
+                         -999.0);
+    } else {
+      // Beyond the SPLINE/SPLIND NMAX boundary the canonical
+      // non-oscillating splina is the documented large-input path.
+      core::math::splina(spline.cp, spline.x, spline.coefficients);
+    }
   } catch (const std::exception&) {
     return failAs<SideSpline>(ErrorCategory::numericalFailure,
                               "inverseCp.interpolationFailed",
@@ -294,10 +300,10 @@ Result<InverseCpStagnationAnchor> validateInverseCpSamplingGrid(
         ErrorCategory::invalidArgument, "inverseCp.invalidSamplingGrid",
         "The sampling grid is empty");
   }
-  if (samplingGrid.size() > xfoil::maxInverseCpPoints) {
+  if (samplingGrid.size() > xfoil::maxInverseCpSamplingPoints) {
     return failAs<InverseCpStagnationAnchor>(
         ErrorCategory::capacityExceeded, "inverseCp.capacityExceeded",
-        "The sampling grid exceeds the supported capacity");
+        "The sampling grid exceeds the target-distribution capacity");
   }
   std::size_t stagnationCount = 0;
   std::size_t stagnationIndex = 0;
@@ -384,18 +390,27 @@ Result<InverseTargetDistribution> inverseCpTargetToQ(
     return Result<InverseTargetDistribution>::fail(lowerSpline.error());
   }
 
+  const double cpStagnation =
+      anchorCheck.value().stagnationPressureCoefficient;
   InverseTargetDistribution distribution;
   distribution.points.reserve(samplingGrid.size());
   for (const InverseCpSampleLocation& sample : samplingGrid) {
+    const SideSpline& spline =
+        sample.side == InverseCpSide::upper ? upperSpline.value()
+                                            : lowerSpline.value();
+    const Result<double> cp = evaluateSideCp(spline, sample.xOverChord);
+    if (cp.isErr()) {
+      return Result<InverseTargetDistribution>::fail(cp.error());
+    }
     double q = 0.0;
-    if (sample.qSign != InverseQSign::stagnation) {
-      const SideSpline& spline =
-          sample.side == InverseCpSide::upper ? upperSpline.value()
-                                              : lowerSpline.value();
-      const Result<double> cp = evaluateSideCp(spline, sample.xOverChord);
-      if (cp.isErr()) {
-        return Result<InverseTargetDistribution>::fail(cp.error());
+    if (sample.qSign == InverseQSign::stagnation) {
+      if (std::abs(cp.value() - cpStagnation) > kStagnationCpTolerance) {
+        return failAs<InverseTargetDistribution>(
+            ErrorCategory::invalidArgument, "inverseCp.stagnationMismatch",
+            "The Cp at the stagnation anchor does not equal the stagnation "
+            "Cp");
       }
+    } else {
       const Result<double> magnitude =
           incompressibleQMagnitudeFromCp(cp.value(), context);
       if (magnitude.isErr()) {

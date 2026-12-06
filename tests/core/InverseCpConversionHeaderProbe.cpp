@@ -51,7 +51,8 @@ TEST(unit, InverseCpConversionHeaderIsSelfSufficient) {
   xfoil::InverseCpStagnationAnchor anchor;
   CHECK_EQ(anchor.stagnationPressureCoefficient, 0.0);
 
-  CHECK_EQ(xfoil::maxInverseCpPoints, std::size_t{2500});
+  CHECK_EQ(xfoil::inverseCpSplineBoundary, std::size_t{2500});
+  CHECK_EQ(xfoil::maxInverseCpSamplingPoints, std::size_t{2500});
 
   const xfoil::Result<void> validation =
       xfoil::validateInverseCpTarget(target, context);

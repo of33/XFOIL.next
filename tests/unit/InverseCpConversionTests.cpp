@@ -110,6 +110,46 @@ double cpStagnation(double mach) {
   return cpFromQ(0.0, mach);
 }
 
+std::vector<InverseCpPoint> uniformCpSide(std::size_t count,
+                                          double pressureCoefficient) {
+  std::vector<InverseCpPoint> side;
+  side.reserve(count);
+  for (std::size_t index = 0; index < count; ++index) {
+    const double x = count < 2
+                         ? 0.0
+                         : static_cast<double>(index) /
+                               static_cast<double>(count - 1);
+    side.push_back(InverseCpPoint{x, pressureCoefficient});
+  }
+  return side;
+}
+
+std::vector<InverseCpSampleLocation> uniformSamplingGrid(std::size_t count,
+                                                         double xOverChord) {
+  std::vector<InverseCpSampleLocation> grid;
+  grid.reserve(count);
+  const std::size_t stagnation = count / 2;
+  for (std::size_t index = 0; index < count; ++index) {
+    InverseCpSampleLocation sample;
+    sample.normalizedArcLength =
+        count < 2 ? 0.0
+                  : static_cast<double>(index) /
+                        static_cast<double>(count - 1);
+    sample.xOverChord = xOverChord;
+    sample.side = index <= stagnation ? InverseCpSide::upper
+                                      : InverseCpSide::lower;
+    if (index < stagnation) {
+      sample.qSign = InverseQSign::positive;
+    } else if (index == stagnation) {
+      sample.qSign = InverseQSign::stagnation;
+    } else {
+      sample.qSign = InverseQSign::negative;
+    }
+    grid.push_back(sample);
+  }
+  return grid;
+}
+
 }  // namespace
 
 TEST(unit, InverseCpScalarRoundTrip) {
@@ -404,9 +444,11 @@ TEST(unit, InverseCpTargetToQSymmetric) {
   const double mach = 0.3;
   const InverseCpConversionContext context = makeContext(mach);
   const std::vector<double> x{0.0, 0.1, 0.3, 0.6, 1.0};
+  // The stagnation is at x = 0, so both target curves use the stagnation Cp
+  // there.
   const auto target = makeTarget(
-      mach, [](double value) { return 1.0 - 1.5 * value; },
-      [](double value) { return -(1.0 - 1.5 * value); }, x, x);
+      mach, [](double value) { return -1.5 * value; },
+      [](double value) { return 1.5 * value; }, x, x);
 
   const std::vector<double> sspec{0.0, 0.2, 0.5, 0.8, 1.0};
   const std::vector<double> sampleX{1.0, 0.3, 0.0, 0.3, 1.0};
@@ -441,10 +483,11 @@ TEST(unit, InverseCpTargetToQLinearInterpolation) {
   // between the target stations has a known closed-form expectation.
   const double mach = 0.3;
   const InverseCpConversionContext context = makeContext(mach);
+  const double stagnation = cpStagnation(mach);
   InverseCpTarget target;
   const std::vector<double> nodes{0.0, 0.2, 0.5, 0.8, 1.0};
   for (double value : nodes) {
-    const double cp = 0.2 - 1.2 * value;
+    const double cp = stagnation - 1.2 * value;
     target.upper.push_back(InverseCpPoint{value, cp});
     target.lower.push_back(InverseCpPoint{value, cp});
   }
@@ -460,9 +503,11 @@ TEST(unit, InverseCpTargetToQLinearInterpolation) {
     return;
   }
   const double expectedUpper =
-      xfoil::incompressibleQMagnitudeFromCp(0.2 - 1.2 * 0.35, context).value();
+      xfoil::incompressibleQMagnitudeFromCp(stagnation - 1.2 * 0.35, context)
+          .value();
   const double expectedLower =
-      xfoil::incompressibleQMagnitudeFromCp(0.2 - 1.2 * 0.65, context).value();
+      xfoil::incompressibleQMagnitudeFromCp(stagnation - 1.2 * 0.65, context)
+          .value();
   CHECK_NEAR(result.value().points[1].incompressibleVelocityRatio,
              expectedUpper, 1.0e-9, 1.0e-9);
   CHECK_NEAR(result.value().points[3].incompressibleVelocityRatio,
@@ -473,9 +518,11 @@ TEST(unit, InverseCpTargetToQStagnationOnLower) {
   const double mach = 0.2;
   const InverseCpConversionContext context = makeContext(mach);
   const std::vector<double> nodes{0.0, 0.02, 0.05, 0.3, 1.0};
+  // The lower-side target is zero at the x = 0.02 stagnation node, so its Cp
+  // there is the stagnation Cp.
   const auto target = makeTarget(
       mach, [](double value) { return 1.0 - value; },
-      [](double value) { return -1.0 + 0.5 * value; }, nodes, nodes);
+      [](double value) { return 0.5 * (value - 0.02) / 0.98; }, nodes, nodes);
   const std::vector<double> sspec{0.0, 0.4, 0.5, 0.52, 1.0};
   const std::vector<double> sampleX{1.0, 0.3, 0.05, 0.02, 1.0};
   const std::vector<InverseCpSide> sides{
@@ -520,8 +567,8 @@ TEST(unit, InverseQToCpSplitAndSort) {
   const InverseCpConversionContext context = makeContext(mach);
   const std::vector<double> x{0.0, 0.1, 0.3, 0.6, 1.0};
   const auto target = makeTarget(
-      mach, [](double value) { return 1.0 - 1.5 * value; },
-      [](double value) { return -(1.0 - 1.5 * value); }, x, x);
+      mach, [](double value) { return -1.5 * value; },
+      [](double value) { return 1.5 * value; }, x, x);
   const std::vector<double> sspec{0.0, 0.2, 0.5, 0.8, 1.0};
   const std::vector<double> sampleX{1.0, 0.3, 0.0, 0.3, 1.0};
   const std::vector<InverseCpSide> sides{
@@ -640,6 +687,186 @@ TEST(unit, InverseQToCpKeepsSignOutOfCp) {
                               -0.6, context)
                               .value();
   CHECK_NEAR(positive, negative, kScalarTol, kScalarTol);
+}
+
+TEST(unit, InverseCpStagnationContract) {
+  for (double mach : {0.0, 0.3}) {
+    const double stagnation = cpStagnation(mach);
+    const InverseCpConversionContext context = makeContext(mach);
+    const std::vector<double> sspec{0.0, 0.5, 1.0};
+
+    for (InverseCpSide side : {InverseCpSide::upper, InverseCpSide::lower}) {
+      InverseCpTarget target;
+      target.upper = {{0.0, stagnation}, {0.5, stagnation}, {1.0, stagnation}};
+      target.lower = {{0.0, stagnation}, {0.5, stagnation}, {1.0, stagnation}};
+      std::vector<double> sampleX{1.0, 0.0, 1.0};
+      std::vector<InverseCpSide> sides{InverseCpSide::upper,
+                                       InverseCpSide::upper,
+                                       InverseCpSide::lower};
+      if (side == InverseCpSide::lower) {
+        sides = {InverseCpSide::upper, InverseCpSide::lower,
+                 InverseCpSide::lower};
+      }
+      const auto grid = makeGrid(sspec, sampleX, sides, 1);
+      CHECK(xfoil::inverseCpTargetToQ(target, grid, context).isOk());
+    }
+
+    // Correct anchor Cp for upper and lower produces Q = 0 and a valid
+    // Cp -> Q -> Cp roundtrip at the anchor.
+    for (InverseCpSide side : {InverseCpSide::upper, InverseCpSide::lower}) {
+      InverseCpTarget target;
+      target.upper = {{0.0, stagnation}, {1.0, stagnation}};
+      target.lower = {{0.0, stagnation}, {1.0, stagnation}};
+      const std::vector<InverseCpSide> sides{
+          InverseCpSide::upper,
+          side,
+          InverseCpSide::lower};
+      const auto grid = makeGrid(sspec, std::vector<double>{1.0, 0.0, 1.0},
+                                 sides, 1);
+      const auto converted =
+          xfoil::inverseCpTargetToQ(target, grid, context);
+      CHECK(converted.isOk());
+      if (converted.isErr()) {
+        return;
+      }
+      CHECK_EQ(converted.value().points[1].incompressibleVelocityRatio, 0.0);
+      const auto back =
+          xfoil::inverseQToCpTarget(converted.value(), grid, context);
+      CHECK(back.isOk());
+      if (back.isErr()) {
+        return;
+      }
+      const std::vector<InverseCpPoint>& sideTarget =
+          side == InverseCpSide::upper ? back.value().upper
+                                       : back.value().lower;
+      bool found = false;
+      for (const InverseCpPoint& point : sideTarget) {
+        if (point.xOverChord == 0.0) {
+          CHECK_NEAR(point.pressureCoefficient, stagnation, kScalarTol,
+                     kScalarTol);
+          found = true;
+        }
+      }
+      CHECK(found);
+    }
+
+    for (double delta : {1.0e-3, 0.5}) {
+      InverseCpTarget target;
+      const double anchorCp = stagnation - delta;
+      target.upper = {{0.0, anchorCp}, {0.5, stagnation}, {1.0, stagnation}};
+      target.lower = {{0.0, anchorCp}, {0.5, stagnation}, {1.0, stagnation}};
+      CHECK(xfoil::validateInverseCpTarget(target, context).isOk());
+      const auto grid = makeGrid(sspec, std::vector<double>{1.0, 0.0, 1.0},
+                                 std::vector<InverseCpSide>{
+                                     InverseCpSide::upper,
+                                     InverseCpSide::upper,
+                                     InverseCpSide::lower},
+                                 1);
+      const InverseCpTarget before = target;
+      const auto result =
+          xfoil::inverseCpTargetToQ(target, grid, context);
+      CHECK(result.isErr());
+      if (result.isErr()) {
+        CHECK_EQ(result.error().code,
+                 std::string("inverseCp.stagnationMismatch"));
+      }
+      CHECK_EQ(target.upper.size(), before.upper.size());
+      for (std::size_t index = 0; index < target.upper.size(); ++index) {
+        CHECK_EQ(target.upper[index].xOverChord,
+                 before.upper[index].xOverChord);
+        CHECK_EQ(target.upper[index].pressureCoefficient,
+                 before.upper[index].pressureCoefficient);
+      }
+    }
+  }
+}
+
+TEST(unit, InverseCpCapacityPerSideAndSampling) {
+  const double mach = 0.3;
+  const double stagnation = cpStagnation(mach);
+  const InverseCpConversionContext context = makeContext(mach);
+  const std::vector<double> sspec{0.0, 0.5, 1.0};
+  const auto smallGrid = makeGrid(
+      sspec, std::vector<double>{1.0, 0.0, 1.0},
+      std::vector<InverseCpSide>{InverseCpSide::upper, InverseCpSide::upper,
+                                 InverseCpSide::lower},
+      1);
+
+  // The per-side spline boundary is 2500: exactly at the boundary the neutral
+  // splind is used, one point above the canonical splina path is used. Both
+  // succeed; there is no artificial per-side point cap.
+  for (std::size_t count : {std::size_t{2500}, std::size_t{2501}}) {
+    InverseCpTarget target;
+    target.upper = uniformCpSide(count, stagnation);
+    target.lower = uniformCpSide(count, stagnation);
+    CHECK(xfoil::validateInverseCpTarget(target, context).isOk());
+    const auto result =
+        xfoil::inverseCpTargetToQ(target, smallGrid, context);
+    CHECK(result.isOk());
+    if (result.isOk()) {
+      CHECK_EQ(result.value().points.size(), smallGrid.size());
+    }
+  }
+
+  // Upper and lower are independent; a total above 2500 is allowed when both
+  // sides are individually valid.
+  {
+    InverseCpTarget target;
+    target.upper = uniformCpSide(2000, stagnation);
+    target.lower = uniformCpSide(3000, stagnation);
+    CHECK(xfoil::validateInverseCpTarget(target, context).isOk());
+    const auto result =
+        xfoil::inverseCpTargetToQ(target, smallGrid, context);
+    CHECK(result.isOk());
+    if (result.isOk()) {
+      CHECK_EQ(result.value().points.size(), smallGrid.size());
+    }
+  }
+
+  // The sampling grid is validated independently against the target-
+  // distribution capacity: exactly 2500 succeeds with no truncation, 2501 is
+  // rejected.
+  {
+    InverseCpTarget target;
+    target.upper = uniformCpSide(2, stagnation);
+    target.lower = uniformCpSide(2, stagnation);
+    const auto grid = uniformSamplingGrid(2500, 0.5);
+    const auto result =
+        xfoil::inverseCpTargetToQ(target, grid, context);
+    CHECK(result.isOk());
+    if (result.isOk()) {
+      CHECK_EQ(result.value().points.size(), grid.size());
+      CHECK_EQ(result.value().points.size(), std::size_t{2500});
+    }
+  }
+  {
+    InverseCpTarget target;
+    target.upper = uniformCpSide(2, stagnation);
+    target.lower = uniformCpSide(2, stagnation);
+    const auto grid = uniformSamplingGrid(2501, 0.5);
+    const auto result =
+        xfoil::inverseCpTargetToQ(target, grid, context);
+    CHECK(result.isErr());
+    if (result.isErr()) {
+      CHECK_EQ(result.error().code,
+               std::string("inverseCp.capacityExceeded"));
+    }
+  }
+
+  // Sampling-grid capacity is independent of the Cp side point counts.
+  {
+    InverseCpTarget target;
+    target.upper = uniformCpSide(2501, stagnation);
+    target.lower = uniformCpSide(2501, stagnation);
+    const auto grid = uniformSamplingGrid(2501, 0.5);
+    const auto result =
+        xfoil::inverseCpTargetToQ(target, grid, context);
+    CHECK(result.isErr());
+    if (result.isErr()) {
+      CHECK_EQ(result.error().code,
+               std::string("inverseCp.capacityExceeded"));
+    }
+  }
 }
 
 // End: tests/unit/InverseCpConversionTests.cpp

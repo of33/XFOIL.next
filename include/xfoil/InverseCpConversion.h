@@ -108,9 +108,18 @@ struct InverseCpStagnationAnchor {
   double stagnationPressureCoefficient{};
 };
 
-// Public capacity for one Cp target side and for one sampling grid. Mirrors
-// the canonical spline capacity (core::splineWorkspaceCapacity = 2500).
-inline constexpr std::size_t maxInverseCpPoints = 2500;
+// Canonical SPLINE/SPLIND point boundary (Fortran NMAX = 2500). A Cp target
+// side with at most this many points is interpolated with the neutral
+// splind; a larger side uses the canonical non-oscillating splina fallback.
+// This is a switch point, not an artificial per-side product cap.
+inline constexpr std::size_t inverseCpSplineBoundary = 2500;
+
+// Sampling-grid/output capacity. The conversion output is an
+// InverseTargetDistribution, and the canonical inverse target spline
+// (SPLIND) supports at most this many points. The sampling grid is therefore
+// validated independently against this target-distribution capacity. It is
+// not a cap on the Cp target side point counts.
+inline constexpr std::size_t maxInverseCpSamplingPoints = 2500;
 
 // Cp -> |Q| via the inverse CPCALC Karman-Tsien relation. The result is the
 // magnitude only; the caller assigns the sign through the sampling contract.
@@ -148,9 +157,11 @@ validateInverseCpSamplingGrid(
 // Pure Cp target -> signed incompressible Q distribution on the sampling
 // grid. Upper/lower Cp are evaluated at each sample x/c with the canonical
 // spline and converted to |Q|; the sign is taken exclusively from the
-// sampling grid. The output is on the given SSPEC stations and is owned by
-// the caller. No extrapolation, no workspace mutation, no automatic MDES/
-// QDES application and no execute.
+// sampling grid. At the stagnation sample the Cp on that side must equal the
+// Mach-dependent stagnation Cp within the canonical inverse tolerance; a
+// mismatch fails with inverseCp.stagnationMismatch. The output is on the
+// given SSPEC stations and is owned by the caller. No extrapolation, no
+// workspace mutation, no automatic MDES/QDES application and no execute.
 [[nodiscard]]
 XFOIL_API Result<InverseTargetDistribution> inverseCpTargetToQ(
     const InverseCpTarget& target,
