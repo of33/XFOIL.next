@@ -27,6 +27,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cmath>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -38,6 +39,7 @@
 #include "LibraryNoIoShim.h"
 #include "xfoil/AnalysisConfig.h"
 #include "xfoil/CamberDesignConversion.h"
+#include "xfoil/InverseCpConversion.h"
 #include "xfoil/CamberDesignWorkspace.h"
 #include "xfoil/AnalysisRequest.h"
 #include "xfoil/Analyze.h"
@@ -514,6 +516,41 @@ bool runApiWorkflow(const xfoil::geometry::AirfoilGeometry& memoryGeometry) {
       draft.value().points.front().x != 0.0 ||
       draft.value().points.back().x != 1.0) {
     return false;
+  }
+
+  {
+    xfoil::InverseCpConversionContext cpContext;
+    cpContext.machNumber = 0.3;
+    const xfoil::Result<double> cp =
+        xfoil::pressureCoefficientFromIncompressibleQ(0.5, cpContext);
+    if (cp.isErr()) {
+      return false;
+    }
+    const xfoil::Result<double> magnitude =
+        xfoil::incompressibleQMagnitudeFromCp(cp.value(), cpContext);
+    if (magnitude.isErr() ||
+        std::abs(magnitude.value() - 0.5) > 1.0e-10) {
+      return false;
+    }
+    xfoil::InverseCpTarget target;
+    target.upper = {{0.0, 0.8}, {0.5, 0.0}, {1.0, -0.8}};
+    target.lower = {{0.0, 0.8}, {0.5, 0.0}, {1.0, -0.8}};
+    const std::vector<xfoil::InverseCpSampleLocation> grid{
+        {0.0, 1.0, xfoil::InverseCpSide::upper,
+         xfoil::InverseQSign::positive},
+        {0.5, 0.0, xfoil::InverseCpSide::upper,
+         xfoil::InverseQSign::stagnation},
+        {1.0, 1.0, xfoil::InverseCpSide::lower,
+         xfoil::InverseQSign::negative}};
+    const xfoil::Result<xfoil::InverseTargetDistribution> converted =
+        xfoil::inverseCpTargetToQ(target, grid, cpContext);
+    if (converted.isErr() || converted.value().points.size() != 3u) {
+      return false;
+    }
+    if (xfoil::inverseQToCpTarget(converted.value(), grid, cpContext)
+            .isErr()) {
+      return false;
+    }
   }
 
   first.reset();

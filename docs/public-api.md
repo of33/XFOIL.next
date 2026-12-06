@@ -36,6 +36,7 @@ xfoil/GeometryDesignWorkspace.h   owning GDES geometry-design workspace
 xfoil/QuestionableInputPolicy.h   shared TSET confirmation policy value
 xfoil/CamberDesignWorkspace.h     owning Camber Design workspace and staging
 xfoil/CamberDesignConversion.h    Analysis surface Cp to loading draft
+xfoil/InverseCpConversion.h       inverse Cp target and Cp<->Q conversion
 xfoil/InverseDesignData.h         owning shared inverse-design data values
 xfoil/FullInverseDesignWorkspace.h owning Full Inverse (MDES) workspace
 xfoil/MixedInverseDesignWorkspace.h owning Mixed Inverse (QDES) workspace
@@ -649,6 +650,153 @@ applied explicitly through
 `CamberDesignWorkspace::setAddedLoadingFromPoints()`. The conversion itself
 does not apply the draft, change the working geometry, run `ADD`, or perform
 any GUI/host action.
+
+## `xfoil::InverseCpConversion`
+
+Header:
+
+```cpp
+#include "xfoil/InverseCpConversion.h"
+```
+
+Public values and functions:
+
+```cpp
+enum class xfoil::InverseCpSide { upper, lower };
+
+struct xfoil::InverseCpPoint {
+  double xOverChord{};
+  double pressureCoefficient{};
+};
+
+struct xfoil::InverseCpTarget {
+  std::vector<xfoil::InverseCpPoint> upper;
+  std::vector<xfoil::InverseCpPoint> lower;
+};
+
+struct xfoil::InverseCpConversionContext {
+  double machNumber{};
+};
+
+enum class xfoil::InverseQSign { positive, negative, stagnation };
+
+struct xfoil::InverseCpSampleLocation {
+  double normalizedArcLength{};
+  double xOverChord{};
+  xfoil::InverseCpSide side{xfoil::InverseCpSide::upper};
+  xfoil::InverseQSign qSign{xfoil::InverseQSign::positive};
+};
+
+struct xfoil::InverseCpStagnationAnchor {
+  double normalizedArcLength{};
+  double xOverChord{};
+  xfoil::InverseCpSide side{xfoil::InverseCpSide::upper};
+  double stagnationPressureCoefficient{};
+};
+
+inline constexpr std::size_t xfoil::maxInverseCpPoints = 2500;
+
+xfoil::Result<double> xfoil::incompressibleQMagnitudeFromCp(
+    double pressureCoefficient,
+    const xfoil::InverseCpConversionContext& context);
+xfoil::Result<double> xfoil::pressureCoefficientFromIncompressibleQ(
+    double signedIncompressibleQ,
+    const xfoil::InverseCpConversionContext& context);
+xfoil::Result<void> xfoil::validateInverseCpTarget(
+    const xfoil::InverseCpTarget& target,
+    const xfoil::InverseCpConversionContext& context);
+xfoil::Result<xfoil::InverseCpStagnationAnchor>
+xfoil::validateInverseCpSamplingGrid(
+    std::span<const xfoil::InverseCpSampleLocation> samplingGrid,
+    const xfoil::InverseCpConversionContext& context);
+xfoil::Result<xfoil::InverseTargetDistribution>
+xfoil::inverseCpTargetToQ(
+    const xfoil::InverseCpTarget& target,
+    std::span<const xfoil::InverseCpSampleLocation> samplingGrid,
+    const xfoil::InverseCpConversionContext& context);
+xfoil::Result<xfoil::InverseCpTarget>
+xfoil::inverseQToCpTarget(
+    const xfoil::InverseTargetDistribution& distribution,
+    std::span<const xfoil::InverseCpSampleLocation> samplingGrid,
+    const xfoil::InverseCpConversionContext& context);
+```
+
+`pressureCoefficient` is the **compressible** CPCALC-domain Cp, exactly the
+domain of `SurfaceDistribution::cp`, `CPI`, `CPV` and the CPDUMP export. It is
+not `-Cp`. `InverseCpTarget` keeps `upper` and `lower` separate; each side is
+stored in ascending `x/c` order and has no wrap-around contour order. The target
+carries no Mach number, geometry, workspace reference, control points or spline
+state.
+
+`InverseCpConversionContext` makes the Mach number explicit. `QINF` remains the
+canonical internal value `1`. There is no hidden Mach default and no analysis
+configuration, Reynolds number, Ncrit, transition or viscous flag.
+
+The scalar conversion is the exact inverse of the canonical CPCALC relation.
+`COMSET` defines `BETA = sqrt(1 - M^2)` and `BFAC = 0.5*M^2/(1 + BETA)`; with
+`CPINC = 1 - Q^2` and `CPCOM = CPINC/(BETA + BFAC*CPINC)`:
+
+```text
+CPINC = BETA*CPCOM / (1 - BFAC*CPCOM)
+|Q|   = sqrt(1 - CPINC)
+```
+
+`QCOMP`/`QINCOM` are **not** used for Cp conversion. `incompressibleQMagnitudeFromCp`
+returns the magnitude only; `pressureCoefficientFromIncompressibleQ` accepts a
+signed Q and uses `Q^2`. A Cp above the Mach-dependent stagnation value
+`1/(BETA + BFAC)` is rejected; Q outside the valid Karman-Tsien range is
+rejected.
+
+The Q sign is not part of Cp. It is defined by an explicit sampling grid,
+`InverseCpSampleLocation`, derived from an initialized inverse current-Q
+distribution: `positive` before the stagnation point, `stagnation` at it
+(`Q = 0`), `negative` after it. The sign is never inferred from Cp or from the
+geometric leading edge, and a point on the lower side that lies ahead of the
+stagnation point is still `positive`. `validateInverseCpSamplingGrid` requires
+finite strictly increasing SSPEC and `x/c` in `[0,1]`, exactly one stagnation
+location and the positive/stagnation/negative pattern; it returns the owning
+`InverseCpStagnationAnchor`.
+
+`validateInverseCpTarget` requires both sides, at least two points per side,
+finite values, `x/c` in `[0,1]`, strictly increasing `x/c` per side, full `[0,1]`
+coverage per side (endpoints exactly `0` and `1`), and Cp not above the
+stagnation Cp. Upper and lower may use different `x/c` grids.
+
+`inverseCpTargetToQ` evaluates each side's Cp at the sample `x/c` with the
+canonical `splind`/`seval` neutral spline, converts to `|Q|`, applies the
+sampling-grid sign and returns an owning `InverseTargetDistribution` on the
+given `SSPEC` stations. It does not extrapolate, mutate a workspace, apply a
+MDES/QDES target or execute. `inverseQToCpTarget` is the reverse projection:
+each distribution point must correspond index-wise to the sampling grid (same
+`SSPEC`), Cp is produced by CPCALC and each side is sorted by ascending `x/c`.
+It performs no GUI `-Cp` negation.
+
+Implemented error codes:
+
+```text
+inverseCp.invalidTarget
+inverseCp.missingSide
+inverseCp.tooFewPoints
+inverseCp.nonMonotonic
+inverseCp.nonFiniteCp
+inverseCp.cpOutOfRange
+inverseCp.invalidMach
+inverseCp.invalidSamplingGrid
+inverseCp.stagnationAmbiguous
+inverseCp.incompleteCoverage
+inverseCp.interpolationFailed
+inverseCp.capacityExceeded
+inverseCp.numericalFailure
+```
+
+All conversions are pure: inputs are unchanged, all returned data is owned by
+the caller, and there is no file, console, environment or Qt dependency. The
+public capacity is `maxInverseCpPoints = 2500`, mirroring the canonical spline
+capacity. Workspace adapters that build the sampling grid from a Full or Mixed
+Inverse workspace, QDES segment selection, analysis/host integration, file
+import and any Cp GUI are later slices. Analysis busy/convergence/viscous/
+geometry-mismatch warnings are host concerns and are not part of this
+conversion.
 
 ## Inverse-design data models
 
