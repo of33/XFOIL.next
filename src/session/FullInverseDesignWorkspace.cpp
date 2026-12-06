@@ -47,6 +47,7 @@
 #include "xfoil/core/inverse/InverseState.h"
 #include "xfoil/core/inverse/QSpecKernels.h"
 #include "xfoil/core/math/Spline.h"
+#include "xfoil/session/InverseCpSampling.h"
 #include "xfoil/session/SessionOps.h"
 #include "xfoil/session/SessionState.h"
 
@@ -130,6 +131,121 @@ InverseTargetDistribution currentDesignDistribution(
     const session::SessionComposition& session) {
   const auto& inv = session.inverse;
   return distributionFromGrid(inv.shared.sspec, inv.shared.qgamm);
+}
+
+InverseTargetDistribution distributionOnGrid(
+    const std::vector<InverseCpSampleLocation>& grid,
+    const std::vector<double>& q) {
+  InverseTargetDistribution distribution;
+  const std::size_t count = std::min(grid.size(), q.size());
+  distribution.points.reserve(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    distribution.points.push_back(
+        InverseTargetPoint{grid[i].normalizedArcLength, q[i]});
+  }
+  return distribution;
+}
+
+// Resamples a signed Q distribution onto the Cp sampling grid with the
+// canonical SPLIND/SPLINA + SEVAL path. forceStagnationZero sets the single
+// stagnation sample to Q = 0 (the current-Q stagnation contract); target
+// distributions are resampled faithfully.
+Result<std::vector<double>> resampleQToCpGrid(
+    const std::vector<double>& q, const std::vector<double>& s,
+    const std::vector<InverseCpSampleLocation>& grid,
+    bool forceStagnationZero) {
+  if (q.size() != s.size() || q.size() < 2) {
+    return Result<std::vector<double>>::fail(
+        makeError(ErrorCategory::invalidState, "fullInverse.notInitialized",
+                  "The Q distribution is not initialized"));
+  }
+  std::vector<double> coefficients(q.size(), 0.0);
+  try {
+    if (q.size() <= core::splineWorkspaceCapacity) {
+      core::math::splind(q, s, coefficients, -999.0, -999.0);
+    } else {
+      core::math::splina(q, s, coefficients);
+    }
+  } catch (const std::exception&) {
+    return Result<std::vector<double>>::fail(
+        makeError(ErrorCategory::numericalFailure,
+                  "fullInverse.cpSamplingFailed",
+                  "The Q resampling spline failed"));
+  } catch (...) {
+    return Result<std::vector<double>>::fail(
+        makeError(ErrorCategory::numericalFailure,
+                  "fullInverse.cpSamplingFailed",
+                  "The Q resampling spline failed"));
+  }
+
+  std::vector<double> values;
+  values.reserve(grid.size());
+  for (const InverseCpSampleLocation& sample : grid) {
+    double value = 0.0;
+    if (forceStagnationZero && sample.qSign == InverseQSign::stagnation) {
+      value = 0.0;
+    } else {
+      try {
+        value = core::math::seval(sample.normalizedArcLength, q, coefficients,
+                                  s);
+      } catch (const std::exception&) {
+        return Result<std::vector<double>>::fail(
+            makeError(ErrorCategory::numericalFailure,
+                      "fullInverse.cpSamplingFailed",
+                      "The Q resampling evaluation failed"));
+      } catch (...) {
+        return Result<std::vector<double>>::fail(
+            makeError(ErrorCategory::numericalFailure,
+                      "fullInverse.cpSamplingFailed",
+                      "The Q resampling evaluation failed"));
+      }
+      if (!std::isfinite(value)) {
+        return Result<std::vector<double>>::fail(
+            makeError(ErrorCategory::numericalFailure,
+                      "fullInverse.cpSamplingFailed",
+                      "The resampled Q is not finite"));
+      }
+    }
+    values.push_back(value);
+  }
+  return Result<std::vector<double>>::ok(std::move(values));
+}
+
+// The MDES sampling grid carries one shared geometric leading-edge node
+// (SSPLE, x/c = 0) on the stagnation side. A full-profile Cp target is two
+// separate side curves, so the same leading-edge Cp is presented at x/c = 0
+// on the other side as well. This is a documented shared endpoint, not a
+// silent duplicate of a stagnation point.
+Result<void> addSharedLeadingEdgePoint(InverseCpTarget& target) {
+  const bool upperHas =
+      !target.upper.empty() && target.upper.front().xOverChord == 0.0;
+  const bool lowerHas =
+      !target.lower.empty() && target.lower.front().xOverChord == 0.0;
+  if (!upperHas && !lowerHas) {
+    return failVoid(ErrorCategory::invalidState,
+                    "fullInverse.cpSnapshotUnavailable",
+                    "The Cp snapshot has no leading-edge point");
+  }
+  const double leadingEdgeCp = upperHas
+                                   ? target.upper.front().pressureCoefficient
+                                   : target.lower.front().pressureCoefficient;
+  const auto prepend = [leadingEdgeCp](
+                           const std::vector<InverseCpPoint>& side) {
+    std::vector<InverseCpPoint> result;
+    result.reserve(side.size() + 1);
+    result.push_back(InverseCpPoint{0.0, leadingEdgeCp});
+    for (const InverseCpPoint& point : side) {
+      result.push_back(point);
+    }
+    return result;
+  };
+  if (!upperHas) {
+    target.upper = prepend(target.upper);
+  }
+  if (!lowerHas) {
+    target.lower = prepend(target.lower);
+  }
+  return Result<void>::ok();
 }
 
 Result<void> rebuildDerivedQspec(session::SessionComposition& session) {
@@ -804,6 +920,119 @@ FullInverseDesignWorkspace::effectiveOperatingDistribution() const {
       inv.shared.iacqsp == 2 ? first.cl : first.al * 180.0 / kPi;
   effective.distribution = distributionFromGrid(first.s, first.q);
   return effective;
+}
+
+Result<FullInverseCpSnapshot> FullInverseDesignWorkspace::cpSnapshot(
+    const InverseCpConversionContext& context) const {
+  if (!impl_->hasSource) {
+    return Result<FullInverseCpSnapshot>::fail(
+        makeError(ErrorCategory::invalidState, "fullInverse.noGeometry",
+                  "No geometry has been adopted"));
+  }
+  const session::MdesCpSamplingGrid sampling =
+      session::buildMdesCpSamplingGrid(impl_->composition);
+  if (!sampling.ok) {
+    return Result<FullInverseCpSnapshot>::fail(
+        makeError(ErrorCategory::invalidState, "fullInverse.cpSamplingFailed",
+                  sampling.message));
+  }
+  const Result<InverseCpStagnationAnchor> anchor =
+      validateInverseCpSamplingGrid(sampling.samples, context);
+  if (anchor.isErr()) {
+    return Result<FullInverseCpSnapshot>::fail(anchor.error());
+  }
+
+  const auto& shared = impl_->composition.inverse.shared;
+  const Result<std::vector<double>> currentQ = resampleQToCpGrid(
+      shared.qgamm, shared.sspec, sampling.samples, true);
+  if (currentQ.isErr()) {
+    return Result<FullInverseCpSnapshot>::fail(currentQ.error());
+  }
+  const Result<InverseCpTarget> currentCp = inverseQToCpTarget(
+      distributionOnGrid(sampling.samples, currentQ.value()), sampling.samples,
+      context);
+  if (currentCp.isErr()) {
+    return Result<FullInverseCpSnapshot>::fail(currentCp.error());
+  }
+
+  InverseTargetDistribution targetDistribution;
+  if (impl_->designInputState == FullInverseDesignInputState::active) {
+    targetDistribution = impl_->designDistribution;
+  } else {
+    const std::optional<FullInverseOperatingDistribution> effective =
+        effectiveOperatingDistribution();
+    if (!effective.has_value()) {
+      return Result<FullInverseCpSnapshot>::fail(
+          makeError(ErrorCategory::invalidState,
+                    "fullInverse.cpSnapshotUnavailable",
+                    "The effective operating distribution is not available"));
+    }
+    targetDistribution = effective->distribution;
+  }
+  std::vector<double> targetS;
+  std::vector<double> targetQ;
+  targetS.reserve(targetDistribution.points.size());
+  targetQ.reserve(targetDistribution.points.size());
+  for (const InverseTargetPoint& point : targetDistribution.points) {
+    targetS.push_back(point.normalizedArcLength);
+    targetQ.push_back(point.incompressibleVelocityRatio);
+  }
+  const Result<std::vector<double>> targetOnGrid =
+      resampleQToCpGrid(targetQ, targetS, sampling.samples, false);
+  if (targetOnGrid.isErr()) {
+    return Result<FullInverseCpSnapshot>::fail(targetOnGrid.error());
+  }
+  const Result<InverseCpTarget> targetCp = inverseQToCpTarget(
+      distributionOnGrid(sampling.samples, targetOnGrid.value()),
+      sampling.samples, context);
+  if (targetCp.isErr()) {
+    return Result<FullInverseCpSnapshot>::fail(targetCp.error());
+  }
+
+  FullInverseCpSnapshot snapshot;
+  snapshot.current = currentCp.value();
+  snapshot.effectiveTarget = targetCp.value();
+  snapshot.stagnation = anchor.value();
+  snapshot.designInputState = impl_->designInputState;
+  const Result<void> currentEdge = addSharedLeadingEdgePoint(snapshot.current);
+  if (currentEdge.isErr()) {
+    return Result<FullInverseCpSnapshot>::fail(currentEdge.error());
+  }
+  const Result<void> targetEdge =
+      addSharedLeadingEdgePoint(snapshot.effectiveTarget);
+  if (targetEdge.isErr()) {
+    return Result<FullInverseCpSnapshot>::fail(targetEdge.error());
+  }
+  return Result<FullInverseCpSnapshot>::ok(std::move(snapshot));
+}
+
+Result<void> FullInverseDesignWorkspace::setCpDesignTarget(
+    const InverseCpTarget& target,
+    const InverseCpConversionContext& context) {
+  if (!impl_->hasSource) {
+    return failVoid(ErrorCategory::invalidState, "fullInverse.noGeometry",
+                    "No geometry has been adopted");
+  }
+  const session::MdesCpSamplingGrid sampling =
+      session::buildMdesCpSamplingGrid(impl_->composition);
+  if (!sampling.ok) {
+    return failVoid(ErrorCategory::invalidState,
+                    "fullInverse.cpSamplingFailed", sampling.message);
+  }
+  const Result<InverseTargetDistribution> converted =
+      inverseCpTargetToQ(target, sampling.samples, context);
+  if (converted.isErr()) {
+    return Result<void>::fail(converted.error());
+  }
+  FullInverseDesignDefinition definition = designDefinition();
+  if (definition.operatingValues.empty() ||
+      definition.operatingValues.size() > maxFullInverseOperatingValues) {
+    return failVoid(ErrorCategory::invalidState,
+                    "fullInverse.invalidDefinition",
+                    "No valid operating specification is available");
+  }
+  definition.designDistribution = converted.value();
+  return setDesignDefinition(definition);
 }
 
 Result<void> FullInverseDesignWorkspace::setOperatingSpecification(

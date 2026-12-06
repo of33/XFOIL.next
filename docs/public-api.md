@@ -1154,6 +1154,58 @@ first operating value, recompiles CN, regenerates all derived columns, sets the
 input state to `active` and invalidates the result. It is never automatic and
 may introduce the documented small QSPCIR-to-CNCALC roundtrip difference.
 
+### Full-profile Cp snapshot and target
+
+Owning snapshot value and the two Cp-adapter methods:
+
+```cpp
+struct xfoil::FullInverseCpSnapshot {
+  xfoil::InverseCpTarget current;
+  xfoil::InverseCpTarget effectiveTarget;
+  xfoil::InverseCpStagnationAnchor stagnation;
+  xfoil::FullInverseDesignInputState designInputState;
+};
+
+xfoil::Result<xfoil::FullInverseCpSnapshot> cpSnapshot(
+    const xfoil::InverseCpConversionContext& context) const;
+
+xfoil::Result<void> setCpDesignTarget(
+    const xfoil::InverseCpTarget& target,
+    const xfoil::InverseCpConversionContext& context);
+```
+
+`cpSnapshot` builds the canonical MDES Cp sampling grid from the captured
+current Q (`QGAMM` on `SSPEC`), the chord-projected `XSPOC` and the geometric
+leading-edge arc `SSPLE`. The single stagnation point comes from the canonical
+`STFIND` sign change; if it lies between grid points it is inserted with its
+geometry-projected `x/c`. The shared geometric leading-edge node (`SSPLE`,
+`x/c = 0`) is inserted and presented at `x/c = 0` on both side curves; the
+contour TE endpoints are represented at `x/c = 1`. `current` is the Cp of the
+captured current Q. `effectiveTarget` is the Cp of the active design
+distribution or, while the input is `supersededByCompiledState`, of the
+effective operating column. Both are compressible CPCALC-domain Cp curves with
+separate ascending upper/lower sides. The snapshot is read-only with respect to
+dirty, result, CN and mapping state, owns all data and uses the explicit Mach
+context.
+
+`setCpDesignTarget` validates the workspace and the Cp target, converts it to
+signed incompressible Q on the canonical sampling grid with the INV-Cp1
+contract, preserves the current operating kind and one to five operating
+values, and compiles through the same atomic path as `setDesignDefinition`. On
+success the design input state is `active`, the result and diagnostics are
+invalidated, the derived/effective columns are regenerated and dirty is
+re-evaluated. It does not execute, transfer geometry, edit a GUI draft or touch
+file state. The target must reach the stagnation Cp at the canonical anchor
+(INV-Cp1); a mismatch or an invalid target is atomic. The existing Q-based
+`useEffectiveOperatingDistributionAsDesign` remains the only explicit
+derived-to-design adoption; there is no automatic Cp-to-design path.
+
+The adapter reuses the `inverseCp.*` errors and adds
+`fullInverse.cpSamplingFailed` and `fullInverse.cpSnapshotUnavailable` for the
+MDES grid/snapshot construction. Analysis busy/convergence/viscous/geometry
+warnings, file import, GUI drafts and host transfers are not part of this
+adapter.
+
 The remaining operations are atomic:
 
 ```cpp

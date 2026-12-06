@@ -51,6 +51,15 @@ TEST(unit, FullInverseDesignWorkspaceHeaderIsSelfSufficient) {
   CHECK(workspace.diagnostics().status ==
         xfoil::InverseConvergenceStatus::notRun);
   CHECK(workspace.resetDesignDistributionToCurrent().isErr());
+
+  xfoil::FullInverseCpSnapshot cpSnapshot;
+  CHECK(cpSnapshot.current.upper.empty());
+  CHECK(cpSnapshot.current.lower.empty());
+  CHECK(cpSnapshot.effectiveTarget.upper.empty());
+  xfoil::InverseCpConversionContext cpContext;
+  CHECK(workspace.cpSnapshot(cpContext).isErr());
+  xfoil::InverseCpTarget cpTarget;
+  CHECK(workspace.setCpDesignTarget(cpTarget, cpContext).isErr());
 }
 
 // End: tests/core/FullInverseDesignWorkspaceHeaderProbe.cpp

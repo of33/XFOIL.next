@@ -137,6 +137,7 @@ SESSION_SRCS := \
 	src/session/Analyze.cpp \
 	src/session/CamberDesignConversion.cpp \
 	src/session/InverseCpConversion.cpp \
+	src/session/InverseCpSampling.cpp \
 	src/session/CamberDesignWorkspace.cpp \
 	src/session/FullInverseDesignWorkspace.cpp \
 	src/session/MixedInverseDesignWorkspace.cpp \
@@ -445,6 +446,7 @@ TEST_SRCS := \
 	tests/unit/ProductInfoTests.cpp \
 	tests/unit/CamberDesignConversionTests.cpp \
 	tests/unit/InverseCpConversionTests.cpp \
+	tests/unit/FullInverseCpAdapterTests.cpp \
 	tests/unit/CamberDesignWorkspaceTests.cpp \
 	tests/unit/GeometryDesignWorkspaceTests.cpp \
 	tests/unit/LicenseHeaderGateTests.cpp \

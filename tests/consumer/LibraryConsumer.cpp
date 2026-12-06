@@ -391,6 +391,20 @@ int main() {
         inverse.coefficientSpectrum().isErr()) {
       return 1;
     }
+    xfoil::InverseCpConversionContext cpContext;
+    cpContext.machNumber = 0.0;
+    const xfoil::Result<xfoil::FullInverseCpSnapshot> cpSnapshot =
+        inverse.cpSnapshot(cpContext);
+    if (cpSnapshot.isErr() ||
+        cpSnapshot.value().current.upper.size() < 2 ||
+        cpSnapshot.value().effectiveTarget.lower.empty()) {
+      return 1;
+    }
+    if (inverse
+            .setCpDesignTarget(cpSnapshot.value().current, cpContext)
+            .isErr()) {
+      return 1;
+    }
     const auto executed = inverse.execute();
     if (executed.isErr() || executed.value().geometry.pointCount() < 2 ||
         !inverse.hasResult() || !inverse.isDirty()) {

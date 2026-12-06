@@ -44,6 +44,7 @@
 #include <vector>
 
 #include "xfoil/Export.h"
+#include "xfoil/InverseCpConversion.h"
 #include "xfoil/InverseDesignData.h"
 #include "xfoil/Result.h"
 #include "xfoil/SessionOptions.h"
@@ -70,6 +71,22 @@ struct FullInverseCoefficientRow {
   double cnImag{};
   double piqReal{};
   double piqImag{};
+};
+
+// Owning Cp view of an initialized Full Inverse (MDES) workspace. current is
+// the Cp of the captured current Q; effectiveTarget is the Cp of the
+// effective target distribution (the active design Q, or the effective
+// operating column while the design input is superseded). Both are
+// compressible CPCALC-domain Cp curves with separate ascending upper/lower
+// sides. stagnation is the canonical current-Q stagnation anchor. The value
+// is computed for an explicit Mach context, owns all data and carries no
+// circle/spline/panel reference, result, GUI or draft state.
+struct FullInverseCpSnapshot {
+  InverseCpTarget current;
+  InverseCpTarget effectiveTarget;
+  InverseCpStagnationAnchor stagnation;
+  FullInverseDesignInputState designInputState{
+      FullInverseDesignInputState::active};
 };
 
 class XFOIL_API FullInverseDesignWorkspace {
@@ -135,6 +152,26 @@ class XFOIL_API FullInverseDesignWorkspace {
   [[nodiscard]]
   std::optional<FullInverseOperatingDistribution>
   effectiveOperatingDistribution() const;
+
+  // Owning Cp view of the current Q and the effective target for an explicit
+  // Mach context. Read-only; it changes no dirty, result, CN or mapping state.
+  // The internal sampling grid is built from the canonical SSPEC/XSPOC/current
+  // Q/stagnation state; the shared geometric leading-edge node is represented
+  // at x/c = 0 on both side curves.
+  [[nodiscard]]
+  Result<FullInverseCpSnapshot> cpSnapshot(
+      const InverseCpConversionContext& context) const;
+
+  // Sets a complete full-profile Cp target as the canonical design Q. The
+  // current MDES sampling grid supplies SSPEC, x/c and the signed-Q sign
+  // contract; the target is converted with the INV-Cp1 Cp -> Q contract and
+  // compiled through the same atomic path as setDesignDefinition(). The
+  // existing operating kind and values are preserved. It does not execute,
+  // transfer or touch GUI/file state.
+  [[nodiscard]]
+  Result<void> setCpDesignTarget(
+      const InverseCpTarget& target,
+      const InverseCpConversionContext& context);
 
   // Operating-only update: re-runs QSPCIR from the existing compiled CN state.
   // The design distribution, CN/PIQ, mapping and existing result are unchanged.
