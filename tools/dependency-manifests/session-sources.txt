@@ -13,6 +13,7 @@ include/xfoil/session/SessionProjections.h
 src/session/Analyze.cpp
 src/session/CamberDesignConversion.cpp
 src/session/InverseCpConversion.cpp
+src/session/InverseCpDraft.cpp
 include/xfoil/session/InverseCpSampling.h
 src/session/InverseCpSampling.cpp
 src/session/CamberDesignWorkspace.cpp

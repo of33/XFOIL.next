@@ -84,8 +84,8 @@ double stagnationPressureCoefficient(const KarmanTsien& kt) {
   return 1.0 / (kt.beta + kt.bfac);
 }
 
-Result<void> validateCpSide(const std::vector<InverseCpPoint>& side,
-                            double cpStagnation) {
+Result<void> validateCpSideStructure(
+    const std::vector<InverseCpPoint>& side) {
   if (side.empty()) {
     return failVoid(ErrorCategory::invalidArgument, "inverseCp.missingSide",
                     "A Cp target side is missing");
@@ -110,11 +110,6 @@ Result<void> validateCpSide(const std::vector<InverseCpPoint>& side,
                       "inverseCp.invalidTarget",
                       "Cp target x/c must be in [0,1]");
     }
-    if (point.pressureCoefficient > cpStagnation) {
-      return failVoid(ErrorCategory::invalidArgument,
-                      "inverseCp.cpOutOfRange",
-                      "Cp exceeds the stagnation Cp for this Mach number");
-    }
     if (index > 0 && !(point.xOverChord > side[index - 1].xOverChord)) {
       return failVoid(ErrorCategory::invalidArgument,
                       "inverseCp.nonMonotonic",
@@ -125,6 +120,22 @@ Result<void> validateCpSide(const std::vector<InverseCpPoint>& side,
     return failVoid(ErrorCategory::invalidArgument,
                     "inverseCp.incompleteCoverage",
                     "Cp target side must span x/c from 0 to 1");
+  }
+  return Result<void>::ok();
+}
+
+Result<void> validateCpSide(const std::vector<InverseCpPoint>& side,
+                            double cpStagnation) {
+  const Result<void> structure = validateCpSideStructure(side);
+  if (structure.isErr()) {
+    return structure;
+  }
+  for (const InverseCpPoint& point : side) {
+    if (point.pressureCoefficient > cpStagnation) {
+      return failVoid(ErrorCategory::invalidArgument,
+                      "inverseCp.cpOutOfRange",
+                      "Cp exceeds the stagnation Cp for this Mach number");
+    }
   }
   return Result<void>::ok();
 }
@@ -286,6 +297,15 @@ Result<void> validateInverseCpTarget(
     return upper;
   }
   return validateCpSide(target.lower, cpStagnation);
+}
+
+Result<void> validateInverseCpTargetStructure(
+    const InverseCpTarget& target) {
+  const Result<void> upper = validateCpSideStructure(target.upper);
+  if (upper.isErr()) {
+    return upper;
+  }
+  return validateCpSideStructure(target.lower);
 }
 
 Result<InverseCpStagnationAnchor> validateInverseCpSamplingGrid(

@@ -190,6 +190,14 @@ XFOIL_API Result<std::vector<double>> resampleInverseCpTargetCp(
     std::span<const InverseCpSampleLocation> samplingGrid,
     const InverseCpConversionContext& context);
 
+// Structural target validation without a Mach/stagnation context: both sides
+// present, at least two points per side, finite values, x/c in [0,1],
+// strictly increasing per side and spanning x/c 0..1. No
+// Cp <= stagnation-Cp bound is applied. Pure; no workspace mutation.
+[[nodiscard]]
+XFOIL_API Result<void> validateInverseCpTargetStructure(
+    const InverseCpTarget& target);
+
 // Pure signed Q distribution -> owning upper/lower Cp target. Each
 // distribution point corresponds index-wise to the sampling grid (same SSPEC
 // values). Cp is produced by CPCALC and x/c taken from the sampling

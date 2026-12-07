@@ -37,6 +37,7 @@ xfoil/QuestionableInputPolicy.h   shared TSET confirmation policy value
 xfoil/CamberDesignWorkspace.h     owning Camber Design workspace and staging
 xfoil/CamberDesignConversion.h    Analysis surface Cp to loading draft
 xfoil/InverseCpConversion.h       inverse Cp target and Cp<->Q conversion
+xfoil/InverseCpDraft.h            pure full-profile and selected-region Cp drafts
 xfoil/InverseDesignData.h         owning shared inverse-design data values
 xfoil/FullInverseDesignWorkspace.h owning Full Inverse (MDES) workspace
 xfoil/MixedInverseDesignWorkspace.h owning Mixed Inverse (QDES) workspace
@@ -712,6 +713,8 @@ xfoil::Result<double> xfoil::pressureCoefficientFromIncompressibleQ(
 xfoil::Result<void> xfoil::validateInverseCpTarget(
     const xfoil::InverseCpTarget& target,
     const xfoil::InverseCpConversionContext& context);
+xfoil::Result<void> xfoil::validateInverseCpTargetStructure(
+    const xfoil::InverseCpTarget& target);
 xfoil::Result<xfoil::InverseCpStagnationAnchor>
 xfoil::validateInverseCpSamplingGrid(
     std::span<const xfoil::InverseCpSampleLocation> samplingGrid,
@@ -824,6 +827,112 @@ adapters that build the sampling grid from a Full or Mixed Inverse workspace,
 QDES segment selection, analysis/host integration, file import and any Cp GUI
 are later slices. Analysis busy/convergence/viscous/geometry-mismatch warnings
 are host concerns and are not part of this conversion.
+
+## `xfoil::InverseCpDraft`
+
+Header:
+
+```cpp
+#include "xfoil/InverseCpDraft.h"
+```
+
+Public values and functions:
+
+```cpp
+struct xfoil::InverseCpCurveDraft {
+  std::vector<xfoil::InverseCpPoint> controlPoints;
+};
+
+struct xfoil::FullProfileInverseCpDraft {
+  xfoil::InverseCpCurveDraft upper;
+  xfoil::InverseCpCurveDraft lower;
+};
+
+struct xfoil::InverseCpDeltaPoint {
+  double xOverChord{};
+  double deltaPressureCoefficient{};
+};
+
+struct xfoil::SelectedRegionInverseCpDraft {
+  xfoil::InverseCpSide side{xfoil::InverseCpSide::upper};
+  double startXOverChord{};
+  double endXOverChord{};
+  std::vector<xfoil::InverseCpDeltaPoint> controlPoints;
+};
+
+xfoil::Result<xfoil::InverseCpTarget> xfoil::evaluateFullProfileCpDraft(
+    const xfoil::FullProfileInverseCpDraft& draft,
+    std::span<const double> upperEvaluationGrid,
+    std::span<const double> lowerEvaluationGrid);
+
+xfoil::Result<xfoil::InverseCpTarget> xfoil::applySelectedRegionCpDraft(
+    const xfoil::InverseCpTarget& source,
+    const xfoil::SelectedRegionInverseCpDraft& draft,
+    std::span<const double> upperEvaluationGrid,
+    std::span<const double> lowerEvaluationGrid);
+```
+
+Drafts are owning, pure value types. They carry control points but no Mach
+number, workspace/session reference, GUI selection, stagnation knowledge,
+origin information or spline state. Upper and lower sides are independent.
+Control points are the actual interpolated curve points; the library never
+reduces, generates, clamps or otherwise changes them. The later GUI decides
+which existing Cp points it offers as initial control points.
+
+A full-profile control-point curve requires at least two points, finite
+`x/c` and Cp, `x/c` in `[0,1]`, strictly increasing `x/c`, and explicit
+`x/c = 0` and `x/c = 1` endpoints. The evaluation grids are explicit; there is
+no hidden standard resolution and no sampling on an MDES/QDES grid in this
+contract. Each grid requires at least two points, finite values, `[0,1]`,
+strictly increasing values, explicit `0` and `1` endpoints and at most
+`maxInverseCpSamplingPoints = 2500` points. Upper and lower may use different
+grids. Evaluation uses the canonical neutral `SPLIND`/`SEVAL` path with the
+`-999.0` end conditions; control points are interpolated exactly and there is
+no extrapolation. The draft path never uses the non-interpolating `SPLINA`
+fallback: more than `inverseCpSplineBoundary = 2500` control points fail with
+`inverseCp.capacityExceeded`. The result is owning and no workspace is
+touched.
+
+The full-profile draft has no Mach context and therefore no stagnation-Cp
+knowledge. It never inserts, moves or clamps a stagnation Cp; a formally
+smooth draft can still be rejected later by `setCpDesignTarget` with
+`inverseCp.stagnationMismatch`.
+
+A selected-region draft applies
+
+```text
+Cp_target(x) = Cp_source(x) + ΔCp(x)   inside [start,end]
+Cp_target(x) = Cp_source(x)            outside
+```
+
+on exactly one side. `start`/`end` may be given in either order and are
+canonicalized to min/max; they must be finite, in `[0,1]` and distinct. The
+ΔCp control points must lie inside the closed region, be strictly increasing,
+include the two boundary points exactly, and carry ΔCp = 0 at both boundaries.
+The ΔCp spline uses the canonical `SPLIND`/`SEVAL` path with explicitly
+specified zero first derivatives at both boundaries, so the additive change
+attaches value- and slope-continuously (C1). C2 at the boundary is not part of
+the public contract. Outside the region the evaluated source Cp is preserved
+exactly; the other side is the evaluated source Cp. The function performs no Q
+conversion, no QDES segment mapping and no workspace mutation. The source must
+be a structurally valid full Cp target; the source is not checked against a
+Mach-dependent stagnation Cp.
+
+Chaining is explicit: a full-profile draft evaluated with
+`evaluateFullProfileCpDraft` can be passed to
+`FullInverseDesignWorkspace::setCpDesignTarget`; a selected-region draft
+evaluated with `applySelectedRegionCpDraft` can be passed to
+`MixedInverseDesignWorkspace::setCpTargetRegion`. Neither chain executes a
+design automatically, transfers geometry, edits a GUI draft, reads a file or
+uses a Qt type.
+
+Implemented draft error codes are `inverseCp.tooFewControlPoints`,
+`inverseCp.invalidControlPoints`, `inverseCp.invalidRegion`,
+`inverseCp.endpointConstraint`, `inverseCp.invalidEvaluationGrid` and
+`inverseCp.splineFailed`, plus the reused `inverseCp.missingSide`,
+`inverseCp.nonFiniteCp`, `inverseCp.nonMonotonic`,
+`inverseCp.incompleteCoverage`, `inverseCp.capacityExceeded` and
+`inverseCp.numericalFailure`.
 
 ## Inverse-design data models
 

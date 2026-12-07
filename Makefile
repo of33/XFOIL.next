@@ -137,6 +137,7 @@ SESSION_SRCS := \
 	src/session/Analyze.cpp \
 	src/session/CamberDesignConversion.cpp \
 	src/session/InverseCpConversion.cpp \
+	src/session/InverseCpDraft.cpp \
 	src/session/InverseCpSampling.cpp \
 	src/session/CamberDesignWorkspace.cpp \
 	src/session/FullInverseDesignWorkspace.cpp \
@@ -353,6 +354,7 @@ CORE_TEST_SRCS := \
 	tests/core/XFoilSessionHeaderProbe.cpp \
 	tests/core/CamberDesignConversionHeaderProbe.cpp \
 	tests/core/InverseCpConversionHeaderProbe.cpp \
+	tests/core/InverseCpDraftHeaderProbe.cpp \
 	tests/core/CamberDesignWorkspaceHeaderProbe.cpp \
 	tests/core/GeometryDesignWorkspaceHeaderProbe.cpp \
 	tests/core/InverseDesignDataHeaderProbe.cpp \
@@ -446,6 +448,8 @@ TEST_SRCS := \
 	tests/unit/ProductInfoTests.cpp \
 	tests/unit/CamberDesignConversionTests.cpp \
 	tests/unit/InverseCpConversionTests.cpp \
+	tests/unit/InverseCpDraftTests.cpp \
+	tests/unit/InverseCpDraftAdapterTests.cpp \
 	tests/unit/FullInverseCpAdapterTests.cpp \
 	tests/unit/MixedInverseCpAdapterTests.cpp \
 	tests/unit/CamberDesignWorkspaceTests.cpp \
