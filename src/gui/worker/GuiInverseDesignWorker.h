@@ -29,6 +29,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include <QMetaType>
@@ -48,6 +49,7 @@ struct InverseWorkerSetup {
   geometry::AirfoilGeometry geometry;
   PanelingOptions paneling;
   double mixedInverseAlphaDegrees{};
+  double cpConversionMachNumber{};
 };
 
 // Owning presentation state for both independent inverse workspaces.
@@ -63,6 +65,8 @@ struct InverseWorkerSnapshot {
   bool fullHasSegment{false};
   FullInverseDiagnostics fullDiagnostics;
   bool fullDirty{false};
+  FullInverseDesignInputState fullInputState{
+      FullInverseDesignInputState::active};
 
   geometry::AirfoilGeometry mixedSource;
   geometry::AirfoilGeometry mixedWorking;
@@ -76,6 +80,11 @@ struct InverseWorkerSnapshot {
   bool mixedSlopeMatching{false};
   bool mixedEndpointCurvature{false};
   bool mixedDirty{false};
+
+  double cpMachNumber{};
+  std::optional<FullInverseCpSnapshot> fullCpSnapshot;
+  std::optional<MixedInverseCpSnapshot> mixedCpSnapshot;
+  std::string cpSnapshotError;
 };
 
 struct InverseJobProgress {
@@ -96,7 +105,7 @@ class GuiInverseDesignWorker : public QObject {
   [[nodiscard]]
   Result<InverseWorkerSnapshot> adoptSetup(InverseWorkerSetup setup);
   [[nodiscard]]
-  Result<InverseWorkerSnapshot> snapshot() const;
+  Result<InverseWorkerSnapshot> snapshot();
   [[nodiscard]]
   Result<InverseWorkerSnapshot> resetMode(int mode);
 
@@ -173,6 +182,9 @@ class GuiInverseDesignWorker : public QObject {
   bool jobActive_{false};
   bool mixedSlopeMatching_{false};
   bool mixedEndpointCurvature_{false};
+  double cpMachNumber_{};
+  std::optional<FullInverseCpSnapshot> lastFullCpSnapshot_;
+  std::optional<MixedInverseCpSnapshot> lastMixedCpSnapshot_;
 };
 
 }  // namespace xfoil::gui

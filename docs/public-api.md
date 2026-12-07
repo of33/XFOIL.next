@@ -2574,20 +2574,28 @@ xfoil::gui::InverseDesignWorkflowSetup setup;
 setup.geometry = std::move(geometry);
 setup.paneling = options;
 setup.mixedInverseAlphaDegrees = 4.0;
+setup.cpConversionMachNumber = 0.3;  // explicit Cp conversion Mach
 auto adopted = inverse.applySetup(std::move(setup));
 if (adopted.isErr()) { /* adopted.error() */ }
 ```
 
 `InverseDesignWorkflowSetup` is an owning host value with the source
-`geometry`, `PanelingOptions` and the Mixed Inverse angle of attack in
-degrees. `applySetup()` adopts the setup atomically in one Full Inverse
-`Workspace` and one Mixed Inverse `Workspace`; if either adoption fails, the
-previous setup and all workspace state remain unchanged. The two workspaces
-are independent: a mode switch only changes the visible page, and never
-transfers a target, resets a workspace, changes a dirty state or prompts.
+`geometry`, `PanelingOptions`, the Mixed Inverse angle of attack in degrees and
+the explicit Cp conversion Mach number. The Mach number is supplied by the
+host, must be finite and inside the `InverseCpConversionContext` domain; it is
+not inferred from an analysis configuration and has no hidden default.
+`applySetup()` adopts the geometry, paneling, Mixed alpha and Cp context
+atomically in one Full Inverse `Workspace` and one Mixed Inverse `Workspace`;
+if either adoption or the Mach validation fails, the previous setup, Mach
+context and all workspace state remain unchanged.
 
-`InverseDesignMode` is `fullInverse` or `mixedInverse`; Full Inverse is the
-initial mode. `currentMode()` and `setCurrentMode()` select the active page.
+The visible mode names are `Full cp-Distribution` and `Selected cp-Region`
+(tooltips `Full cp-Distribution — MDES` and `Selected cp-Region — QDES`). The
+internal `InverseDesignMode` values, `fullInverse`/`mixedInverse`, and the
+public workspace names are unchanged. Full mode is the initial mode. A mode
+switch only changes the visible page and never transfers a target, resets a
+workspace, changes a dirty state, prompts or starts a job.
+`currentMode()` and `setCurrentMode()` select the active page.
 `hasGeometry()` reports a committed setup. `fullInverseDirty()`,
 `mixedInverseDirty()` and `isDirty()` expose the active mode's dirty state.
 `activeOutputGeometry()` returns the active Full result geometry when one
@@ -2597,23 +2605,59 @@ adopted source. `setShowSourceAirfoil()` and `showSourceAirfoil()` control only
 the view-only source overlay and never change a workspace, dirty state or
 target.
 
-The widget has no worker thread, session, file I/O, cancel/progress control,
-operation form or MainWindow tab. It presents two compact read-only mode pages
-with a shared layout: a workspace header (airfoil, centered point count and
-state, `Reset to source`, source overlay and the same Proportional / Maximum Y
-scale view option as Geometry Design), the source/working geometry on the
-left, and on the right the Q distribution above the
-`Target Q - Current Q` difference. The Q axes use
-normalized arc length `S/S(N)` and the incompressible target/current `Q`;
-they never present `Cp`, `Delta Cp`, `V/Vinf` or `1 - SSPEC`. Current is the
-blue curve and target the orange curve. The difference curve is drawn only
-when the target and current grids match exactly; otherwise the view reports
-`Target and current grids differ` and draws no difference. An optional Mixed
-Inverse target segment appears as a subtle zone in the Q and difference plots
-only. Empty states are `No airfoil loaded`, `No inverse data` and
-`No inverse result`. The two right-hand plots share only their x range; pan,
-wheel zoom, right-click fit and Ctrl+right-click support-point markers use the
-shared plot interaction contract.
+The widget owns one private `QThread` and one internal
+`GuiInverseDesignWorker`; that worker alone owns the canonical workspaces and
+publishes owning snapshots with the current/target Q, the Full/Mixed Cp
+snapshots and the explicit Cp Mach number. The layout keeps Geometry
+permanently on the left (about 46%) and puts a result-tab area on the right
+(about 54%): `Cp Design` is the default tab and `Expert Q` is inactive by
+default. No action switches the result tab automatically. `Cp Design` contains
+a vertical splitter with `Current / Target Cp` above `Cp Difference` (about
+67/33); `Expert Q` retains the existing `Current / Target Q` and
+`Target Q - Current Q` plots, the Full input status, the effective operating
+controls, the coefficient spectrum and the diagnostics.
+
+#### Cp Design and Expert Q
+
+The primary Cp plot shows four curves with `x/c` on the x axis and `-Cp` on
+the visible y axis: current upper/lower and target upper/lower. Upper and
+lower keep the existing Analysis colours; current is solid and target is
+dashed and slightly emphasized. The product Cp values are not negated
+internally: only the visible main-plot y axis displays `-Cp`. There is no
+artificial upper/lower connection, no trailing-edge closure and no large
+QCustomPlot legend; the panel header carries the compact style key.
+
+For `Full cp-Distribution` the plot uses
+`FullInverseDesignWorkspace::cpSnapshot(context)` with `current` and
+`effectiveTarget`; while the input is `active` the effective target is the
+design Cp, and while it is `supersededByCompiledState` the plot keeps showing
+the effective compiled target and displays the quiet notice
+`Compiled target differs from the last design input`. The old design-Q input
+is not presented as the currently effective Cp target. For
+`Selected cp-Region` the plot uses
+`MixedInverseDesignWorkspace::cpSnapshot(context)` with `current` and
+`target`, and the current QDES target segment is drawn as a subtle zone in
+both the current/target Cp and Cp-difference plots. The zone uses the
+canonical panel x/c values and cannot be edited from the plot.
+
+The Cp difference plot keeps the mathematical sign
+`Cp_target - Cp_current` (no negation for the `-Cp` convention) and shows
+upper and lower separately. When the current/target snapshot grids match
+exactly, the values are compared index-wise; otherwise the exact `x/c` union
+is evaluated with the canonical Cp side splines. There is no extrapolation and
+no new linear interpolation; incompatible or unavailable data shows
+`Current and target Cp grids are incompatible` or `No Cp data` and draws no
+dummy curve.
+
+The Cp views share their x range; pan, wheel zoom, right-click fit and
+Ctrl+right-click sample markers use the shared plot interaction contract.
+Empty states are `No airfoil loaded`, `No Cp data`, `No inverse data` and
+`No inverse result`. The Cp snapshots are refreshed after setup, reset, target
+changes, FILT/SYMM/PERT, QSET/SMOO, execute, restore and every relevant state
+commit; a snapshot failure keeps the last valid Cp snapshot visible and leaves
+the workspace unchanged. INV-Cp5 adds no Cp control-point editing, no
+`setCpDesignTarget` or `setCpTargetRegion` call, no draft application, no
+execute from a plot action, no host transfer and no file I/O.
 
 #### Full Inverse operations (INV-5)
 

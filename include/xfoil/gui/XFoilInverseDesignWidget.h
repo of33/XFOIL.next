@@ -53,6 +53,9 @@ struct InverseDesignWorkflowSetup {
   geometry::AirfoilGeometry geometry;
   PanelingOptions paneling;
   double mixedInverseAlphaDegrees{};
+  // Explicit Cp conversion Mach number. The host supplies it; it is not
+  // inferred from an analysis configuration or a hidden default.
+  double cpConversionMachNumber{};
 };
 
 class XFOIL_GUI_API XFoilInverseDesignWidget : public QWidget {

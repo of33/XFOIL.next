@@ -57,6 +57,7 @@
 
 #include "InverseDesignDialogs.h"
 #include "plots/GeometryDesignPlotView.h"
+#include "plots/InverseCpPlotView.h"
 #include "plots/InversePlotView.h"
 #include "worker/GuiInverseDesignWorker.h"
 
@@ -229,13 +230,24 @@ class XFoilInverseDesignWidget::Impl {
     GeometryDesignPlotView* geometryView{};
     InversePlotView* distributionView{};
     InversePlotView* differenceView{};
+    InverseCpPlotView* cpView{};
+    InverseCpPlotView* cpDifferenceView{};
+    QLabel* cpNotice{};
+    QLabel* expertInputState{};
+    QTabWidget* resultTabs{};
+    QWidget* cpDesignPage{};
+    QSplitter* cpDesignSplitter{};
     QSplitter* resultSplitter{};
     QSplitter* distributionsSplitter{};
     std::unique_ptr<InversePlotAxisLink> axisLink{};
+    std::unique_ptr<InverseCpPlotAxisLink> cpAxisLink{};
   };
 
   struct FullControls {
     QFrame* panel{};
+    QFrame* targetPanel{};
+    QFrame* mappingPanel{};
+    QFrame* refinementPanel{};
     QPushButton* editTarget{};
     QPushButton* resetTarget{};
     QCheckBox* symmetry{};
@@ -254,11 +266,15 @@ class XFoilInverseDesignWidget::Impl {
     QPushButton* spectrum{};
     QPushButton* cancel{};
     QLabel* diagnostics{};
+    QLabel* iterationNote{};
     QLabel* status{};
   };
 
   struct MixedControls {
     QFrame* panel{};
+    QFrame* targetPanel{};
+    QFrame* segmentPanel{};
+    QFrame* constraintsPanel{};
     QPushButton* editTarget{};
     QPushButton* resetTarget{};
     QPushButton* markSegment{};
@@ -291,6 +307,7 @@ class XFoilInverseDesignWidget::Impl {
   void refreshFull(bool fit);
   void refreshMixed(bool fit);
   void updateControls();
+  void updateExpertPanelVisibility();
   void updateFullMappingDefaults();
   void setStatus(const QString& text, const QString& tooltip = {});
   void reportError(const Error& error);
@@ -478,16 +495,20 @@ void XFoilInverseDesignWidget::Impl::build() {
   modeTabs_->setObjectName(QStringLiteral("inverseModeTabs"));
 
   buildPage(fullPage_, QStringLiteral("fullInverse"),
-            QStringLiteral("Q Distribution (MDES)"),
+            QStringLiteral("Current / Target Q"),
             InverseDesignMode::fullInverse);
   buildPage(mixedPage_, QStringLiteral("mixedInverse"),
-            QStringLiteral("Q Distribution (QDES)"),
+            QStringLiteral("Current / Target Q"),
             InverseDesignMode::mixedInverse);
 
   modeTabs_->addTab(fullPage_.page,
-                    QStringLiteral("Full Inverse (MDES)"));
+                    QStringLiteral("Full cp-Distribution"));
   modeTabs_->addTab(mixedPage_.page,
-                    QStringLiteral("Mixed Inverse (QDES)"));
+                    QStringLiteral("Selected cp-Region"));
+  modeTabs_->setTabToolTip(
+      0, QStringLiteral("Full cp-Distribution \u2014 MDES"));
+  modeTabs_->setTabToolTip(
+      1, QStringLiteral("Selected cp-Region \u2014 QDES"));
   modeTabs_->setCurrentIndex(0);
 
   root->addWidget(modeTabs_);
@@ -498,6 +519,7 @@ void XFoilInverseDesignWidget::Impl::build() {
                                         : InverseDesignMode::fullInverse;
                    });
   updateControls();
+  updateExpertPanelVisibility();
 }
 
 void XFoilInverseDesignWidget::Impl::buildPage(
@@ -625,8 +647,83 @@ void XFoilInverseDesignWidget::Impl::buildPage(
   geometryHeader->addWidget(page.geometryHint);
   page.resultSplitter->addWidget(geometryPanel);
 
+  page.resultTabs = new QTabWidget(page.resultSplitter);
+  page.resultTabs->setObjectName(prefix + QStringLiteral("ResultTabs"));
+  page.resultTabs->setDocumentMode(true);
+
+  page.cpDesignPage = new QWidget(page.resultTabs);
+  auto* cpDesignLayout = new QVBoxLayout(page.cpDesignPage);
+  cpDesignLayout->setContentsMargins(2, 2, 2, 2);
+  cpDesignLayout->setSpacing(2);
+
+  page.cpNotice = new QLabel(
+      QStringLiteral("Compiled target differs from the last design input"),
+      page.cpDesignPage);
+  page.cpNotice->setObjectName(prefix + QStringLiteral("CpNotice"));
+  page.cpNotice->setStyleSheet(
+      QStringLiteral("color: #7a5b00; border: 0;"));
+  QFont noticeFont = page.cpNotice->font();
+  noticeFont.setItalic(true);
+  page.cpNotice->setFont(noticeFont);
+  page.cpNotice->setVisible(false);
+  cpDesignLayout->addWidget(page.cpNotice);
+
+  page.cpDesignSplitter = new QSplitter(Qt::Vertical, page.cpDesignPage);
+  page.cpDesignSplitter->setObjectName(prefix +
+                                       QStringLiteral("CpDesignSplitter"));
+  page.cpDesignSplitter->setChildrenCollapsible(false);
+
+  page.cpView = new InverseCpPlotView(
+      InverseCpPlotView::Kind::distribution, page.cpDesignSplitter);
+  page.cpView->setObjectName(prefix + QStringLiteral("CpView"));
+  QHBoxLayout* cpHeader = nullptr;
+  QWidget* cpPanel = makePanel(
+      prefix + QStringLiteral("CpPanel"),
+      QStringLiteral("Current / Target Cp"), page.cpView,
+      page.cpDesignSplitter, &cpHeader);
+  auto* cpLegend = new QLabel(
+      QStringLiteral(
+          "<span style='color:#1c548c'>\u25a0</span> Upper"
+          "&nbsp;&nbsp;"
+          "<span style='color:#c65d1b'>\u25a0</span> Lower"
+          "&nbsp;&nbsp; solid = Current&nbsp; dashed = Target"),
+      cpPanel);
+  cpLegend->setObjectName(prefix + QStringLiteral("CpLegend"));
+  cpLegend->setTextFormat(Qt::RichText);
+  cpLegend->setStyleSheet(QStringLiteral("color: #4b4b4b; border: 0;"));
+  cpHeader->addWidget(cpLegend);
+
+  page.cpDifferenceView = new InverseCpPlotView(
+      InverseCpPlotView::Kind::difference, page.cpDesignSplitter);
+  page.cpDifferenceView->setObjectName(
+      prefix + QStringLiteral("CpDifferenceView"));
+  QWidget* cpDifferencePanel = makePanel(
+      prefix + QStringLiteral("CpDifferencePanel"),
+      QStringLiteral("Cp Difference (Target - Current)"),
+      page.cpDifferenceView, page.cpDesignSplitter);
+
+  page.cpDesignSplitter->addWidget(cpPanel);
+  page.cpDesignSplitter->addWidget(cpDifferencePanel);
+  page.cpDesignSplitter->setStretchFactor(0, 67);
+  page.cpDesignSplitter->setStretchFactor(1, 33);
+  page.cpDesignSplitter->setSizes({660, 330});
+  cpDesignLayout->addWidget(page.cpDesignSplitter, 1);
+  page.resultTabs->addTab(page.cpDesignPage, QStringLiteral("Cp Design"));
+
+  auto* expertPage = new QWidget(page.resultTabs);
+  auto* expertLayout = new QVBoxLayout(expertPage);
+  expertLayout->setContentsMargins(2, 2, 2, 2);
+  expertLayout->setSpacing(2);
+  page.expertInputState =
+      new QLabel(QStringLiteral("Design input: active"), expertPage);
+  page.expertInputState->setObjectName(
+      prefix + QStringLiteral("ExpertInputState"));
+  page.expertInputState->setStyleSheet(
+      QStringLiteral("color: #4b4b4b; border: 0;"));
+  expertLayout->addWidget(page.expertInputState);
+
   page.distributionsSplitter =
-      new QSplitter(Qt::Vertical, page.resultSplitter);
+      new QSplitter(Qt::Vertical, expertPage);
   page.distributionsSplitter->setObjectName(
       prefix + QStringLiteral("DistributionsSplitter"));
   page.distributionsSplitter->setChildrenCollapsible(false);
@@ -657,7 +754,7 @@ void XFoilInverseDesignWidget::Impl::buildPage(
                                      QStringLiteral("DifferenceView"));
   QWidget* differencePanel = makePanel(
       prefix + QStringLiteral("DifferencePanel"),
-      QStringLiteral("Difference (Target - Current)"),
+      QStringLiteral("Target Q - Current Q"),
       page.differenceView, page.distributionsSplitter);
 
   page.distributionsSplitter->addWidget(distributionPanel);
@@ -665,14 +762,21 @@ void XFoilInverseDesignWidget::Impl::buildPage(
   page.distributionsSplitter->setStretchFactor(0, 3);
   page.distributionsSplitter->setStretchFactor(1, 2);
   page.distributionsSplitter->setSizes({260, 180});
+  expertLayout->addWidget(page.distributionsSplitter, 1);
+  page.resultTabs->addTab(expertPage, QStringLiteral("Expert Q"));
+  page.resultTabs->setCurrentIndex(0);
+  QObject::connect(page.resultTabs, &QTabWidget::currentChanged, owner_,
+                   [this](int) { updateExpertPanelVisibility(); });
 
-  page.resultSplitter->addWidget(page.distributionsSplitter);
-  page.resultSplitter->setStretchFactor(0, 55);
-  page.resultSplitter->setStretchFactor(1, 45);
-  page.resultSplitter->setSizes({550, 450});
+  page.resultSplitter->addWidget(page.resultTabs);
+  page.resultSplitter->setStretchFactor(0, 46);
+  page.resultSplitter->setStretchFactor(1, 54);
+  page.resultSplitter->setSizes({460, 540});
 
   pageLayout->addWidget(page.resultSplitter, 1);
 
+  page.cpAxisLink = std::make_unique<InverseCpPlotAxisLink>(
+      page.cpView, page.cpDifferenceView);
   page.axisLink = std::make_unique<InversePlotAxisLink>(
       page.distributionView, page.differenceView);
 
@@ -730,10 +834,10 @@ void XFoilInverseDesignWidget::Impl::buildFullControls(
   targetLayout->addWidget(fullControls_.editTarget);
   targetLayout->addWidget(fullControls_.resetTarget);
   targetLayout->addStretch(1);
-  grid->addWidget(makePanel(QStringLiteral("fullInverseTargetPanel"),
-                            QStringLiteral("Target Q"), targetContent,
-                            controls),
-                  0, 0);
+  fullControls_.targetPanel = makePanel(
+      QStringLiteral("fullInverseTargetPanel"), QStringLiteral("Target Q"),
+      targetContent, controls);
+  grid->addWidget(fullControls_.targetPanel, 0, 0);
 
   auto* mappingContent = new QWidget(controls);
   auto* mapping = new QGridLayout(mappingContent);
@@ -787,10 +891,10 @@ void XFoilInverseDesignWidget::Impl::buildFullControls(
   fullControls_.applyAngle->setObjectName(
       QStringLiteral("fullInverseApplyAngleButton"));
   mapping->addWidget(fullControls_.applyAngle, 2, 2, 1, 3);
-  grid->addWidget(makePanel(QStringLiteral("fullInverseMappingPanel"),
-                            QStringLiteral("Mapping"), mappingContent,
-                            controls),
-                  0, 1);
+  fullControls_.mappingPanel = makePanel(
+      QStringLiteral("fullInverseMappingPanel"), QStringLiteral("Mapping"),
+      mappingContent, controls);
+  grid->addWidget(fullControls_.mappingPanel, 0, 1);
 
   auto* refinementContent = new QWidget(controls);
   auto* refinement = new QGridLayout(refinementContent);
@@ -817,10 +921,10 @@ void XFoilInverseDesignWidget::Impl::buildFullControls(
   refinement->addWidget(fullControls_.clearSegment, 0, 1);
   refinement->addWidget(fullControls_.smooth, 1, 0);
   refinement->addWidget(fullControls_.filter, 1, 1);
-  grid->addWidget(makePanel(QStringLiteral("fullInverseRefinementPanel"),
-                            QStringLiteral("Refinement"),
-                            refinementContent, controls),
-                  1, 0);
+  fullControls_.refinementPanel = makePanel(
+      QStringLiteral("fullInverseRefinementPanel"),
+      QStringLiteral("Refinement"), refinementContent, controls);
+  grid->addWidget(fullControls_.refinementPanel, 1, 0);
 
   auto* executeContent = new QWidget(controls);
   auto* execute = new QGridLayout(executeContent);
@@ -849,11 +953,18 @@ void XFoilInverseDesignWidget::Impl::buildFullControls(
       QStringLiteral("fullInverseDiagnosticsLabel"));
   fullControls_.diagnostics->setStyleSheet(
       QStringLiteral("color: #4b4b4b;"));
+  fullControls_.iterationNote = new QLabel(
+      QStringLiteral("Iteration limit: fixed (MAPGEN)"), executeContent);
+  fullControls_.iterationNote->setObjectName(
+      QStringLiteral("fullInverseIterationNote"));
+  fullControls_.iterationNote->setStyleSheet(
+      QStringLiteral("color: #666666;"));
   execute->addWidget(fullControls_.execute, 0, 0);
   execute->addWidget(fullControls_.perturb, 0, 1);
   execute->addWidget(fullControls_.spectrum, 0, 2);
   execute->addWidget(fullControls_.cancel, 1, 0);
   execute->addWidget(fullControls_.diagnostics, 1, 1, 1, 2);
+  execute->addWidget(fullControls_.iterationNote, 2, 0, 1, 3);
   grid->addWidget(makePanel(QStringLiteral("fullInverseExecutePanel"),
                             QStringLiteral("Execute"),
                             executeContent, controls),
@@ -980,10 +1091,10 @@ void XFoilInverseDesignWidget::Impl::buildMixedControls(
   targetLayout->addWidget(mixedControls_.editTarget);
   targetLayout->addWidget(mixedControls_.resetTarget);
   targetLayout->addStretch(1);
-  grid->addWidget(makePanel(QStringLiteral("mixedInverseTargetPanel"),
-                            QStringLiteral("Target Q"), targetContent,
-                            controls),
-                  0, 0);
+  mixedControls_.targetPanel = makePanel(
+      QStringLiteral("mixedInverseTargetPanel"), QStringLiteral("Target Q"),
+      targetContent, controls);
+  grid->addWidget(mixedControls_.targetPanel, 0, 0);
 
   auto* segmentContent = new QWidget(controls);
   auto* segment = new QGridLayout(segmentContent);
@@ -1017,10 +1128,10 @@ void XFoilInverseDesignWidget::Impl::buildMixedControls(
   segment->addWidget(mixedControls_.setSegment, 0, 1);
   segment->addWidget(mixedControls_.clearSegment, 1, 0);
   segment->addWidget(mixedControls_.smooth, 1, 1);
-  grid->addWidget(makePanel(QStringLiteral("mixedInverseSegmentPanel"),
-                            QStringLiteral("Target Segment"),
-                            segmentContent, controls),
-                  0, 1);
+  mixedControls_.segmentPanel = makePanel(
+      QStringLiteral("mixedInverseSegmentPanel"),
+      QStringLiteral("Target Segment"), segmentContent, controls);
+  grid->addWidget(mixedControls_.segmentPanel, 0, 1);
 
   auto* constraintsContent = new QWidget(controls);
   auto* constraints = new QVBoxLayout(constraintsContent);
@@ -1043,10 +1154,10 @@ void XFoilInverseDesignWidget::Impl::buildMixedControls(
   constraints->addWidget(mixedControls_.slopeMatching);
   constraints->addWidget(mixedControls_.endpointCurvature);
   constraints->addStretch(1);
-  grid->addWidget(makePanel(QStringLiteral("mixedInverseConstraintsPanel"),
-                            QStringLiteral("Constraints"),
-                            constraintsContent, controls),
-                  1, 0);
+  mixedControls_.constraintsPanel = makePanel(
+      QStringLiteral("mixedInverseConstraintsPanel"),
+      QStringLiteral("Constraints"), constraintsContent, controls);
+  grid->addWidget(mixedControls_.constraintsPanel, 1, 0);
 
   auto* executeContent = new QWidget(controls);
   auto* execute = new QGridLayout(executeContent);
@@ -1189,7 +1300,8 @@ Result<void> XFoilInverseDesignWidget::Impl::applySetup(
         return worker_->adoptSetup(
             InverseWorkerSetup{std::move(setup.geometry),
                                setup.paneling,
-                               setup.mixedInverseAlphaDegrees});
+                               setup.mixedInverseAlphaDegrees,
+                               setup.cpConversionMachNumber});
       });
   if (!result.has_value()) {
     return Result<void>::fail(workerFailureError());
@@ -1274,6 +1386,27 @@ void XFoilInverseDesignWidget::Impl::refreshFull(bool fit) {
   fullPage_.differenceView->setSnapshot(distribution, hasSegment,
                                         segment, fit);
 
+  if (snapshot.fullCpSnapshot.has_value()) {
+    const FullInverseCpSnapshot& cp = *snapshot.fullCpSnapshot;
+    fullPage_.cpView->setSnapshot(cp.current, cp.effectiveTarget, false, 0.0,
+                                  0.0, fit);
+    fullPage_.cpDifferenceView->setSnapshot(cp.current, cp.effectiveTarget,
+                                            false, 0.0, 0.0, fit);
+  } else {
+    fullPage_.cpView->clear();
+    fullPage_.cpDifferenceView->clear();
+  }
+  const bool superseded =
+      snapshot.fullInputState ==
+      FullInverseDesignInputState::supersededByCompiledState;
+  fullPage_.cpNotice->setVisible(superseded);
+  if (fullPage_.expertInputState != nullptr) {
+    fullPage_.expertInputState->setText(
+        superseded ? QStringLiteral(
+                         "Design input: superseded (compiled state)")
+                   : QStringLiteral("Design input: active"));
+  }
+
   if (fullControls_.diagnostics != nullptr) {
     if (snapshot.fullDiagnostics.status ==
         InverseConvergenceStatus::notRun) {
@@ -1314,6 +1447,41 @@ void XFoilInverseDesignWidget::Impl::refreshMixed(bool fit) {
       distribution, snapshot.mixedSegment.has_value(),
       snapshot.mixedSegment.value_or(InverseTargetSegment{}), fit);
 
+  bool hasSegmentX = false;
+  double segmentLowerX = 0.0;
+  double segmentUpperX = 0.0;
+  if (snapshot.mixedCpSnapshot.has_value()) {
+    const MixedInverseCpSnapshot& cp = *snapshot.mixedCpSnapshot;
+    if (cp.targetSegment.has_value()) {
+      const auto coordinates = snapshot.mixedWorking.coordinates();
+      const std::size_t first = cp.targetSegment->firstIndex;
+      const std::size_t last = cp.targetSegment->lastIndex;
+      if (first <= last && last < coordinates.size()) {
+        segmentLowerX =
+            std::min(coordinates[first].x, coordinates[last].x);
+        segmentUpperX =
+            std::max(coordinates[first].x, coordinates[last].x);
+        hasSegmentX = std::isfinite(segmentLowerX) &&
+                      std::isfinite(segmentUpperX);
+      }
+    }
+    mixedPage_.cpView->setSnapshot(cp.current, cp.target, hasSegmentX,
+                                   segmentLowerX, segmentUpperX, fit);
+    mixedPage_.cpDifferenceView->setSnapshot(
+        cp.current, cp.target, hasSegmentX, segmentLowerX, segmentUpperX,
+        fit);
+  } else {
+    mixedPage_.cpView->clear();
+    mixedPage_.cpDifferenceView->clear();
+  }
+  mixedPage_.cpNotice->setVisible(false);
+  if (mixedPage_.expertInputState != nullptr) {
+    mixedPage_.expertInputState->setText(
+        snapshot.mixedSegment.has_value()
+            ? QStringLiteral("QDES target segment: set")
+            : QStringLiteral("QDES target segment: not set"));
+  }
+
   if (mixedControls_.diagnostics != nullptr) {
     if (snapshot.mixedDiagnostics.status ==
         InverseConvergenceStatus::notRun) {
@@ -1331,6 +1499,27 @@ void XFoilInverseDesignWidget::Impl::refreshMixed(bool fit) {
         snapshot.mixedSlopeMatching);
     mixedControls_.endpointCurvature->setChecked(
         snapshot.mixedEndpointCurvature);
+  }
+}
+
+void XFoilInverseDesignWidget::Impl::updateExpertPanelVisibility() {
+  const bool fullExpert = fullPage_.resultTabs != nullptr &&
+                          fullPage_.resultTabs->currentIndex() == 1;
+  for (QWidget* panel : {fullControls_.targetPanel,
+                         fullControls_.mappingPanel,
+                         fullControls_.refinementPanel}) {
+    if (panel != nullptr) {
+      panel->setVisible(fullExpert);
+    }
+  }
+  const bool mixedExpert = mixedPage_.resultTabs != nullptr &&
+                           mixedPage_.resultTabs->currentIndex() == 1;
+  for (QWidget* panel : {mixedControls_.targetPanel,
+                         mixedControls_.segmentPanel,
+                         mixedControls_.constraintsPanel}) {
+    if (panel != nullptr) {
+      panel->setVisible(mixedExpert);
+    }
   }
 }
 
@@ -1992,8 +2181,10 @@ void XFoilInverseDesignWidget::showEvent(QShowEvent* event) {
     return;
   }
   impl_->firstShow_ = false;
-  impl_->fullPage_.resultSplitter->setSizes({550, 450});
-  impl_->mixedPage_.resultSplitter->setSizes({550, 450});
+  impl_->fullPage_.resultSplitter->setSizes({460, 540});
+  impl_->mixedPage_.resultSplitter->setSizes({460, 540});
+  impl_->fullPage_.cpDesignSplitter->setSizes({660, 330});
+  impl_->mixedPage_.cpDesignSplitter->setSizes({660, 330});
   impl_->fullPage_.distributionsSplitter->setSizes({260, 180});
   impl_->mixedPage_.distributionsSplitter->setSizes({260, 180});
   impl_->refreshAll(true);

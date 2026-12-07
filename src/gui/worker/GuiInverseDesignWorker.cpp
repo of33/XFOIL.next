@@ -27,8 +27,11 @@
 
 #include "worker/GuiInverseDesignWorker.h"
 
+#include <cmath>
 #include <exception>
 #include <utility>
+
+#include "xfoil/InverseCpConversion.h"
 
 namespace xfoil::gui {
 namespace {
@@ -53,11 +56,14 @@ GuiInverseDesignWorker::GuiInverseDesignWorker(QObject* parent)
 GuiInverseDesignWorker::~GuiInverseDesignWorker() = default;
 
 
-Result<InverseWorkerSnapshot> GuiInverseDesignWorker::snapshot() const {
+Result<InverseWorkerSnapshot> GuiInverseDesignWorker::snapshot() {
   InverseWorkerSnapshot result;
   result.hasGeometry =
       full_.hasGeometry() && mixed_.hasGeometry();
   if (!result.hasGeometry) {
+    result.cpMachNumber = cpMachNumber_;
+    result.fullCpSnapshot = lastFullCpSnapshot_;
+    result.mixedCpSnapshot = lastMixedCpSnapshot_;
     return Result<InverseWorkerSnapshot>::ok(std::move(result));
   }
 
@@ -81,6 +87,7 @@ Result<InverseWorkerSnapshot> GuiInverseDesignWorker::snapshot() const {
        result.fullSegment.lastIndex + 1 != fullPointCount);
   result.fullDiagnostics = full_.diagnostics();
   result.fullDirty = full_.isDirty();
+  result.fullInputState = full_.designInputState();
 
   result.mixedSource = mixed_.sourceGeometry();
   result.mixedWorking = mixed_.workingGeometry();
@@ -101,6 +108,24 @@ Result<InverseWorkerSnapshot> GuiInverseDesignWorker::snapshot() const {
   result.mixedEndpointCurvature = mixedEndpointCurvature_;
   result.mixedDirty = mixed_.isDirty();
 
+  result.cpMachNumber = cpMachNumber_;
+  InverseCpConversionContext context;
+  context.machNumber = cpMachNumber_;
+  const Result<FullInverseCpSnapshot> fullCp = full_.cpSnapshot(context);
+  if (fullCp.isOk()) {
+    lastFullCpSnapshot_ = fullCp.value();
+  } else {
+    result.cpSnapshotError = fullCp.error().message;
+  }
+  const Result<MixedInverseCpSnapshot> mixedCp = mixed_.cpSnapshot(context);
+  if (mixedCp.isOk()) {
+    lastMixedCpSnapshot_ = mixedCp.value();
+  } else if (result.cpSnapshotError.empty()) {
+    result.cpSnapshotError = mixedCp.error().message;
+  }
+  result.fullCpSnapshot = lastFullCpSnapshot_;
+  result.mixedCpSnapshot = lastMixedCpSnapshot_;
+
   return Result<InverseWorkerSnapshot>::ok(std::move(result));
 }
 
@@ -108,6 +133,14 @@ Result<InverseWorkerSnapshot> GuiInverseDesignWorker::adoptSetup(
     InverseWorkerSetup setup) {
   if (jobActive()) {
     return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+
+  InverseCpConversionContext context;
+  context.machNumber = setup.cpConversionMachNumber;
+  const Result<double> machCheck =
+      incompressibleQMagnitudeFromCp(0.0, context);
+  if (machCheck.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(machCheck.error());
   }
 
   FullInverseDesignWorkspace fullCandidate;
@@ -129,6 +162,9 @@ Result<InverseWorkerSnapshot> GuiInverseDesignWorker::adoptSetup(
   mixed_ = std::move(mixedCandidate);
   mixedSlopeMatching_ = false;
   mixedEndpointCurvature_ = false;
+  cpMachNumber_ = setup.cpConversionMachNumber;
+  lastFullCpSnapshot_.reset();
+  lastMixedCpSnapshot_.reset();
   return snapshot();
 }
 

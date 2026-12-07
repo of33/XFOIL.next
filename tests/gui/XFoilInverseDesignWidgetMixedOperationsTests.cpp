@@ -240,6 +240,10 @@ class XFoilInverseDesignWidgetMixedOperationsTests : public QObject {
     widget.resize(1100, 800);
     widget.show();
     widget.setCurrentMode(InverseDesignMode::mixedInverse);
+    QTabWidget* resultTabs =
+        child<QTabWidget>(widget, "mixedInverseResultTabs");
+    QVERIFY(resultTabs != nullptr);
+    resultTabs->setCurrentIndex(1);
     QCoreApplication::processEvents();
 
     QPushButton* mark = child<QPushButton>(
@@ -283,6 +287,12 @@ class XFoilInverseDesignWidgetMixedOperationsTests : public QObject {
     XFoilInverseDesignWidget widget;
     QVERIFY(widget.applySetup(setupFor(makeNaca(2412))).isOk());
     widget.setCurrentMode(InverseDesignMode::mixedInverse);
+    widget.show();
+    QTabWidget* resultTabs =
+        child<QTabWidget>(widget, "mixedInverseResultTabs");
+    QVERIFY(resultTabs != nullptr);
+    resultTabs->setCurrentIndex(1);
+    QCoreApplication::processEvents();
     QPushButton* mark = child<QPushButton>(
         widget, "mixedInverseMarkSegmentButton");
     mark->click();

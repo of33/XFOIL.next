@@ -117,8 +117,12 @@ class XFoilInverseDesignWidgetTests : public QObject {
         widget.findChild<QTabWidget*>(QStringLiteral("inverseModeTabs"));
     QVERIFY(tabs != nullptr);
     QCOMPARE(tabs->count(), 2);
-    QCOMPARE(tabs->tabText(0), QStringLiteral("Full Inverse (MDES)"));
-    QCOMPARE(tabs->tabText(1), QStringLiteral("Mixed Inverse (QDES)"));
+    QCOMPARE(tabs->tabText(0), QStringLiteral("Full cp-Distribution"));
+    QCOMPARE(tabs->tabText(1), QStringLiteral("Selected cp-Region"));
+    QCOMPARE(tabs->tabToolTip(0),
+             QStringLiteral("Full cp-Distribution \u2014 MDES"));
+    QCOMPARE(tabs->tabToolTip(1),
+             QStringLiteral("Selected cp-Region \u2014 QDES"));
     QCOMPARE(tabs->currentIndex(), 0);
 
     QLabel* airfoil = widget.findChild<QLabel*>(
@@ -313,6 +317,25 @@ class XFoilInverseDesignWidgetTests : public QObject {
                                (resultSizes.at(0) + resultSizes.at(1));
     QVERIFY(resultRatio > 0.45);
     QVERIFY(resultRatio < 0.65);
+
+    QSplitter* cpSplitter = page->findChild<QSplitter*>(
+        QStringLiteral("fullInverseCpDesignSplitter"));
+    QVERIFY(cpSplitter != nullptr);
+    const QList<int> cpSizes = cpSplitter->sizes();
+    QCOMPARE(cpSizes.size(), 2);
+    const double cpRatio = static_cast<double>(cpSizes.at(0)) /
+                           (cpSizes.at(0) + cpSizes.at(1));
+    QVERIFY(cpRatio > 0.62);
+    QVERIFY(cpRatio < 0.72);
+
+    QTabWidget* resultTabs = page->findChild<QTabWidget*>(
+        QStringLiteral("fullInverseResultTabs"));
+    QVERIFY(resultTabs != nullptr);
+    QCOMPARE(resultTabs->tabText(0), QStringLiteral("Cp Design"));
+    QCOMPARE(resultTabs->tabText(1), QStringLiteral("Expert Q"));
+    QCOMPARE(resultTabs->currentIndex(), 0);
+    resultTabs->setCurrentIndex(1);
+    QCoreApplication::processEvents();
 
     QSplitter* distributions = page->findChild<QSplitter*>(
         QStringLiteral("fullInverseDistributionsSplitter"));
