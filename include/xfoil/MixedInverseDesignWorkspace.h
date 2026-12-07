@@ -42,6 +42,7 @@
 #include <vector>
 
 #include "xfoil/Export.h"
+#include "xfoil/InverseCpConversion.h"
 #include "xfoil/InverseDesignData.h"
 #include "xfoil/Result.h"
 #include "xfoil/SessionOptions.h"
@@ -58,6 +59,30 @@ struct MixedInverseDesignSetup {
   geometry::AirfoilGeometry geometry;
   PanelingOptions paneling;
   double alphaDegrees{};
+};
+
+// One resolved selected-region Cp edit on the Mixed/QDES panel grid. The
+// requested region is echoed unchanged; the target segment uses 0-based
+// inclusive current panel-contour indices. resolvedStartXOverChord /
+// resolvedEndXOverChord are the canonical min/max x/c of the selected panel
+// points, in [0,1].
+struct MixedInverseCpRegionMapping {
+  InverseCpRegion requestedRegion;
+  InverseTargetSegment targetSegment;
+  double resolvedStartXOverChord{};
+  double resolvedEndXOverChord{};
+};
+
+// Owning Cp view of the current QDES state and the active target region.
+// current is the current signed Q presented on the canonical Cp sampling
+// grid; target is the user target inside the selected region with the
+// current Cp outside. stagnation carries the canonical stagnation anchor.
+// targetSegment is present exactly when a target segment is marked.
+struct MixedInverseCpSnapshot {
+  InverseCpTarget current;
+  InverseCpTarget target;
+  InverseCpStagnationAnchor stagnation;
+  std::optional<InverseTargetSegment> targetSegment;
 };
 
 class XFOIL_API MixedInverseDesignWorkspace {
@@ -109,6 +134,26 @@ class XFOIL_API MixedInverseDesignWorkspace {
   // Present only while a target segment is marked.
   [[nodiscard]]
   std::optional<InverseTargetSegment> targetSegment() const;
+
+  // Owning Cp view on the canonical mixed sampling grid. Pure; no mutation.
+  [[nodiscard]]
+  Result<MixedInverseCpSnapshot> cpSnapshot(
+      const InverseCpConversionContext& context) const;
+
+  // Resolves one selected upper/lower x/c region against the current panel
+  // grid, without mutation: the existing panel points whose x/c falls in the
+  // canonical region and their 0-based inclusive segment.
+  [[nodiscard]]
+  Result<MixedInverseCpRegionMapping> cpRegionMapping(
+      const InverseCpRegion& region) const;
+
+  // Converts the user target inside the selected region to Q, keeps the
+  // current Q exactly outside the resolved segment and atomically applies the
+  // target distribution and target segment. On any error nothing changes.
+  [[nodiscard]]
+  Result<MixedInverseCpRegionMapping> setCpTargetRegion(
+      const InverseCpTarget& target, const InverseCpRegion& region,
+      const InverseCpConversionContext& context);
 
   [[nodiscard]]
   bool hasResult() const noexcept;

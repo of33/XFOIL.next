@@ -447,6 +447,7 @@ TEST_SRCS := \
 	tests/unit/CamberDesignConversionTests.cpp \
 	tests/unit/InverseCpConversionTests.cpp \
 	tests/unit/FullInverseCpAdapterTests.cpp \
+	tests/unit/MixedInverseCpAdapterTests.cpp \
 	tests/unit/CamberDesignWorkspaceTests.cpp \
 	tests/unit/GeometryDesignWorkspaceTests.cpp \
 	tests/unit/LicenseHeaderGateTests.cpp \

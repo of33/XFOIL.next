@@ -443,8 +443,8 @@ TEST(unit, MdesCpSamplingGridCanonical) {
     setupAbcopyAirfoil(session, 12);
     session.viscous.viscals.alfa = alphaDegrees * kPi / 180.0;
     CHECK(xfoil::session::initializeMdesNumerics(session).isOk());
-    const xfoil::session::MdesCpSamplingGrid grid =
-        xfoil::session::buildMdesCpSamplingGrid(session);
+    const xfoil::session::InverseCpSamplingGrid grid =
+        xfoil::session::buildInverseCpSamplingGrid(session);
     CHECK(grid.ok);
     if (!grid.ok) {
       continue;

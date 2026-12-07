@@ -71,6 +71,16 @@ struct InverseCpTarget {
   std::vector<InverseCpPoint> lower;
 };
 
+// One selected upper or lower x/c region of a Cp target. Exactly one side;
+// both endpoints are finite and in [0,1]. The caller may give the endpoints
+// in either order; the library canonicalizes to
+// [min(start,end), max(start,end)]. The region carries no Cp values.
+struct InverseCpRegion {
+  InverseCpSide side{InverseCpSide::upper};
+  double startXOverChord{};
+  double endXOverChord{};
+};
+
 // Explicit Karman-Tsien conversion context. QINF stays at the canonical
 // internal value 1. There is no hidden Mach default and no analysis
 // configuration, Reynolds number, Ncrit, transition or viscous flag.
@@ -164,6 +174,18 @@ validateInverseCpSamplingGrid(
 // workspace mutation, no automatic MDES/QDES application and no execute.
 [[nodiscard]]
 XFOIL_API Result<InverseTargetDistribution> inverseCpTargetToQ(
+    const InverseCpTarget& target,
+    std::span<const InverseCpSampleLocation> samplingGrid,
+    const InverseCpConversionContext& context);
+
+// Pure Cp target resampling: evaluates each side spline at every sampling
+// grid x/c station and returns one Cp per grid sample (the side is taken from
+// the sample). The target must be a full valid target (both sides span x/c
+// 0..1). The stagnation Cp anchor is not applied here; use inverseCpTargetToQ
+// for the strict conversion contract. No extrapolation, no workspace
+// mutation.
+[[nodiscard]]
+XFOIL_API Result<std::vector<double>> resampleInverseCpTargetCp(
     const InverseCpTarget& target,
     std::span<const InverseCpSampleLocation> samplingGrid,
     const InverseCpConversionContext& context);

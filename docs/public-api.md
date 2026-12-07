@@ -674,6 +674,12 @@ struct xfoil::InverseCpTarget {
   std::vector<xfoil::InverseCpPoint> lower;
 };
 
+struct xfoil::InverseCpRegion {
+  xfoil::InverseCpSide side{xfoil::InverseCpSide::upper};
+  double startXOverChord{};
+  double endXOverChord{};
+};
+
 struct xfoil::InverseCpConversionContext {
   double machNumber{};
 };
@@ -715,6 +721,11 @@ xfoil::inverseCpTargetToQ(
     const xfoil::InverseCpTarget& target,
     std::span<const xfoil::InverseCpSampleLocation> samplingGrid,
     const xfoil::InverseCpConversionContext& context);
+xfoil::Result<std::vector<double>>
+xfoil::resampleInverseCpTargetCp(
+    const xfoil::InverseCpTarget& target,
+    std::span<const xfoil::InverseCpSampleLocation> samplingGrid,
+    const xfoil::InverseCpConversionContext& context);
 xfoil::Result<xfoil::InverseCpTarget>
 xfoil::inverseQToCpTarget(
     const xfoil::InverseTargetDistribution& distribution,
@@ -727,7 +738,11 @@ domain of `SurfaceDistribution::cp`, `CPI`, `CPV` and the CPDUMP export. It is
 not `-Cp`. `InverseCpTarget` keeps `upper` and `lower` separate; each side is
 stored in ascending `x/c` order and has no wrap-around contour order. The target
 carries no Mach number, geometry, workspace reference, control points or spline
-state.
+state. `InverseCpRegion` is one selected upper or lower `x/c` range for a
+workspace adapter; the endpoints are canonicalized to their min/max and no Cp
+values are carried. `resampleInverseCpTargetCp` evaluates a full target's side
+splines at the sampling-grid `x/c` stations without the Q conversion or the
+stagnation anchor; `inverseCpTargetToQ` remains the strict conversion contract.
 
 `InverseCpConversionContext` makes the Mach number explicit. `QINF` remains the
 canonical internal value `1`. There is no hidden Mach default and no analysis
@@ -1438,6 +1453,72 @@ modified target segment. `setEndpointCurvatureConstraint` is the historical
 CPXX second-difference (curvature) endpoint constraint of the target segment in
 the mixed-inverse solve. These design-affecting changes invalidate the previous
 result and the restore checkpoint.
+
+#### Selected-region Cp snapshot and target
+
+Owning snapshot/mapping values and the three adapter methods:
+
+```cpp
+struct xfoil::MixedInverseCpRegionMapping {
+  xfoil::InverseCpRegion requestedRegion;
+  xfoil::InverseTargetSegment targetSegment;
+  double resolvedStartXOverChord{};
+  double resolvedEndXOverChord{};
+};
+
+struct xfoil::MixedInverseCpSnapshot {
+  xfoil::InverseCpTarget current;
+  xfoil::InverseCpTarget target;
+  xfoil::InverseCpStagnationAnchor stagnation;
+  std::optional<xfoil::InverseTargetSegment> targetSegment;
+};
+
+xfoil::Result<xfoil::MixedInverseCpSnapshot> cpSnapshot(
+    const xfoil::InverseCpConversionContext& context) const;
+
+xfoil::Result<xfoil::MixedInverseCpRegionMapping> cpRegionMapping(
+    const xfoil::InverseCpRegion& region) const;
+
+xfoil::Result<xfoil::MixedInverseCpRegionMapping> setCpTargetRegion(
+    const xfoil::InverseCpTarget& target,
+    const xfoil::InverseCpRegion& region,
+    const xfoil::InverseCpConversionContext& context);
+```
+
+`cpSnapshot` builds the same canonical mixed Cp sampling grid as the Full
+adapter: current QDES `QGAMM` on `SSPEC`, the chord-projected `XSPOC`, the
+geometric leading-edge arc `SSPLE`, the `STFIND` stagnation node and the shared
+leading-edge node at `x/c = 0` on both sides. `current` is the Cp of the current
+Q and `target` is the Cp of the one QDES target distribution. Both are
+compressible CPCALC-domain Cp curves with ascending upper/lower sides. The
+snapshot is pure and owns all data; `targetSegment` is present only while a
+target segment is marked.
+
+`cpRegionMapping` resolves one `InverseCpRegion` against the **existing** current
+panel points. Only points on the requested side whose canonical `x/c` is inside
+the closed region are selected, the endpoints may be given in either order, and
+the selected points form one contiguous index range. It creates no point and
+does not mutate the workspace. The result carries the requested region, the
+0-based inclusive segment and the resolved `x/c` range. Fewer than two selected
+points fail with `mixedInverse.segmentTooShort`; non-finite or out-of-range
+endpoints fail with `mixedInverse.invalidRegion`.
+
+`setCpTargetRegion` takes a full owning Cp target, keeps the current Q exactly
+outside the resolved segment and uses the target only inside it. It resamples
+the current and target Cp on the canonical mixed sampling grid, composes the
+selected-region Cp with the current Cp elsewhere, converts the composite with
+the INV-Cp1 contract and atomically applies the target distribution and the
+resolved segment to one candidate QDES state. Outside the segment the target Q
+is bit-exact `QGAMM`; no panel point is created. Stagnation in the resolved
+segment fails with `mixedInverse.stagnationInTarget`; an invalid Cp target, a
+grid failure or any conversion failure leaves the workspace unchanged. No GUI
+draft, file I/O, execute, geometry transfer or resampling of the QDES grid
+occurs.
+
+The adapter reuses `inverseCp.*`, adds `mixedInverse.cpSamplingFailed` for the
+grid construction and adds `mixedInverse.invalidRegion`,
+`mixedInverse.segmentTooShort` and `mixedInverse.regionNotContiguous` for region
+resolution.
 
 Execution and one-step restore:
 

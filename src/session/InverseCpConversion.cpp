@@ -425,6 +425,37 @@ Result<InverseTargetDistribution> inverseCpTargetToQ(
   return Result<InverseTargetDistribution>::ok(std::move(distribution));
 }
 
+Result<std::vector<double>> resampleInverseCpTargetCp(
+    const InverseCpTarget& target,
+    std::span<const InverseCpSampleLocation> samplingGrid,
+    const InverseCpConversionContext& context) {
+  const Result<void> targetCheck = validateInverseCpTarget(target, context);
+  if (targetCheck.isErr()) {
+    return Result<std::vector<double>>::fail(targetCheck.error());
+  }
+  const Result<SideSpline> upperSpline = buildSideSpline(target.upper);
+  if (upperSpline.isErr()) {
+    return Result<std::vector<double>>::fail(upperSpline.error());
+  }
+  const Result<SideSpline> lowerSpline = buildSideSpline(target.lower);
+  if (lowerSpline.isErr()) {
+    return Result<std::vector<double>>::fail(lowerSpline.error());
+  }
+  std::vector<double> values;
+  values.reserve(samplingGrid.size());
+  for (const InverseCpSampleLocation& sample : samplingGrid) {
+    const SideSpline& spline = sample.side == InverseCpSide::upper
+                                   ? upperSpline.value()
+                                   : lowerSpline.value();
+    const Result<double> cp = evaluateSideCp(spline, sample.xOverChord);
+    if (cp.isErr()) {
+      return Result<std::vector<double>>::fail(cp.error());
+    }
+    values.push_back(cp.value());
+  }
+  return Result<std::vector<double>>::ok(std::move(values));
+}
+
 Result<InverseCpTarget> inverseQToCpTarget(
     const InverseTargetDistribution& distribution,
     std::span<const InverseCpSampleLocation> samplingGrid,

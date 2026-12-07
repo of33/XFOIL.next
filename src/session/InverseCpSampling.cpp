@@ -22,19 +22,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // File: src/session/InverseCpSampling.cpp
-// Canonical MDES Cp sampling grid from the initialized inverse state.
-// SSPEC/XSPOC/QGAMM/SSPLE come from the session inverse state; the
-// stagnation point comes from the canonical STFIND sign change. No second
-// inverse numerics and no file/GUI access.
+// Canonical Cp sampling grid from the initialized inverse state (MDES circle
+// grid or QDES panel grid), plus the shared pure Q resampling / Cp endpoint
+// helpers. No second inverse numerics and no file/GUI access.
 
 #include "xfoil/session/InverseCpSampling.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <utility>
 #include <vector>
 
+#include "xfoil/core/Limits.h"
 #include "xfoil/core/inviscid/Stagnation.h"
 #include "xfoil/core/math/Spline.h"
 #include "xfoil/session/SessionState.h"
@@ -80,9 +81,10 @@ InverseQSign signAt(double sspec, double sst) {
   return InverseQSign::stagnation;
 }
 
-void insertOrMerge(std::vector<InverseCpSampleLocation>& samples, double sspec,
+void insertOrMerge(std::vector<InverseCpSampleLocation>& samples,
+                   std::vector<int>& sourceIndex, double sspec,
                    double xOverChord, InverseCpSide side,
-                   InverseQSign qSign) {
+                   InverseQSign qSign, int source) {
   const auto position = std::lower_bound(
       samples.begin(), samples.end(), sspec,
       [](const InverseCpSampleLocation& sample, double value) {
@@ -92,6 +94,8 @@ void insertOrMerge(std::vector<InverseCpSampleLocation>& samples, double sspec,
     position->xOverChord = xOverChord;
     position->side = side;
     position->qSign = qSign;
+    // Keep the existing source index (a source station stays a source
+    // station even when it also carries the stagnation/leading-edge role).
     return;
   }
   InverseCpSampleLocation sample;
@@ -99,14 +103,19 @@ void insertOrMerge(std::vector<InverseCpSampleLocation>& samples, double sspec,
   sample.xOverChord = xOverChord;
   sample.side = side;
   sample.qSign = qSign;
-  samples.insert(position, sample);
+  const std::size_t offset =
+      static_cast<std::size_t>(position - samples.begin());
+  samples.insert(samples.begin() + static_cast<std::ptrdiff_t>(offset),
+                 sample);
+  sourceIndex.insert(
+      sourceIndex.begin() + static_cast<std::ptrdiff_t>(offset), source);
 }
 
 }  // namespace
 
-MdesCpSamplingGrid buildMdesCpSamplingGrid(
+InverseCpSamplingGrid buildInverseCpSamplingGrid(
     const SessionComposition& session) {
-  MdesCpSamplingGrid result;
+  InverseCpSamplingGrid result;
   const auto& shared = session.inverse.shared;
   const int nsp = shared.nsp;
   if (nsp < 2 ||
@@ -129,7 +138,7 @@ MdesCpSamplingGrid buildMdesCpSamplingGrid(
       core::inviscid::stfind(shared.qgamm, shared.sspec);
   if (!stagnation.found || !finite(stagnation.sst) ||
       !(stagnation.sst > 0.0) || !(stagnation.sst < 1.0)) {
-    result.message = "Canonical MDES stagnation point not found";
+    result.message = "Canonical inverse stagnation point not found";
     return result;
   }
   const double sst = stagnation.sst;
@@ -140,13 +149,15 @@ MdesCpSamplingGrid buildMdesCpSamplingGrid(
   }
 
   std::vector<InverseCpSampleLocation> samples;
+  std::vector<int> sourceIndex;
   samples.reserve(static_cast<std::size_t>(nsp) + 2);
+  sourceIndex.reserve(static_cast<std::size_t>(nsp) + 2);
   for (int index = 0; index < nsp; ++index) {
     const std::size_t i = static_cast<std::size_t>(index);
     InverseCpSampleLocation sample;
     sample.normalizedArcLength = shared.sspec[i];
-    // The first and last MDES stations are the upper/lower contour TE, which
-    // is the chord endpoint x/c = 1 by definition. The canonical XSPOC
+    // The first and last stations are the upper/lower contour TE, which is
+    // the chord endpoint x/c = 1 by definition. The canonical XSPOC
     // projection can overshoot by roundoff on a cambered geometry; interior
     // stations keep their canonical XSPOC value unchanged.
     sample.xOverChord =
@@ -158,6 +169,7 @@ MdesCpSamplingGrid buildMdesCpSamplingGrid(
       return result;
     }
     samples.push_back(sample);
+    sourceIndex.push_back(index);
   }
 
   const double stagnationX = chordXAtSpec(panel, sst);
@@ -165,16 +177,16 @@ MdesCpSamplingGrid buildMdesCpSamplingGrid(
     result.message = "The stagnation x/c projection is invalid";
     return result;
   }
-  insertOrMerge(samples, sst, stagnationX, stagnationSide(sst, ssple),
-                InverseQSign::stagnation);
+  insertOrMerge(samples, sourceIndex, sst, stagnationX,
+                stagnationSide(sst, ssple), InverseQSign::stagnation, -1);
 
   // The shared geometric leading-edge node (SSPLE, x/c = 0) is inserted so
   // that a full-profile Cp target can reach x/c = 0. It belongs to the
-  // stagnation side; the snapshot presents it on both side curves.
-  if (ssple != sst) {
-    insertOrMerge(samples, ssple, 0.0, stagnationSide(sst, ssple),
-                  signAt(ssple, sst));
-  }
+  // stagnation side; the snapshot presents it on both side curves. When the
+  // stagnation already sits exactly at SSPLE the merge keeps the single
+  // stagnation sample and pins its x/c to 0.
+  insertOrMerge(samples, sourceIndex, ssple, 0.0, stagnationSide(sst, ssple),
+                signAt(ssple, sst), -1);
 
   // The source SSPEC is strictly increasing; the two inserts preserve the
   // order. Verify the final invariant and the single stagnation explicitly.
@@ -200,8 +212,113 @@ MdesCpSamplingGrid buildMdesCpSamplingGrid(
   }
 
   result.samples = std::move(samples);
+  result.sourceIndex = std::move(sourceIndex);
   result.ok = true;
   return result;
+}
+
+Result<std::vector<double>> resampleQToCpGrid(
+    const std::vector<double>& q, const std::vector<double>& s,
+    const std::vector<InverseCpSampleLocation>& grid,
+    bool forceStagnationZero) {
+  if (q.size() != s.size() || q.size() < 2) {
+    return Result<std::vector<double>>::fail(
+        Error::make(ErrorCategory::invalidState, "inverseCp.invalidSamplingGrid",
+                    "The Q distribution is not initialized", "inverseCp"));
+  }
+  std::vector<double> coefficients(q.size(), 0.0);
+  try {
+    if (q.size() <= core::splineWorkspaceCapacity) {
+      core::math::splind(q, s, coefficients, -999.0, -999.0);
+    } else {
+      core::math::splina(q, s, coefficients);
+    }
+  } catch (const std::exception&) {
+    return Result<std::vector<double>>::fail(
+        Error::make(ErrorCategory::numericalFailure,
+                    "inverseCp.interpolationFailed",
+                    "The Q resampling spline failed", "inverseCp"));
+  } catch (...) {
+    return Result<std::vector<double>>::fail(
+        Error::make(ErrorCategory::numericalFailure,
+                    "inverseCp.interpolationFailed",
+                    "The Q resampling spline failed", "inverseCp"));
+  }
+
+  std::vector<double> values;
+  values.reserve(grid.size());
+  for (const InverseCpSampleLocation& sample : grid) {
+    double value = 0.0;
+    if (forceStagnationZero && sample.qSign == InverseQSign::stagnation) {
+      value = 0.0;
+    } else {
+      try {
+        value = core::math::seval(sample.normalizedArcLength, q, coefficients,
+                                  s);
+      } catch (const std::exception&) {
+        return Result<std::vector<double>>::fail(
+            Error::make(ErrorCategory::numericalFailure,
+                        "inverseCp.interpolationFailed",
+                        "The Q resampling evaluation failed", "inverseCp"));
+      } catch (...) {
+        return Result<std::vector<double>>::fail(
+            Error::make(ErrorCategory::numericalFailure,
+                        "inverseCp.interpolationFailed",
+                        "The Q resampling evaluation failed", "inverseCp"));
+      }
+      if (!std::isfinite(value)) {
+        return Result<std::vector<double>>::fail(
+            Error::make(ErrorCategory::numericalFailure,
+                        "inverseCp.numericalFailure",
+                        "The resampled Q is not finite", "inverseCp"));
+      }
+    }
+    values.push_back(value);
+  }
+  return Result<std::vector<double>>::ok(std::move(values));
+}
+
+InverseTargetDistribution distributionOnCpGrid(
+    const std::vector<InverseCpSampleLocation>& grid,
+    const std::vector<double>& q) {
+  InverseTargetDistribution distribution;
+  const std::size_t count = std::min(grid.size(), q.size());
+  distribution.points.reserve(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    distribution.points.push_back(
+        InverseTargetPoint{grid[i].normalizedArcLength, q[i]});
+  }
+  return distribution;
+}
+
+bool addSharedLeadingEdgePoint(InverseCpTarget& target) {
+  const bool upperHas =
+      !target.upper.empty() && target.upper.front().xOverChord == 0.0;
+  const bool lowerHas =
+      !target.lower.empty() && target.lower.front().xOverChord == 0.0;
+  if (!upperHas && !lowerHas) {
+    return false;
+  }
+  const double leadingEdgeCp = upperHas
+                                   ? target.upper.front().pressureCoefficient
+                                   : target.lower.front().pressureCoefficient;
+  const auto prepend = [leadingEdgeCp](
+                           const std::vector<InverseCpPoint>& side) {
+    std::vector<InverseCpPoint> result;
+    result.reserve(side.size() + 1);
+    result.push_back(InverseCpPoint{0.0, leadingEdgeCp});
+    for (const InverseCpPoint& point : side) {
+      result.push_back(point);
+    }
+    return result;
+  };
+  if (!upperHas) {
+    target.upper = prepend(target.upper);
+  }
+  if (!lowerHas) {
+    target.lower = prepend(target.lower);
+  }
+  return true;
 }
 
 }  // namespace xfoil::session

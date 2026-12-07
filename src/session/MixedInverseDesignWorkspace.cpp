@@ -47,6 +47,7 @@
 #include "xfoil/core/inverse/QSpecKernels.h"
 #include "xfoil/core/inviscid/Loads.h"
 #include "xfoil/core/paneling/PanelingTypes.h"
+#include "xfoil/session/InverseCpSampling.h"
 #include "xfoil/session/SessionOps.h"
 #include "xfoil/session/SessionState.h"
 
@@ -262,6 +263,120 @@ Result<void> applyTargetDistribution(
   inv.validity.qspec = session::QSpecValidity::present;
   inv.validity.qspecOrigin = session::QSpecOrigin::menuEdits;
   return Result<void>::ok();
+}
+
+Result<void> validateTargetSegment(
+    const session::SessionComposition& session, std::size_t firstIndex,
+    std::size_t lastIndex) {
+  const int n = session.inverse.shared.nsp;
+  if (n < 2) {
+    return failVoid(ErrorCategory::invalidState, "mixedInverse.notInitialized",
+                    "Inverse state is not initialized");
+  }
+  if (firstIndex >= lastIndex || lastIndex >= static_cast<std::size_t>(n)) {
+    return failVoid(ErrorCategory::invalidArgument,
+                    "mixedInverse.invalidSegment",
+                    "Segment bounds must be distinct and inside 0..n-1");
+  }
+  const auto& qgamm = session.inverse.shared.qgamm;
+  for (std::size_t i = firstIndex; i < lastIndex; ++i) {
+    if (i + 1 < qgamm.size() && qgamm[i] >= 0.0 && qgamm[i + 1] < 0.0) {
+      return failVoid(ErrorCategory::invalidArgument,
+                      "mixedInverse.stagnationInTarget",
+                      "Segment must not contain the stagnation point");
+    }
+  }
+  return Result<void>::ok();
+}
+
+Result<void> applyTargetSegment(session::SessionComposition& session,
+                                std::size_t firstIndex,
+                                std::size_t lastIndex) {
+  const int n = session.inverse.shared.nsp;
+  const core::Status status = core::inverse::setTargetSegment(
+      session.inverse.shared.target, static_cast<int>(firstIndex),
+      static_cast<int>(lastIndex), n);
+  if (status.isErr()) {
+    return failVoid(ErrorCategory::invalidArgument,
+                    "mixedInverse.invalidSegment", status.error().message);
+  }
+  return Result<void>::ok();
+}
+
+// Resolves one selected upper/lower x/c region against the existing current
+// panel points. Only points on the requested side whose canonical x/c lies in
+// the closed region are selected; no point is created or interpolated. The
+// selected points form one contiguous index range, which becomes the segment.
+Result<MixedInverseCpRegionMapping> resolveRegion(
+    const session::SessionComposition& session,
+    const InverseCpRegion& region) {
+  const auto& inv = session.inverse;
+  const int n = inv.shared.nsp;
+  if (n < 2 ||
+      inv.shared.sspec.size() != static_cast<std::size_t>(n) ||
+      inv.shared.xspoc.size() != static_cast<std::size_t>(n)) {
+    return Result<MixedInverseCpRegionMapping>::fail(
+        makeError(ErrorCategory::invalidState, "mixedInverse.notInitialized",
+                  "Inverse state is not initialized"));
+  }
+  const double start = region.startXOverChord;
+  const double end = region.endXOverChord;
+  if (!std::isfinite(start) || !std::isfinite(end) || start < 0.0 ||
+      start > 1.0 || end < 0.0 || end > 1.0) {
+    return Result<MixedInverseCpRegionMapping>::fail(
+        makeError(ErrorCategory::invalidArgument, "mixedInverse.invalidRegion",
+                  "Region x/c endpoints must be finite and in [0,1]"));
+  }
+  const double low = std::min(start, end);
+  const double high = std::max(start, end);
+
+  std::vector<std::size_t> selected;
+  for (int i = 0; i < n; ++i) {
+    const std::size_t index = static_cast<std::size_t>(i);
+    const InverseCpSide pointSide = inv.shared.sspec[index] < inv.shared.ssple
+                                        ? InverseCpSide::upper
+                                        : InverseCpSide::lower;
+    if (pointSide != region.side) {
+      continue;
+    }
+    const double x =
+        (i == 0 || i == n - 1) ? 1.0 : inv.shared.xspoc[index];
+    if (x >= low && x <= high) {
+      selected.push_back(index);
+    }
+  }
+  if (selected.size() < 2) {
+    return Result<MixedInverseCpRegionMapping>::fail(
+        makeError(ErrorCategory::invalidArgument,
+                  "mixedInverse.segmentTooShort",
+                  "The selected region needs at least two panel points"));
+  }
+  const std::size_t first = selected.front();
+  const std::size_t last = selected.back();
+  if (last - first + 1 != selected.size()) {
+    return Result<MixedInverseCpRegionMapping>::fail(
+        makeError(ErrorCategory::invalidArgument,
+                  "mixedInverse.regionNotContiguous",
+                  "The selected region is not a contiguous panel range"));
+  }
+
+  double resolvedStart = 1.0;
+  double resolvedEnd = 0.0;
+  for (const std::size_t index : selected) {
+    const double x = (index == 0 || index == static_cast<std::size_t>(n - 1))
+                         ? 1.0
+                         : inv.shared.xspoc[index];
+    resolvedStart = std::min(resolvedStart, x);
+    resolvedEnd = std::max(resolvedEnd, x);
+  }
+
+  MixedInverseCpRegionMapping mapping;
+  mapping.requestedRegion = region;
+  mapping.targetSegment.firstIndex = first;
+  mapping.targetSegment.lastIndex = last;
+  mapping.resolvedStartXOverChord = resolvedStart;
+  mapping.resolvedEndXOverChord = resolvedEnd;
+  return Result<MixedInverseCpRegionMapping>::ok(std::move(mapping));
 }
 
 Result<geometry::AirfoilGeometry> geometryFromPanel(
@@ -525,6 +640,233 @@ MixedInverseDesignWorkspace::targetSegment() const {
   return segment;
 }
 
+Result<MixedInverseCpSnapshot> MixedInverseDesignWorkspace::cpSnapshot(
+    const InverseCpConversionContext& context) const {
+  if (!impl_->hasSource) {
+    return Result<MixedInverseCpSnapshot>::fail(
+        makeError(ErrorCategory::invalidState, "mixedInverse.noGeometry",
+                  "No geometry has been adopted"));
+  }
+  const session::InverseCpSamplingGrid sampling =
+      session::buildInverseCpSamplingGrid(impl_->composition);
+  if (!sampling.ok) {
+    return Result<MixedInverseCpSnapshot>::fail(
+        makeError(ErrorCategory::invalidState, "mixedInverse.cpSamplingFailed",
+                  sampling.message));
+  }
+  const Result<InverseCpStagnationAnchor> anchor =
+      validateInverseCpSamplingGrid(sampling.samples, context);
+  if (anchor.isErr()) {
+    return Result<MixedInverseCpSnapshot>::fail(anchor.error());
+  }
+
+  const auto& shared = impl_->composition.inverse.shared;
+  const Result<std::vector<double>> currentQ = session::resampleQToCpGrid(
+      shared.qgamm, shared.sspec, sampling.samples, true);
+  if (currentQ.isErr()) {
+    return Result<MixedInverseCpSnapshot>::fail(currentQ.error());
+  }
+  const Result<InverseCpTarget> currentCp = inverseQToCpTarget(
+      session::distributionOnCpGrid(sampling.samples, currentQ.value()),
+      sampling.samples, context);
+  if (currentCp.isErr()) {
+    return Result<MixedInverseCpSnapshot>::fail(currentCp.error());
+  }
+
+  if (shared.qspecs.empty() ||
+      shared.qspecs[0].s.size() != static_cast<std::size_t>(shared.nsp) ||
+      shared.qspecs[0].q.size() != static_cast<std::size_t>(shared.nsp)) {
+    return Result<MixedInverseCpSnapshot>::fail(
+        makeError(ErrorCategory::invalidState,
+                  "mixedInverse.cpSnapshotUnavailable",
+                  "The mixed inverse target distribution is not available"));
+  }
+  const auto& targetSpec = shared.qspecs[0];
+  const std::vector<double> targetS(targetSpec.s.begin(), targetSpec.s.end());
+  const std::vector<double> targetQ(targetSpec.q.begin(), targetSpec.q.end());
+  const Result<std::vector<double>> targetOnGrid =
+      session::resampleQToCpGrid(targetQ, targetS, sampling.samples, false);
+  if (targetOnGrid.isErr()) {
+    return Result<MixedInverseCpSnapshot>::fail(targetOnGrid.error());
+  }
+  const Result<InverseCpTarget> targetCp = inverseQToCpTarget(
+      session::distributionOnCpGrid(sampling.samples, targetOnGrid.value()),
+      sampling.samples, context);
+  if (targetCp.isErr()) {
+    return Result<MixedInverseCpSnapshot>::fail(targetCp.error());
+  }
+
+  MixedInverseCpSnapshot snapshot;
+  snapshot.current = currentCp.value();
+  snapshot.target = targetCp.value();
+  snapshot.stagnation = anchor.value();
+  snapshot.targetSegment = targetSegment();
+  if (!session::addSharedLeadingEdgePoint(snapshot.current) ||
+      !session::addSharedLeadingEdgePoint(snapshot.target)) {
+    return Result<MixedInverseCpSnapshot>::fail(
+        makeError(ErrorCategory::invalidState,
+                  "mixedInverse.cpSnapshotUnavailable",
+                  "The Cp snapshot has no leading-edge point"));
+  }
+  return Result<MixedInverseCpSnapshot>::ok(std::move(snapshot));
+}
+
+Result<MixedInverseCpRegionMapping>
+MixedInverseDesignWorkspace::cpRegionMapping(
+    const InverseCpRegion& region) const {
+  if (!impl_->hasSource) {
+    return Result<MixedInverseCpRegionMapping>::fail(
+        makeError(ErrorCategory::invalidState, "mixedInverse.noGeometry",
+                  "No geometry has been adopted"));
+  }
+  return resolveRegion(impl_->composition, region);
+}
+
+Result<MixedInverseCpRegionMapping>
+MixedInverseDesignWorkspace::setCpTargetRegion(
+    const InverseCpTarget& target, const InverseCpRegion& region,
+    const InverseCpConversionContext& context) {
+  if (!impl_->hasSource) {
+    return Result<MixedInverseCpRegionMapping>::fail(
+        makeError(ErrorCategory::invalidState, "mixedInverse.noGeometry",
+                  "No geometry has been adopted"));
+  }
+  const Result<MixedInverseCpRegionMapping> resolved =
+      resolveRegion(impl_->composition, region);
+  if (resolved.isErr()) {
+    return Result<MixedInverseCpRegionMapping>::fail(resolved.error());
+  }
+  const std::size_t first = resolved.value().targetSegment.firstIndex;
+  const std::size_t last = resolved.value().targetSegment.lastIndex;
+
+  const Result<void> segmentCheck =
+      validateTargetSegment(impl_->composition, first, last);
+  if (segmentCheck.isErr()) {
+    return Result<MixedInverseCpRegionMapping>::fail(segmentCheck.error());
+  }
+
+  const session::InverseCpSamplingGrid sampling =
+      session::buildInverseCpSamplingGrid(impl_->composition);
+  if (!sampling.ok) {
+    return Result<MixedInverseCpRegionMapping>::fail(
+        makeError(ErrorCategory::invalidState, "mixedInverse.cpSamplingFailed",
+                  sampling.message));
+  }
+  const Result<InverseCpStagnationAnchor> anchor =
+      validateInverseCpSamplingGrid(sampling.samples, context);
+  if (anchor.isErr()) {
+    return Result<MixedInverseCpRegionMapping>::fail(anchor.error());
+  }
+
+  const auto& shared = impl_->composition.inverse.shared;
+  const Result<std::vector<double>> currentQ = session::resampleQToCpGrid(
+      shared.qgamm, shared.sspec, sampling.samples, true);
+  if (currentQ.isErr()) {
+    return Result<MixedInverseCpRegionMapping>::fail(currentQ.error());
+  }
+  const Result<std::vector<double>> userCp =
+      resampleInverseCpTargetCp(target, sampling.samples, context);
+  if (userCp.isErr()) {
+    return Result<MixedInverseCpRegionMapping>::fail(userCp.error());
+  }
+
+  std::vector<double> compositeCp;
+  compositeCp.reserve(sampling.samples.size());
+  for (std::size_t i = 0; i < sampling.samples.size(); ++i) {
+    const InverseCpSampleLocation& sample = sampling.samples[i];
+    const bool inRegion =
+        sample.side == region.side &&
+        sample.xOverChord >= resolved.value().resolvedStartXOverChord &&
+        sample.xOverChord <= resolved.value().resolvedEndXOverChord;
+    if (inRegion) {
+      compositeCp.push_back(userCp.value()[i]);
+      continue;
+    }
+    const Result<double> cp =
+        pressureCoefficientFromIncompressibleQ(currentQ.value()[i], context);
+    if (cp.isErr()) {
+      return Result<MixedInverseCpRegionMapping>::fail(cp.error());
+    }
+    compositeCp.push_back(cp.value());
+  }
+
+  InverseCpTarget composite;
+  composite.upper.reserve(sampling.samples.size());
+  composite.lower.reserve(sampling.samples.size());
+  for (std::size_t i = 0; i < sampling.samples.size(); ++i) {
+    const InverseCpPoint point{sampling.samples[i].xOverChord, compositeCp[i]};
+    if (sampling.samples[i].side == InverseCpSide::upper) {
+      composite.upper.push_back(point);
+    } else {
+      composite.lower.push_back(point);
+    }
+  }
+  const auto byChord = [](const InverseCpPoint& firstPoint,
+                          const InverseCpPoint& secondPoint) {
+    return firstPoint.xOverChord < secondPoint.xOverChord;
+  };
+  std::sort(composite.upper.begin(), composite.upper.end(), byChord);
+  std::sort(composite.lower.begin(), composite.lower.end(), byChord);
+  if (!session::addSharedLeadingEdgePoint(composite)) {
+    return Result<MixedInverseCpRegionMapping>::fail(
+        makeError(ErrorCategory::invalidState,
+                  "mixedInverse.cpSnapshotUnavailable",
+                  "The Cp target has no leading-edge point"));
+  }
+
+  const Result<InverseTargetDistribution> converted =
+      inverseCpTargetToQ(composite, sampling.samples, context);
+  if (converted.isErr()) {
+    return Result<MixedInverseCpRegionMapping>::fail(converted.error());
+  }
+
+  // Panel-grid target: exact current Q outside the segment, converted Q at
+  // the existing panel nodes inside it. Inserted display-grid samples do not
+  // create panel points.
+  std::vector<double> panelQ(shared.qgamm.begin(), shared.qgamm.end());
+  for (std::size_t i = 0; i < sampling.samples.size(); ++i) {
+    const int source = sampling.sourceIndex[i];
+    if (source < 0) {
+      continue;
+    }
+    const std::size_t panelIndex = static_cast<std::size_t>(source);
+    if (panelIndex < first || panelIndex > last) {
+      continue;
+    }
+    if (panelIndex >= panelQ.size()) {
+      return Result<MixedInverseCpRegionMapping>::fail(
+          makeError(ErrorCategory::internal, "mixedInverse.internal",
+                    "Sampling source index leaves the panel grid"));
+    }
+    panelQ[panelIndex] =
+        converted.value().points[i].incompressibleVelocityRatio;
+  }
+
+  InverseTargetDistribution targetDistribution;
+  const std::size_t panelCount =
+      std::min(shared.sspec.size(), panelQ.size());
+  targetDistribution.points.reserve(panelCount);
+  for (std::size_t i = 0; i < panelCount; ++i) {
+    targetDistribution.points.push_back(
+        InverseTargetPoint{shared.sspec[i], panelQ[i]});
+  }
+
+  session::SessionComposition candidate = impl_->composition;
+  Result<void> applied = applyTargetDistribution(candidate, targetDistribution);
+  if (applied.isErr()) {
+    return Result<MixedInverseCpRegionMapping>::fail(applied.error());
+  }
+  const Result<void> segmentApplied =
+      applyTargetSegment(candidate, first, last);
+  if (segmentApplied.isErr()) {
+    return Result<MixedInverseCpRegionMapping>::fail(segmentApplied.error());
+  }
+  impl_->composition = std::move(candidate);
+  impl_->invalidateResult();
+  impl_->restoreAvailable = false;
+  return Result<MixedInverseCpRegionMapping>::ok(resolved.value());
+}
+
 bool MixedInverseDesignWorkspace::hasResult() const noexcept {
   return impl_->result.has_value();
 }
@@ -590,33 +932,16 @@ Result<void> MixedInverseDesignWorkspace::setTargetSegment(
     return failVoid(ErrorCategory::invalidState, "mixedInverse.noGeometry",
                     "No geometry has been adopted");
   }
-  const int n = impl_->composition.inverse.shared.nsp;
-  if (n < 2) {
-    return failVoid(ErrorCategory::invalidState,
-                    "mixedInverse.notInitialized",
-                    "Inverse state is not initialized");
-  }
-  if (firstIndex >= lastIndex ||
-      lastIndex >= static_cast<std::size_t>(n)) {
-    return failVoid(ErrorCategory::invalidArgument,
-                    "mixedInverse.invalidSegment",
-                    "Segment bounds must be distinct and inside 0..n-1");
-  }
-  const auto& qgamm = impl_->composition.inverse.shared.qgamm;
-  for (std::size_t i = firstIndex; i < lastIndex; ++i) {
-    if (i + 1 < qgamm.size() && qgamm[i] >= 0.0 && qgamm[i + 1] < 0.0) {
-      return failVoid(ErrorCategory::invalidArgument,
-                      "mixedInverse.stagnationInTarget",
-                      "Segment must not contain the stagnation point");
-    }
+  const Result<void> check =
+      validateTargetSegment(impl_->composition, firstIndex, lastIndex);
+  if (check.isErr()) {
+    return check;
   }
   session::SessionComposition candidate = impl_->composition;
-  const core::Status status = core::inverse::setTargetSegment(
-      candidate.inverse.shared.target, static_cast<int>(firstIndex),
-      static_cast<int>(lastIndex), n);
-  if (status.isErr()) {
-    return failVoid(ErrorCategory::invalidArgument,
-                    "mixedInverse.invalidSegment", status.error().message);
+  const Result<void> applied =
+      applyTargetSegment(candidate, firstIndex, lastIndex);
+  if (applied.isErr()) {
+    return applied;
   }
   impl_->composition = std::move(candidate);
   impl_->invalidateResult();
