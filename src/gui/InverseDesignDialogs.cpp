@@ -72,10 +72,166 @@ Result<FullInverseDesignDefinition> failDefinition(const char* message) {
 
 }  // namespace
 
+Result<InverseCpRegion> failRegion(const char* message) {
+  return Result<InverseCpRegion>::fail(Error::make(
+      ErrorCategory::invalidArgument, "gui.invalidCpRegion", message,
+      "inverse.cpRegion"));
+}
+
 Result<InverseOperatingSpecification> failOperating(const char* message) {
   return Result<InverseOperatingSpecification>::fail(Error::make(
       ErrorCategory::invalidArgument, "gui.invalidOperatingSpecification",
       message, "inverse.operating"));
+}
+
+InverseCpRegionDialog::InverseCpRegionDialog(
+    const InverseCpRegion& initial, QWidget* parent)
+    : QDialog(parent) {
+  setWindowTitle(QStringLiteral("Set Cp Region"));
+  setModal(true);
+  resize(420, 360);
+
+  auto* layout = new QVBoxLayout(this);
+  layout->setContentsMargins(8, 8, 8, 8);
+  layout->setSpacing(6);
+
+  auto* intro = new QLabel(
+      QStringLiteral(
+          "Select one upper or lower x/c region. The resolved boundaries "
+          "and panel indices are read-only."),
+      this);
+  intro->setWordWrap(true);
+  layout->addWidget(intro);
+
+  auto* form = new QFormLayout();
+  sideCombo_ = new QComboBox(this);
+  sideCombo_->setObjectName(QStringLiteral("inverseCpRegionSideCombo"));
+  sideCombo_->addItem(QStringLiteral("Upper"),
+                      static_cast<int>(InverseCpSide::upper));
+  sideCombo_->addItem(QStringLiteral("Lower"),
+                      static_cast<int>(InverseCpSide::lower));
+  sideCombo_->setCurrentIndex(initial.side == InverseCpSide::upper ? 0 : 1);
+  form->addRow(QStringLiteral("Side:"), sideCombo_);
+
+  startEdit_ = new QLineEdit(formatNumber(initial.startXOverChord), this);
+  startEdit_->setObjectName(QStringLiteral("inverseCpRegionStartEdit"));
+  endEdit_ = new QLineEdit(formatNumber(initial.endXOverChord), this);
+  endEdit_->setObjectName(QStringLiteral("inverseCpRegionEndEdit"));
+  form->addRow(QStringLiteral("Start x/c"), startEdit_);
+  form->addRow(QStringLiteral("End x/c"), endEdit_);
+
+  resolvedStartLabel_ = new QLabel(QStringLiteral("—"), this);
+  resolvedStartLabel_->setObjectName(
+      QStringLiteral("inverseCpRegionResolvedStartLabel"));
+  resolvedEndLabel_ = new QLabel(QStringLiteral("—"), this);
+  resolvedEndLabel_->setObjectName(
+      QStringLiteral("inverseCpRegionResolvedEndLabel"));
+  firstIndexLabel_ = new QLabel(QStringLiteral("—"), this);
+  firstIndexLabel_->setObjectName(
+      QStringLiteral("inverseCpRegionFirstIndexLabel"));
+  lastIndexLabel_ = new QLabel(QStringLiteral("—"), this);
+  lastIndexLabel_->setObjectName(
+      QStringLiteral("inverseCpRegionLastIndexLabel"));
+  form->addRow(QStringLiteral("Resolved start x/c"), resolvedStartLabel_);
+  form->addRow(QStringLiteral("Resolved end x/c"), resolvedEndLabel_);
+  form->addRow(QStringLiteral("First index"), firstIndexLabel_);
+  form->addRow(QStringLiteral("Last index"), lastIndexLabel_);
+  layout->addLayout(form);
+
+  validationLabel_ = new QLabel(this);
+  validationLabel_->setObjectName(
+      QStringLiteral("inverseCpRegionValidationLabel"));
+  validationLabel_->setStyleSheet(QStringLiteral("color: #a40000;"));
+  validationLabel_->setWordWrap(true);
+  layout->addWidget(validationLabel_);
+
+  auto* buttons = new QHBoxLayout();
+  buttons->addStretch(1);
+  auto* cancel = new QPushButton(QStringLiteral("Cancel"), this);
+  cancel->setObjectName(QStringLiteral("inverseCpRegionCancelButton"));
+  applyButton_ = new QPushButton(QStringLiteral("Apply"), this);
+  applyButton_->setObjectName(QStringLiteral("inverseCpRegionApplyButton"));
+  buttons->addWidget(cancel);
+  buttons->addWidget(applyButton_);
+  layout->addLayout(buttons);
+
+  QObject::connect(applyButton_, &QPushButton::clicked, this,
+                   [this]() { onApply(); });
+  QObject::connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+}
+
+void InverseCpRegionDialog::setMappingCallback(
+    MappingCallback callback) {
+  mappingCallback_ = std::move(callback);
+}
+
+Result<InverseCpRegion> InverseCpRegionDialog::region() const {
+  InverseCpRegion region;
+  region.side =
+      sideCombo_->currentData().toInt() ==
+              static_cast<int>(InverseCpSide::lower)
+          ? InverseCpSide::lower
+          : InverseCpSide::upper;
+  double start = 0.0;
+  double end = 0.0;
+  if (!parseNumber(startEdit_->text(), start) ||
+      !parseNumber(endEdit_->text(), end)) {
+    return failRegion("Start and end x/c must be finite numbers.");
+  }
+  if (start < 0.0 || start > 1.0 || end < 0.0 || end > 1.0) {
+    return failRegion("Start and end x/c must be in [0,1].");
+  }
+  region.startXOverChord = start;
+  region.endXOverChord = end;
+  return Result<InverseCpRegion>::ok(region);
+}
+
+Result<MixedInverseCpRegionMapping> InverseCpRegionDialog::mapping() const {
+  if (!mapping_.has_value()) {
+    return Result<MixedInverseCpRegionMapping>::fail(Error::make(
+        ErrorCategory::invalidState, "gui.invalidCpRegion",
+        "The Cp region has not been resolved.", "inverse.cpRegion"));
+  }
+  return Result<MixedInverseCpRegionMapping>::ok(*mapping_);
+}
+
+void InverseCpRegionDialog::onApply() {
+  validationLabel_->clear();
+  const Result<InverseCpRegion> requested = region();
+  if (requested.isErr()) {
+    validationLabel_->setText(
+        QString::fromStdString(requested.error().message));
+    return;
+  }
+  if (!mappingCallback_) {
+    validationLabel_->setText(
+        QStringLiteral("The Cp region resolver is not available."));
+    return;
+  }
+  const Result<MixedInverseCpRegionMapping> resolved =
+      mappingCallback_(requested.value());
+  if (resolved.isErr()) {
+    validationLabel_->setText(
+        QString::fromStdString(resolved.error().message));
+    return;
+  }
+  mapping_ = resolved.value();
+  updateMappingLabels();
+  accept();
+}
+
+void InverseCpRegionDialog::updateMappingLabels() {
+  if (!mapping_.has_value()) {
+    return;
+  }
+  resolvedStartLabel_->setText(
+      formatNumber(mapping_->resolvedStartXOverChord));
+  resolvedEndLabel_->setText(
+      formatNumber(mapping_->resolvedEndXOverChord));
+  firstIndexLabel_->setText(
+      QString::number(mapping_->targetSegment.firstIndex));
+  lastIndexLabel_->setText(
+      QString::number(mapping_->targetSegment.lastIndex));
 }
 
 InverseOperatingDialog::InverseOperatingDialog(

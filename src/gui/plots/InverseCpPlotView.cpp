@@ -272,6 +272,57 @@ InverseCpPlotView::InverseCpPlotView(Kind kind, QWidget* parent)
   segmentZone_->bottomRight->setType(QCPItemPosition::ptPlotCoords);
   segmentZone_->setVisible(false);
 
+  draftZone_ = new QCPItemRect(plot_);
+  draftZone_->setObjectName(QStringLiteral("inverseCpDraftRegionZone"));
+  draftZone_->setClipToAxisRect(true);
+  draftZone_->setPen(
+      QPen(QColor(28, 108, 160, 140), 1.0, Qt::DashLine));
+  draftZone_->setBrush(QColor(120, 180, 220, 30));
+  draftZone_->topLeft->setType(QCPItemPosition::ptPlotCoords);
+  draftZone_->bottomRight->setType(QCPItemPosition::ptPlotCoords);
+  draftZone_->setVisible(false);
+
+  regionPickMarker_ = new QCPItemLine(plot_);
+  regionPickMarker_->setObjectName(
+      QStringLiteral("inverseCpRegionPickMarker"));
+  regionPickMarker_->setClipToAxisRect(true);
+  regionPickMarker_->setPen(
+      QPen(QColor(0, 120, 200), 1.5, Qt::DashLine));
+  regionPickMarker_->start->setType(QCPItemPosition::ptPlotCoords);
+  regionPickMarker_->end->setType(QCPItemPosition::ptPlotCoords);
+  regionPickMarker_->setVisible(false);
+
+  regionPickCursorLine_ = new QCPItemLine(plot_);
+  regionPickCursorLine_->setObjectName(
+      QStringLiteral("inverseCpRegionPickCursorLine"));
+  regionPickCursorLine_->setClipToAxisRect(true);
+  regionPickCursorLine_->setPen(
+      QPen(QColor(0, 120, 200), 1.0, Qt::DashLine));
+  regionPickCursorLine_->start->setType(QCPItemPosition::ptPlotCoords);
+  regionPickCursorLine_->end->setType(QCPItemPosition::ptPlotCoords);
+  regionPickCursorLine_->setVisible(false);
+
+  pickZone_ = new QCPItemRect(plot_);
+  pickZone_->setObjectName(QStringLiteral("inverseCpPickRegionZone"));
+  pickZone_->setClipToAxisRect(true);
+  pickZone_->setPen(
+      QPen(QColor(128, 128, 128, 100), 1.0, Qt::DotLine));
+  pickZone_->setBrush(QColor(190, 190, 190, 45));
+  pickZone_->topLeft->setType(QCPItemPosition::ptPlotCoords);
+  pickZone_->bottomRight->setType(QCPItemPosition::ptPlotCoords);
+  pickZone_->setVisible(false);
+
+  regionPickPoint_ = plot_->addGraph(plot_->xAxis, plot_->yAxis);
+  regionPickPoint_->setObjectName(
+      QStringLiteral("inverseCpRegionPickPointGraph"));
+  regionPickPoint_->setName(QStringLiteral("Region boundary"));
+  regionPickPoint_->setLineStyle(QCPGraph::lsNone);
+  regionPickPoint_->setScatterStyle(QCPScatterStyle(
+      QCPScatterStyle::ssCircle, QPen(QColor(0, 100, 170), 2.0),
+      QBrush(QColor(190, 225, 250)), 10.0));
+  regionPickPoint_->setAdaptiveSampling(false);
+  regionPickPoint_->setVisible(false);
+
   layout->addWidget(plot_, 0, 0);
 
   emptyHint_ = new QLabel(QStringLiteral("No Cp data"), plotHost);
@@ -400,6 +451,7 @@ void InverseCpPlotView::setSnapshot(const InverseCpTarget& current,
     segmentValid = segmentUpper >= segmentLower;
   }
   applySegmentX(segmentValid, segmentLower, segmentUpper);
+  applyDraftZone(false, 0.0, 0.0);
   updateEmptyHint();
 
   if (fit && hasData_) {
@@ -452,7 +504,9 @@ void InverseCpPlotView::setDraftSnapshot(
     const InverseCpTarget& edited,
     const std::vector<InverseCpMarkerView>& markers,
     std::optional<std::pair<InverseCpSide, std::size_t>> active,
-    bool fit) {
+    bool fit,
+    std::optional<std::pair<double, double>> existingSegment,
+    std::optional<std::pair<double, double>> draftRegion) {
   markers_ = markers;
   if (kind_ == Kind::difference) {
     setSnapshot(baseline, edited, false, 0.0, 0.0, fit);
@@ -512,7 +566,12 @@ void InverseCpPlotView::setDraftSnapshot(
       }
     }
   }
-  applySegmentX(false, 0.0, 0.0);
+  applySegmentX(existingSegment.has_value(),
+                existingSegment.has_value() ? existingSegment->first : 0.0,
+                existingSegment.has_value() ? existingSegment->second : 0.0);
+  applyDraftZone(draftRegion.has_value(),
+                 draftRegion.has_value() ? draftRegion->first : 0.0,
+                 draftRegion.has_value() ? draftRegion->second : 0.0);
   updateEmptyHint();
   if (fit && hasData_) {
     fitVisibleData();
@@ -521,9 +580,189 @@ void InverseCpPlotView::setDraftSnapshot(
   }
 }
 
+void InverseCpPlotView::setRegionPickEnabled(bool enabled) {
+  regionPickEnabled_ = enabled;
+  regionPickPressed_ = false;
+  regionPickMovingAnchor_ = false;
+  regionPickCandidate_ = false;
+  regionPickHasCursor_ = false;
+  regionPickAnchor_.reset();
+  if (regionPickMarker_ != nullptr) {
+    regionPickMarker_->setVisible(false);
+  }
+  if (regionPickCursorLine_ != nullptr) {
+    regionPickCursorLine_->setVisible(false);
+  }
+  if (pickZone_ != nullptr) {
+    pickZone_->setVisible(false);
+  }
+  if (regionPickPoint_ != nullptr) {
+    regionPickPoint_->data()->clear();
+    regionPickPoint_->setVisible(false);
+  }
+  if (enabled) {
+    plot_->setFocusPolicy(Qt::StrongFocus);
+    plot_->setFocus(Qt::MouseFocusReason);
+  }
+  plot_->replot();
+}
+
+void InverseCpPlotView::setRegionPickCallback(RegionPickCallback callback) {
+  regionPickCallback_ = std::move(callback);
+}
+
+void InverseCpPlotView::setRegionCancelCallback(
+    RegionCancelCallback callback) {
+  regionCancelCallback_ = std::move(callback);
+}
+
+void InverseCpPlotView::setRegionAnchorCallback(
+    RegionAnchorCallback callback) {
+  regionAnchorCallback_ = std::move(callback);
+}
+
+void InverseCpPlotView::setFixedAnchorDragCallback(
+    FixedAnchorDragCallback callback) {
+  fixedAnchorDragCallback_ = std::move(callback);
+}
+
+void InverseCpPlotView::setFixedAnchorDragCancelCallback(
+    FixedAnchorDragCancelCallback callback) {
+  fixedAnchorDragCancelCallback_ = std::move(callback);
+}
+
+void InverseCpPlotView::setRegionPickAnchor(
+    std::optional<std::pair<InverseCpSide, double>> anchor) {
+  regionPickAnchor_ = anchor;
+  regionPickHasCursor_ = false;
+  regionPickCandidate_ = false;
+  if (regionPickPoint_ != nullptr) {
+    regionPickPoint_->data()->clear();
+    regionPickPoint_->setVisible(false);
+  }
+  if (!regionPickAnchor_.has_value()) {
+    if (regionPickMarker_ != nullptr) {
+      regionPickMarker_->setVisible(false);
+    }
+    if (regionPickCursorLine_ != nullptr) {
+      regionPickCursorLine_->setVisible(false);
+    }
+    if (pickZone_ != nullptr) {
+      pickZone_->setVisible(false);
+    }
+    plot_->replot();
+    return;
+  }
+  updateRegionPickPreview();
+}
+
+void InverseCpPlotView::updateRegionPickPreview() {
+  if (regionPickMarker_ == nullptr || regionPickCursorLine_ == nullptr ||
+      pickZone_ == nullptr || regionPickPoint_ == nullptr) {
+    return;
+  }
+  const auto targetCpAt = [this](InverseCpSide side, double x) {
+    QCPGraph* graph =
+        side == InverseCpSide::upper ? targetUpper_ : targetLower_;
+    if (graph == nullptr || graph->dataCount() == 0) {
+      return std::optional<double>{};
+    }
+    const auto data = graph->data();
+    const auto first = data->constBegin();
+    const auto last = data->constEnd();
+    if (x < first->key || x > (last - 1)->key) {
+      return std::optional<double>{};
+    }
+    auto upper = first;
+    for (auto it = first; it != last; ++it) {
+      if (it->key >= x) {
+        upper = it;
+        break;
+      }
+    }
+    if (upper == first) {
+      return std::optional<double>{upper->value};
+    }
+    const auto lower = upper - 1;
+    const double span = upper->key - lower->key;
+    if (!(span > 0.0)) {
+      return std::optional<double>{upper->value};
+    }
+    const double t = (x - lower->key) / span;
+    return std::optional<double>{lower->value + t * (upper->value - lower->value)};
+  };
+  const auto setPoint = [this, &targetCpAt](InverseCpSide side, double x) {
+    const std::optional<double> cp = targetCpAt(side, x);
+    if (!cp.has_value() || !std::isfinite(cp.value())) {
+      regionPickPoint_->data()->clear();
+      regionPickPoint_->setVisible(false);
+      return;
+    }
+    QVector<double> xs{x};
+    QVector<double> ys{cp.value()};
+    regionPickPoint_->setData(xs, ys, true);
+    regionPickPoint_->setVisible(true);
+  };
+  if (!regionPickAnchor_.has_value()) {
+    if (regionPickCandidate_ && std::isfinite(regionPickCandidateX_)) {
+      regionPickMarker_->setVisible(true);
+      regionPickMarker_->start->setCoords(regionPickCandidateX_, -1.0e6);
+      regionPickMarker_->end->setCoords(regionPickCandidateX_, 1.0e6);
+      setPoint(regionPickCandidateSide_, regionPickCandidateX_);
+    } else {
+      regionPickMarker_->setVisible(false);
+      regionPickPoint_->setVisible(false);
+    }
+    regionPickCursorLine_->setVisible(false);
+    pickZone_->setVisible(false);
+    plot_->replot();
+    return;
+  }
+  const InverseCpSide anchorSide = regionPickAnchor_->first;
+  const double anchorX = regionPickAnchor_->second;
+  regionPickMarker_->setVisible(true);
+  regionPickMarker_->start->setCoords(anchorX, -1.0e6);
+  regionPickMarker_->end->setCoords(anchorX, 1.0e6);
+  setPoint(anchorSide, anchorX);
+  if (!regionPickHasCursor_ || regionPickCursorSide_ != anchorSide ||
+      !std::isfinite(regionPickCursorX_)) {
+    regionPickCursorLine_->setVisible(false);
+    pickZone_->setVisible(false);
+    plot_->replot();
+    return;
+  }
+  regionPickCursorLine_->setVisible(true);
+  regionPickCursorLine_->start->setCoords(regionPickCursorX_, -1.0e6);
+  regionPickCursorLine_->end->setCoords(regionPickCursorX_, 1.0e6);
+  const double lower = std::min(anchorX, regionPickCursorX_);
+  const double upper = std::max(anchorX, regionPickCursorX_);
+  const bool usable = upper > lower;
+  pickZone_->setVisible(usable);
+  if (usable) {
+    pickZone_->topLeft->setCoords(lower, 1.0e6);
+    pickZone_->bottomRight->setCoords(upper, -1.0e6);
+  }
+  plot_->replot();
+}
+
 void InverseCpPlotView::setEditingEnabled(bool enabled) {
   if (!enabled && dragging_) {
     finishDrag(true);
+  }
+  if (!enabled && fixedAnchorDragging_) {
+    fixedAnchorDragging_ = false;
+    if (regionPickMarker_ != nullptr) {
+      regionPickMarker_->setVisible(false);
+    }
+    if (regionPickCursorLine_ != nullptr) {
+      regionPickCursorLine_->setVisible(false);
+    }
+    if (pickZone_ != nullptr) {
+      pickZone_->setVisible(false);
+    }
+    if (fixedAnchorDragCancelCallback_) {
+      fixedAnchorDragCancelCallback_();
+    }
   }
   editingEnabled_ = enabled;
   if (enabled) {
@@ -596,6 +835,76 @@ bool InverseCpPlotView::nearestUserMarker(const QPoint& position,
   return found;
 }
 
+bool InverseCpPlotView::nearestFixedMarker(const QPoint& position,
+                                           InverseCpSide& side,
+                                           double& xOverChord) const {
+  constexpr double radius = 12.0;
+  bool found = false;
+  double best = 0.0;
+  for (const InverseCpMarkerView& marker : markers_) {
+    if (!marker.fixed) {
+      continue;
+    }
+    const double px =
+        plot_->xAxis->coordToPixel(marker.xOverChord);
+    const double py =
+        plot_->yAxis->coordToPixel(-marker.pressureCoefficient);
+    const double distance =
+        std::hypot(px - position.x(), py - position.y());
+    if (distance <= radius && (!found || distance < best)) {
+      found = true;
+      best = distance;
+      side = marker.side;
+      xOverChord = marker.xOverChord;
+    }
+  }
+  return found;
+}
+
+void InverseCpPlotView::updateFixedDragMarker(
+    InverseCpSide side, double originalX, double xOverChord) {
+  QCPGraph* graph =
+      side == InverseCpSide::upper ? fixedUpper_ : fixedLower_;
+  if (graph == nullptr || graph->dataCount() == 0) {
+    return;
+  }
+  const auto data = graph->data();
+  QVector<double> xs;
+  QVector<double> ys;
+  xs.reserve(data->size());
+  ys.reserve(data->size());
+  for (auto it = data->constBegin(); it != data->constEnd(); ++it) {
+    xs.push_back(std::abs(it->key - originalX) < 1.0e-12 ? xOverChord
+                                                         : it->key);
+    ys.push_back(it->value);
+  }
+  graph->setData(xs, ys, true);
+  plot_->replot();
+}
+
+void InverseCpPlotView::updateFixedAnchorPreview() {
+  if (!fixedAnchorDragging_ || !fixedAnchorHasOther_ ||
+      regionPickMarker_ == nullptr || regionPickCursorLine_ == nullptr ||
+      pickZone_ == nullptr) {
+    return;
+  }
+  regionPickMarker_->setVisible(true);
+  regionPickMarker_->start->setCoords(fixedAnchorOtherX_, -1.0e6);
+  regionPickMarker_->end->setCoords(fixedAnchorOtherX_, 1.0e6);
+  regionPickCursorLine_->setVisible(true);
+  regionPickCursorLine_->start->setCoords(fixedAnchorCurrentX_, -1.0e6);
+  regionPickCursorLine_->end->setCoords(fixedAnchorCurrentX_, 1.0e6);
+  const double lower = std::min(fixedAnchorOtherX_, fixedAnchorCurrentX_);
+  const double upper = std::max(fixedAnchorOtherX_, fixedAnchorCurrentX_);
+  const bool usable = upper > lower;
+  pickZone_->setVisible(usable);
+  if (usable) {
+    pickZone_->topLeft->setCoords(lower, 1.0e6);
+    pickZone_->bottomRight->setCoords(upper, -1.0e6);
+  }
+  plot_->replot();
+}
+
 bool InverseCpPlotView::nearestTargetSide(const QPoint& position,
                                           InverseCpSide& side) const {
   const double radius =
@@ -661,6 +970,157 @@ bool InverseCpPlotView::eventFilter(QObject* watched, QEvent* event) {
   if (watched != plot_) {
     return QWidget::eventFilter(watched, event);
   }
+  if (regionPickEnabled_) {
+    const auto anchorPixel = [this]() {
+      if (!regionPickAnchor_.has_value() || targetUpper_ == nullptr ||
+          targetLower_ == nullptr) {
+        return QPoint{-10000, -10000};
+      }
+      QCPGraph* graph = regionPickAnchor_->first == InverseCpSide::upper
+                            ? targetUpper_
+                            : targetLower_;
+      if (graph == nullptr || graph->dataCount() == 0) {
+        return QPoint{-10000, -10000};
+      }
+      const auto data = graph->data();
+      const auto first = data->constBegin();
+      const auto last = data->constEnd();
+      const double x = regionPickAnchor_->second;
+      if (x < first->key || x > (last - 1)->key) {
+        return QPoint{-10000, -10000};
+      }
+      auto upper = first;
+      for (auto it = first; it != last; ++it) {
+        if (it->key >= x) {
+          upper = it;
+          break;
+        }
+      }
+      const auto lower = upper == first ? upper : upper - 1;
+      double y = upper->value;
+      const double span = upper->key - lower->key;
+      if (span > 0.0) {
+        y = lower->value + (x - lower->key) / span *
+                               (upper->value - lower->value);
+      }
+      return QPoint(
+          static_cast<int>(plot_->xAxis->coordToPixel(x)),
+          static_cast<int>(plot_->yAxis->coordToPixel(y)));
+    };
+    const auto updateCursor = [this](const QPoint& position) {
+      InverseCpSide side = InverseCpSide::upper;
+      if (!nearestTargetSide(position, side)) {
+        return;
+      }
+      double x = plot_->xAxis->pixelToCoord(position.x());
+      x = std::min(1.0, std::max(0.0, x));
+      regionPickHasCursor_ = true;
+      regionPickCursorSide_ = side;
+      regionPickCursorX_ = x;
+      if (regionPickPressed_) {
+        regionPickCandidate_ = true;
+        regionPickCandidateSide_ = side;
+        regionPickCandidateX_ = x;
+      }
+      updateRegionPickPreview();
+    };
+    if (event->type() == QEvent::MouseButtonPress) {
+      auto* mouse = static_cast<QMouseEvent*>(event);
+      if (mouse->button() != Qt::LeftButton) {
+        return false;
+      }
+      plot_->setFocus(Qt::MouseFocusReason);
+      regionPickPressed_ = true;
+      if (regionPickAnchor_.has_value()) {
+        const QPoint anchor = anchorPixel();
+        if ((mouse->pos() - anchor).manhattanLength() <= 12) {
+          regionPickMovingAnchor_ = true;
+          regionPickCandidate_ = false;
+          regionPickHasCursor_ = false;
+          updateRegionPickPreview();
+          return true;
+        }
+      }
+      regionPickMovingAnchor_ = false;
+      updateCursor(mouse->pos());
+      return true;
+    }
+    if (event->type() == QEvent::MouseMove) {
+      if (regionPickPressed_) {
+        const QPoint position = static_cast<QMouseEvent*>(event)->pos();
+        if (regionPickMovingAnchor_ && regionPickAnchor_.has_value()) {
+          double x = plot_->xAxis->pixelToCoord(position.x());
+          x = std::min(1.0, std::max(0.0, x));
+          regionPickAnchor_->second = x;
+          regionPickHasCursor_ = false;
+          updateRegionPickPreview();
+          return true;
+        }
+        updateCursor(position);
+        return true;
+      }
+      if (regionPickAnchor_.has_value()) {
+        updateCursor(static_cast<QMouseEvent*>(event)->pos());
+      }
+      return false;
+    }
+    if (event->type() == QEvent::MouseButtonRelease) {
+      auto* mouse = static_cast<QMouseEvent*>(event);
+      if (mouse->button() != Qt::LeftButton) {
+        return false;
+      }
+      if (regionPickPressed_) {
+        regionPickPressed_ = false;
+        if (regionPickMovingAnchor_ && regionPickAnchor_.has_value()) {
+          regionPickMovingAnchor_ = false;
+          double x = plot_->xAxis->pixelToCoord(mouse->pos().x());
+          x = std::min(1.0, std::max(0.0, x));
+          regionPickAnchor_->second = x;
+          const InverseCpSide side = regionPickAnchor_->first;
+          regionPickHasCursor_ = false;
+          if (regionAnchorCallback_) {
+            regionAnchorCallback_(side, x);
+          }
+          updateRegionPickPreview();
+          return true;
+        }
+        updateCursor(mouse->pos());
+        const bool haveCandidate = regionPickCandidate_;
+        const InverseCpSide side = regionPickCandidateSide_;
+        const double x = regionPickCandidateX_;
+        regionPickCandidate_ = false;
+        regionPickHasCursor_ = false;
+        if (haveCandidate && regionPickCallback_) {
+          regionPickCallback_(side, x);
+        }
+        updateRegionPickPreview();
+      }
+      return true;
+    }
+    if (event->type() == QEvent::KeyPress &&
+        static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
+      regionPickPressed_ = false;
+      regionPickMovingAnchor_ = false;
+      regionPickCandidate_ = false;
+      regionPickHasCursor_ = false;
+      if (regionPickMarker_ != nullptr) {
+        regionPickMarker_->setVisible(false);
+      }
+      if (regionPickCursorLine_ != nullptr) {
+        regionPickCursorLine_->setVisible(false);
+      }
+      if (pickZone_ != nullptr) {
+        pickZone_->setVisible(false);
+      }
+      if (regionCancelCallback_) {
+        regionCancelCallback_();
+      }
+      return true;
+    }
+    if (event->type() == QEvent::Wheel) {
+      return false;
+    }
+  }
   if (event->type() == QEvent::MouseButtonPress) {
     auto* mouse = static_cast<QMouseEvent*>(event);
     if (dragging_) {
@@ -699,6 +1159,28 @@ bool InverseCpPlotView::eventFilter(QObject* watched, QEvent* event) {
       }
       return true;
     }
+    {
+      InverseCpSide fixedSide = InverseCpSide::upper;
+      double fixedX = 0.0;
+      if (nearestFixedMarker(position, fixedSide, fixedX)) {
+        fixedAnchorDragging_ = true;
+        fixedAnchorDragSide_ = fixedSide;
+        fixedAnchorDragOriginalX_ = fixedX;
+        fixedAnchorCurrentX_ = fixedX;
+        fixedAnchorHasOther_ = false;
+        for (const InverseCpMarkerView& marker : markers_) {
+          if (marker.fixed && marker.side == fixedSide &&
+              std::abs(marker.xOverChord - fixedX) > 1.0e-12) {
+            fixedAnchorOtherX_ = marker.xOverChord;
+            fixedAnchorHasOther_ = true;
+            break;
+          }
+        }
+        updateFixedAnchorPreview();
+        plot_->setCursor(Qt::SizeHorCursor);
+        return true;
+      }
+    }
     InverseCpSide side = InverseCpSide::upper;
     std::size_t index = 0;
     if (nearestUserMarker(position, side, index)) {
@@ -712,6 +1194,40 @@ bool InverseCpPlotView::eventFilter(QObject* watched, QEvent* event) {
       return true;
     }
     return false;
+  }
+  if (event->type() == QEvent::MouseMove && fixedAnchorDragging_) {
+    auto* mouse = static_cast<QMouseEvent*>(event);
+    double x = plot_->xAxis->pixelToCoord(mouse->pos().x());
+    x = std::min(1.0, std::max(0.0, x));
+    fixedAnchorCurrentX_ = x;
+    updateFixedDragMarker(fixedAnchorDragSide_,
+                          fixedAnchorDragOriginalX_, x);
+    updateFixedAnchorPreview();
+    return true;
+  }
+  if (event->type() == QEvent::MouseButtonRelease && fixedAnchorDragging_ &&
+      static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
+    auto* mouse = static_cast<QMouseEvent*>(event);
+    double x = plot_->xAxis->pixelToCoord(mouse->pos().x());
+    x = std::min(1.0, std::max(0.0, x));
+    fixedAnchorDragging_ = false;
+    plot_->setCursor(Qt::ArrowCursor);
+    if (regionPickMarker_ != nullptr) {
+      regionPickMarker_->setVisible(false);
+    }
+    if (regionPickCursorLine_ != nullptr) {
+      regionPickCursorLine_->setVisible(false);
+    }
+    if (pickZone_ != nullptr) {
+      pickZone_->setVisible(false);
+    }
+    if (fixedAnchorDragCallback_) {
+      fixedAnchorDragCallback_(fixedAnchorDragSide_,
+                               fixedAnchorDragOriginalX_, x);
+    } else {
+      plot_->replot();
+    }
+    return true;
   }
   if (event->type() == QEvent::MouseMove && dragging_) {
     auto* mouse = static_cast<QMouseEvent*>(event);
@@ -734,11 +1250,31 @@ bool InverseCpPlotView::eventFilter(QObject* watched, QEvent* event) {
       finishDrag(true);
       return true;
     }
+    if (fixedAnchorDragging_) {
+      fixedAnchorDragging_ = false;
+      plot_->setCursor(Qt::ArrowCursor);
+      if (regionPickMarker_ != nullptr) {
+        regionPickMarker_->setVisible(false);
+      }
+      if (regionPickCursorLine_ != nullptr) {
+        regionPickCursorLine_->setVisible(false);
+      }
+      if (pickZone_ != nullptr) {
+        pickZone_->setVisible(false);
+      }
+      if (fixedAnchorDragCancelCallback_) {
+        fixedAnchorDragCancelCallback_();
+      } else {
+        plot_->replot();
+      }
+      return true;
+    }
     if (editingEnabled_ && dragUndoCallback_ && dragUndoCallback_()) {
       return true;
     }
   }
-  if (event->type() == QEvent::Wheel && dragging_) {
+  if (event->type() == QEvent::Wheel &&
+      (dragging_ || fixedAnchorDragging_)) {
     return true;
   }
   return false;
@@ -815,15 +1351,38 @@ void InverseCpPlotView::clear() {
     graph->setVisible(false);
   }
   segmentZone_->setVisible(false);
+  if (draftZone_ != nullptr) {
+    draftZone_->setVisible(false);
+  }
+  if (regionPickMarker_ != nullptr) {
+    regionPickMarker_->setVisible(false);
+  }
   clearDraftMarkers();
   baselineUpper_->setVisible(false);
   baselineLower_->setVisible(false);
   dragging_ = false;
+  fixedAnchorDragging_ = false;
+  fixedAnchorHasOther_ = false;
   plot_->setCursor(Qt::ArrowCursor);
   updateEmptyHint();
   plot_->xAxis->setRange(0.0, 1.0);
   plot_->yAxis->setRange(-1.0, 1.0);
   plot_->replot();
+}
+
+void InverseCpPlotView::applyDraftZone(bool valid, double lower,
+                                        double upper) {
+  if (draftZone_ == nullptr) {
+    return;
+  }
+  const bool usable = valid && std::isfinite(lower) && std::isfinite(upper) &&
+                      upper > lower;
+  draftZone_->setVisible(usable);
+  if (!usable) {
+    return;
+  }
+  draftZone_->topLeft->setCoords(lower, 1.0e6);
+  draftZone_->bottomRight->setCoords(upper, -1.0e6);
 }
 
 void InverseCpPlotView::applySegmentX(bool valid, double lower,

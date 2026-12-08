@@ -1591,6 +1591,7 @@ struct xfoil::MixedInverseCpSnapshot {
   xfoil::InverseCpTarget target;
   xfoil::InverseCpStagnationAnchor stagnation;
   std::optional<xfoil::InverseTargetSegment> targetSegment;
+  std::optional<xfoil::InverseCpSide> targetSegmentSide;
 };
 
 xfoil::Result<xfoil::MixedInverseCpSnapshot> cpSnapshot(
@@ -1603,6 +1604,13 @@ xfoil::Result<xfoil::MixedInverseCpRegionMapping> setCpTargetRegion(
     const xfoil::InverseCpTarget& target,
     const xfoil::InverseCpRegion& region,
     const xfoil::InverseCpConversionContext& context);
+
+xfoil::Result<xfoil::MixedInverseCpRegionMapping> extendCpTargetRegion(
+    const xfoil::InverseCpTarget& target,
+    const xfoil::InverseCpRegion& region,
+    const xfoil::InverseCpConversionContext& context);
+
+xfoil::Result<void> resetCpTargetToCurrentDistribution();
 ```
 
 `cpSnapshot` builds the same canonical mixed Cp sampling grid as the Full
@@ -1635,10 +1643,34 @@ grid failure or any conversion failure leaves the workspace unchanged. No GUI
 draft, file I/O, execute, geometry transfer or resampling of the QDES grid
 occurs.
 
+`extendCpTargetRegion` is the explicit cumulative QDES operation. Without an
+existing target segment it behaves exactly like `setCpTargetRegion`. With an
+existing segment on the same canonical surface it keeps the existing target Q
+outside the new resolved region, uses only the new region's Cp target inside
+it, and extends the segment to
+`[min(old.first,new.first), max(old.last,new.last)]`. Values between two
+separated edited regions therefore remain the previously applied target; no
+automatic smoothing or reset is inserted. The existing target segment side is
+derived from the canonical `SSPEC`/`SSPLE` panel sampling state and is exposed
+as `MixedInverseCpSnapshot::targetSegmentSide`; a segment that crosses the
+surface boundary or has no unambiguous side fails with
+`mixedInverse.targetSegmentSideAmbiguous`. A new region on the other surface
+fails with `mixedInverse.targetSideLocked` and a message that asks the user to
+reset the target to current Q; it does not reset or switch surfaces
+automatically. A successful cumulative apply invalidates the previous result
+and restore checkpoint, leaves the working geometry unchanged, does no execute
+and commits only after the complete candidate target/segment validation.
+
+`resetCpTargetToCurrentDistribution` is the explicit Cp-workflow reset: it
+sets the target to the current Q, clears the target segment and its side lock,
+and invalidates the result and restore checkpoint. The historical
+`resetTargetToCurrentDistribution` keeps its segment-retention contract.
+
 The adapter reuses `inverseCp.*`, adds `mixedInverse.cpSamplingFailed` for the
 grid construction and adds `mixedInverse.invalidRegion`,
-`mixedInverse.segmentTooShort` and `mixedInverse.regionNotContiguous` for region
-resolution.
+`mixedInverse.segmentTooShort`, `mixedInverse.regionNotContiguous`,
+`mixedInverse.targetSegmentSideAmbiguous` and
+`mixedInverse.targetSideLocked` for region and side-lock resolution.
 
 Execution and one-step restore:
 
@@ -2754,6 +2786,76 @@ Apply errors such as `inverseCp.stagnationMismatch`,
 the workspace unchanged. No Full Cp editing exists in the Selected
 cp-Region mode; Analysis-Cp import, file I/O, automatic execute and host
 transfers remain outside this slice.
+
+#### Selected cp-Region editing (INV-Cp7)
+
+The `Selected cp-Region`/Mixed `Cp Design` page exposes `Select Cp Region`,
+`Set Cp Region…`, `Control points…`, `Apply Cp Region`, `Cancel` and
+`Reset target to current Q`. Outside a draft only the selection/setup/reset
+actions are visible; while the local draft is active the edit/apply/cancel
+actions replace them, with the reset action still available.
+
+`Select Cp Region` activates a local two-click picker on the current Target Cp
+curve. The first left click fixes the surface and the first x/c boundary; the
+second left click must be on the same surface and establishes the other
+boundary. Drags do not count as clicks, left pan is disabled during selection,
+wheel zoom and right-click fit remain available, and `Escape` or a second
+button click cancels the local selection. The requested boundaries are resolved
+to existing panel points through `cpRegionMapping`; the actual resolved
+boundaries and inclusive panel indices are shown. A click sequence on another
+surface is rejected with a clear message. `Set Cp Region…` is the numeric
+alternative with Upper/Lower, start/end x/c, locale plus C-locale fallback,
+read-only resolved boundaries/indices, and the same side-lock check.
+
+A selected-region draft owns only local data: the baseline target Cp, the
+chosen side, the requested and resolved region, fixed zero-ΔCp boundary
+anchors, user nodes, the evaluated ΔCp/edited target and the existing
+cumulative segment. It touches no workspace until Apply. With no existing
+segment the baseline is the current Cp; with an existing segment on the same
+side it is the current workspace Target Cp, so earlier edits remain visible.
+`Ctrl + left click` adds a node inside the resolved region, `Alt + left click`
+removes a user node, a left drag moves it (x/c clamped between the neighbouring
+controls), and `Escape` restores the drag start or the last completed drag.
+Fixed region boundaries are not movable or deletable. All spacing uses
+`inverseCpDraftMinimumSpacing`; points outside the region, crossing boundaries
+or below the minimum are rejected without silent merging. `Control points…`
+edits the same draft through a one-side numeric table with read-only fixed
+boundaries and the same spacing/sorted-order contract.
+
+The draft evaluates only through `applySelectedRegionCpDraft`, so the result is
+`Cp_edited = Cp_baseline + ΔCp` inside the resolved region and exactly the
+baseline outside. The ΔCp spline has zero value and zero first derivative at
+both resolved boundaries (C1); fixed boundary anchors remain at zero. The main
+Cp plot shows current Cp, the dashed baseline target, the solid edited target,
+the existing segment zone and the new draft region as two distinguishable
+zones, plus fixed/user markers. The difference plot shows
+`Edited Cp - baseline Cp` live and rescales its value axis to the current
+extremes while preserving x zoom/pan.
+
+`Apply Cp Region` converts the local draft to a full owning `InverseCpTarget`
+and calls the existing worker/Mixed workspace path. With no existing segment it
+uses `setCpTargetRegion`; with an existing segment on the same side it uses
+`extendCpTargetRegion`, producing the cumulative segment union and preserving
+the old target outside the new region. It never executes, transfers geometry,
+reads a file or changes the working geometry. On success the workspace target
+and segment are updated, the result/diagnostics/restore checkpoint are
+invalidated, the workspace becomes dirty, the applied comparison
+`Applied Cp - baseline Cp` and read-only nodes remain visible, and no automatic
+execute occurs. Apply errors leave the workspace, target and segment unchanged
+and keep the draft editable. `Cancel` discards only the local draft/selection
+and restores the normal `Target Cp - Current Cp` view; it starts no worker job.
+
+After a successful apply, the segment's side remains locked for further
+cumulative edits. A new round on the same side uses the applied workspace
+target as its new baseline, clears user nodes and starts ΔCp at zero while the
+existing union remains visible. A different surface is rejected with a message
+to reset the target. `Reset target to current Q` uses the explicit
+`resetCpTargetToCurrentDistribution` operation: target becomes current,
+segment and side lock are removed, result/restore are invalidated, the draft is
+discarded and either surface can be edited again. A successful Mixed-Inverse
+execute retains target and segment and therefore does not release the lock;
+the user must reset explicitly. Expert Q remains available and after apply shows
+the updated target Q/segment without automatic tab switching or execute.
 
 #### Full Inverse operations (INV-5)
 

@@ -304,6 +304,16 @@ class XFoilInverseDesignWidgetMixedOperationsTests : public QObject {
     QVERIFY(!mark->isChecked());
   }
 
+  void maxIterationsDefaultsToSeven() {
+    XFoilInverseDesignWidget widget;
+    QVERIFY(widget.applySetup(setupFor(makeNaca(2412))).isOk());
+    widget.setCurrentMode(InverseDesignMode::mixedInverse);
+    QLineEdit* iterations =
+        child<QLineEdit>(widget, "mixedInverseMaxIterationsEdit");
+    QVERIFY(iterations != nullptr);
+    QCOMPARE(iterations->text(), QStringLiteral("7"));
+  }
+
   void executeAndRestoreOneStep() {
     XFoilInverseDesignWidget widget;
     QVERIFY(widget.applySetup(setupFor(makeNaca(2412))).isOk());

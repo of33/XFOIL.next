@@ -144,6 +144,17 @@ class GuiInverseDesignWorker : public QObject {
   coefficientSpectrum() const;
 
   [[nodiscard]]
+  Result<MixedInverseCpRegionMapping> mixedCpRegionMapping(
+      const InverseCpRegion& region) const;
+  [[nodiscard]]
+  Result<InverseWorkerSnapshot> setMixedCpTargetRegion(
+      const InverseCpTarget& target, const InverseCpRegion& region);
+  [[nodiscard]]
+  Result<InverseWorkerSnapshot> extendMixedCpTargetRegion(
+      const InverseCpTarget& target, const InverseCpRegion& region);
+  [[nodiscard]]
+  Result<InverseWorkerSnapshot> resetMixedCpTargetToCurrent();
+  [[nodiscard]]
   Result<InverseWorkerSnapshot> setMixedTargetDistribution(
       const InverseTargetDistribution& target);
   [[nodiscard]]

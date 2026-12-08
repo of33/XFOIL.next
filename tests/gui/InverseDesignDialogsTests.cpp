@@ -46,11 +46,14 @@ namespace {
 
 using xfoil::FullInverseCoefficientRow;
 using xfoil::FullInverseDesignDefinition;
+using xfoil::InverseCpRegion;
+using xfoil::InverseCpSide;
 using xfoil::InverseOperatingSpecificationKind;
 using xfoil::gui::InversePerturbRequest;
 using xfoil::InverseTargetPoint;
 using xfoil::InverseTargetSegment;
 using xfoil::gui::InverseMixedTargetDialog;
+using xfoil::gui::InverseCpRegionDialog;
 using xfoil::gui::InverseOperatingDialog;
 using xfoil::gui::InversePerturbDialog;
 using xfoil::gui::InverseSegmentDialog;
@@ -78,6 +81,59 @@ class InverseDesignDialogsTests : public QObject {
   void init() {
     QVERIFY(QApplication::instance() != nullptr);
     QCOMPARE(QGuiApplication::platformName(), QStringLiteral("offscreen"));
+  }
+
+  void cpRegionDialogResolvesAndShowsResolvedBounds() {
+    InverseCpRegion initial;
+    initial.side = InverseCpSide::upper;
+    initial.startXOverChord = 0.3;
+    initial.endXOverChord = 0.7;
+    InverseCpRegionDialog dialog(initial);
+    bool called = false;
+    dialog.setMappingCallback(
+        [&called](const xfoil::InverseCpRegion& region) {
+          called = true;
+          xfoil::MixedInverseCpRegionMapping mapping;
+          mapping.requestedRegion = region;
+          mapping.targetSegment.firstIndex = 7;
+          mapping.targetSegment.lastIndex = 19;
+          mapping.resolvedStartXOverChord = 0.31;
+          mapping.resolvedEndXOverChord = 0.69;
+          return xfoil::Result<xfoil::MixedInverseCpRegionMapping>::ok(
+              mapping);
+        });
+    dialog.sideCombo()->setCurrentIndex(1);
+    dialog.startEdit()->setText(QStringLiteral("0.7"));
+    dialog.endEdit()->setText(QStringLiteral("0.3"));
+    dialog.applyButton()->click();
+    QVERIFY(called);
+    const auto mapping = dialog.mapping();
+    QVERIFY(mapping.isOk());
+    QCOMPARE(mapping.value().targetSegment.firstIndex, std::size_t{7});
+    QCOMPARE(mapping.value().targetSegment.lastIndex, std::size_t{19});
+    QCOMPARE(mapping.value().requestedRegion.side, InverseCpSide::lower);
+    QCOMPARE(dialog.firstIndexLabel()->text(), QStringLiteral("7"));
+    QCOMPARE(dialog.lastIndexLabel()->text(), QStringLiteral("19"));
+  }
+
+  void cpRegionDialogRejectsInvalidAndMappingErrors() {
+    InverseCpRegion initial;
+    initial.side = InverseCpSide::upper;
+    initial.startXOverChord = 0.3;
+    initial.endXOverChord = 0.7;
+    InverseCpRegionDialog dialog(initial);
+    dialog.setMappingCallback([](const xfoil::InverseCpRegion&) {
+      return xfoil::Result<xfoil::MixedInverseCpRegionMapping>::fail(
+          xfoil::Error::make(xfoil::ErrorCategory::invalidArgument,
+                             "mixedInverse.targetSideLocked",
+                             "locked", "inverse.cpRegion"));
+    });
+    dialog.startEdit()->setText(QStringLiteral("not-a-number"));
+    QVERIFY(dialog.region().isErr());
+    dialog.startEdit()->setText(QStringLiteral("0.2"));
+    dialog.applyButton()->click();
+    QVERIFY(dialog.mapping().isErr());
+    QVERIFY(!dialog.validationLabel()->text().isEmpty());
   }
 
   void operatingDialogShowsCurrentSpecAndCollectsChanges() {

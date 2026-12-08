@@ -36,17 +36,18 @@
 #include <utility>
 #include <vector>
 
+#include <QPoint>
 #include <QWidget>
 
 #include "xfoil/InverseCpConversion.h"
 
 class QCPGraph;
+class QCPItemLine;
 class QCPItemRect;
 class QCustomPlot;
 class QEvent;
 class QLabel;
 class QMouseEvent;
-class QPoint;
 class QString;
 class QShowEvent;
 
@@ -100,6 +101,15 @@ class InverseCpPlotView : public QWidget {
   using DragEndCallback = std::function<void()>;
   using DragCancelCallback = std::function<void()>;
   using DragUndoCallback = std::function<bool()>;
+  using RegionPickCallback =
+      std::function<void(InverseCpSide, double xOverChord)>;
+  using RegionCancelCallback = std::function<void()>;
+  using RegionAnchorCallback =
+      std::function<void(InverseCpSide, double xOverChord)>;
+  using FixedAnchorDragCallback = std::function<void(
+      InverseCpSide side, double originalXOverChord,
+      double xOverChord)>;
+  using FixedAnchorDragCancelCallback = std::function<void()>;
 
   explicit InverseCpPlotView(Kind kind, QWidget* parent = nullptr);
   ~InverseCpPlotView() override;
@@ -125,7 +135,9 @@ class InverseCpPlotView : public QWidget {
       const InverseCpTarget& edited,
       const std::vector<InverseCpMarkerView>& markers,
       std::optional<std::pair<InverseCpSide, std::size_t>> active,
-      bool fit);
+      bool fit,
+      std::optional<std::pair<double, double>> existingSegment = std::nullopt,
+      std::optional<std::pair<double, double>> draftRegion = std::nullopt);
   void setEditingEnabled(bool enabled);
   void setDifferenceLabel(const QString& label);
   void setAddNodeCallback(AddNodeCallback callback);
@@ -135,6 +147,15 @@ class InverseCpPlotView : public QWidget {
   void setDragEndCallback(DragEndCallback callback);
   void setDragCancelCallback(DragCancelCallback callback);
   void setDragUndoCallback(DragUndoCallback callback);
+  void setRegionPickEnabled(bool enabled);
+  void setRegionPickCallback(RegionPickCallback callback);
+  void setRegionCancelCallback(RegionCancelCallback callback);
+  void setRegionAnchorCallback(RegionAnchorCallback callback);
+  void setFixedAnchorDragCallback(FixedAnchorDragCallback callback);
+  void setFixedAnchorDragCancelCallback(
+      FixedAnchorDragCancelCallback callback);
+  void setRegionPickAnchor(
+      std::optional<std::pair<InverseCpSide, double>> anchor);
   [[nodiscard]]
   bool dragging() const noexcept {
     return dragging_;
@@ -219,6 +240,11 @@ class InverseCpPlotView : public QWidget {
   [[nodiscard]]
   bool nearestUserMarker(const QPoint& position, InverseCpSide& side,
                          std::size_t& index) const;
+  bool nearestFixedMarker(const QPoint& position, InverseCpSide& side,
+                          double& xOverChord) const;
+  void updateFixedDragMarker(InverseCpSide side, double originalX,
+                             double xOverChord);
+  void updateFixedAnchorPreview();
   [[nodiscard]]
   bool nearestTargetSide(const QPoint& position,
                          InverseCpSide& side) const;
@@ -227,6 +253,8 @@ class InverseCpPlotView : public QWidget {
                              const QPoint& position) const;
   void finishDrag(bool cancelled);
   void applySegmentX(bool valid, double lower, double upper);
+  void applyDraftZone(bool valid, double lower, double upper);
+  void updateRegionPickPreview();
   void updateEmptyHint();
   bool computeDifference(const InverseCpTarget& current,
                          const InverseCpTarget& target);
@@ -248,6 +276,18 @@ class InverseCpPlotView : public QWidget {
   QCPGraph* userLower_{};
   QCPGraph* activeNode_{};
   QCPItemRect* segmentZone_{};
+  QCPItemRect* draftZone_{};
+  QCPItemRect* pickZone_{};
+  QCPItemLine* regionPickMarker_{};
+  QCPItemLine* regionPickCursorLine_{};
+  QCPGraph* regionPickPoint_{};
+  std::optional<std::pair<InverseCpSide, double>> regionPickAnchor_;
+  bool regionPickHasCursor_{false};
+  double regionPickCursorX_{};
+  InverseCpSide regionPickCursorSide_{InverseCpSide::upper};
+  bool regionPickCandidate_{false};
+  double regionPickCandidateX_{};
+  InverseCpSide regionPickCandidateSide_{InverseCpSide::upper};
   InteractivePlotController* interaction_{};
   XRangeCallback xRangeChanged_;
   FitCallback fitCallback_;
@@ -261,6 +301,15 @@ class InverseCpPlotView : public QWidget {
   std::size_t targetPointCount_{0};
   bool editingEnabled_{false};
   bool dragging_{false};
+  bool regionPickEnabled_{false};
+  bool regionPickPressed_{false};
+  bool regionPickMovingAnchor_{false};
+  bool fixedAnchorDragging_{false};
+  InverseCpSide fixedAnchorDragSide_{InverseCpSide::upper};
+  double fixedAnchorDragOriginalX_{};
+  bool fixedAnchorHasOther_{false};
+  double fixedAnchorOtherX_{};
+  double fixedAnchorCurrentX_{};
   InverseCpSide dragSide_{InverseCpSide::upper};
   std::size_t dragIndex_{0};
   std::vector<InverseCpMarkerView> markers_;
@@ -271,6 +320,11 @@ class InverseCpPlotView : public QWidget {
   DragEndCallback dragEndCallback_;
   DragCancelCallback dragCancelCallback_;
   DragUndoCallback dragUndoCallback_;
+  RegionPickCallback regionPickCallback_;
+  RegionCancelCallback regionCancelCallback_;
+  RegionAnchorCallback regionAnchorCallback_;
+  FixedAnchorDragCallback fixedAnchorDragCallback_;
+  FixedAnchorDragCancelCallback fixedAnchorDragCancelCallback_;
   bool firstShow_{true};
 };
 

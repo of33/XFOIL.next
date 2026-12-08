@@ -35,6 +35,7 @@
 #include <QDialog>
 
 #include "xfoil/FullInverseDesignWorkspace.h"
+#include "xfoil/MixedInverseDesignWorkspace.h"
 #include "xfoil/InverseDesignData.h"
 #include "xfoil/Result.h"
 
@@ -105,6 +106,74 @@ class InverseOperatingDialog : public QDialog {
   QPushButton* deleteValueButton_{};
   QPushButton* applyButton_{};
   QLabel* validationLabel_{};
+};
+
+class InverseCpRegionDialog : public QDialog {
+ public:
+  using MappingCallback = std::function<
+      Result<MixedInverseCpRegionMapping>(const InverseCpRegion&)>;
+
+  explicit InverseCpRegionDialog(const InverseCpRegion& initial,
+                                 QWidget* parent = nullptr);
+
+  void setMappingCallback(MappingCallback callback);
+  [[nodiscard]]
+  Result<InverseCpRegion> region() const;
+  [[nodiscard]]
+  Result<MixedInverseCpRegionMapping> mapping() const;
+
+  [[nodiscard]]
+  QComboBox* sideCombo() const noexcept {
+    return sideCombo_;
+  }
+  [[nodiscard]]
+  QLineEdit* startEdit() const noexcept {
+    return startEdit_;
+  }
+  [[nodiscard]]
+  QLineEdit* endEdit() const noexcept {
+    return endEdit_;
+  }
+  [[nodiscard]]
+  QLabel* resolvedStartLabel() const noexcept {
+    return resolvedStartLabel_;
+  }
+  [[nodiscard]]
+  QLabel* resolvedEndLabel() const noexcept {
+    return resolvedEndLabel_;
+  }
+  [[nodiscard]]
+  QLabel* firstIndexLabel() const noexcept {
+    return firstIndexLabel_;
+  }
+  [[nodiscard]]
+  QLabel* lastIndexLabel() const noexcept {
+    return lastIndexLabel_;
+  }
+  [[nodiscard]]
+  QPushButton* applyButton() const noexcept {
+    return applyButton_;
+  }
+  [[nodiscard]]
+  QLabel* validationLabel() const noexcept {
+    return validationLabel_;
+  }
+
+ private:
+  void onApply();
+  void updateMappingLabels();
+
+  QComboBox* sideCombo_{};
+  QLineEdit* startEdit_{};
+  QLineEdit* endEdit_{};
+  QLabel* resolvedStartLabel_{};
+  QLabel* resolvedEndLabel_{};
+  QLabel* firstIndexLabel_{};
+  QLabel* lastIndexLabel_{};
+  QLabel* validationLabel_{};
+  QPushButton* applyButton_{};
+  std::optional<MixedInverseCpRegionMapping> mapping_;
+  MappingCallback mappingCallback_;
 };
 
 class InverseTargetDialog : public QDialog {

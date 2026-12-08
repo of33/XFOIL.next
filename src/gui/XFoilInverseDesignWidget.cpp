@@ -56,8 +56,10 @@
 #include <QVBoxLayout>
 
 #include "FullCpDraftDialog.h"
+#include "SelectedRegionCpDraftDialog.h"
 #include "InverseDesignDialogs.h"
 #include "model/FullCpDraft.h"
+#include "model/SelectedRegionCpDraft.h"
 #include "plots/GeometryDesignPlotView.h"
 #include "plots/InverseCpPlotView.h"
 #include "plots/InversePlotView.h"
@@ -290,6 +292,12 @@ class XFoilInverseDesignWidget::Impl {
     QFrame* constraintsPanel{};
     QPushButton* editTarget{};
     QPushButton* resetTarget{};
+    QPushButton* selectCpRegion{};
+    QPushButton* setCpRegion{};
+    QPushButton* editCpRegionPoints{};
+    QPushButton* applyCpRegion{};
+    QPushButton* cancelCpRegion{};
+    QPushButton* resetCpTarget{};
     QPushButton* markSegment{};
     QPushButton* setSegment{};
     QPushButton* clearSegment{};
@@ -322,6 +330,40 @@ class XFoilInverseDesignWidget::Impl {
   void updateControls();
   void updateExpertPanelVisibility();
   void updateFullMappingDefaults();
+  void startSelectedRegionPicking();
+  void cancelSelectedRegionPicking();
+  void handleSelectedRegionPick(InverseCpSide side, double xOverChord);
+  void handleSelectedRegionAnchorMoved(InverseCpSide side,
+                                       double xOverChord);
+  void handleSelectedRegionFixedAnchorDrag(InverseCpSide side,
+                                           double originalX,
+                                           double xOverChord);
+  void cancelSelectedRegionFixedAnchorDrag();
+  void openSelectedRegionDialog();
+  void startSelectedRegionDraft(
+      const InverseCpRegion& requestedRegion,
+      const MixedInverseCpRegionMapping& mapping);
+  void cancelSelectedRegionDraft();
+  void applySelectedRegionDraft();
+  void openSelectedRegionControlPointDialog();
+  void refreshSelectedRegionDraft(bool fit, bool hasSegment,
+                                  double segmentLowerX,
+                                  double segmentUpperX);
+  void handleSelectedRegionAddNode(InverseCpSide side, double xOverChord);
+  void handleSelectedRegionDeleteNode(InverseCpSide side,
+                                      std::size_t index);
+  void handleSelectedRegionDragStart(InverseCpSide side,
+                                     std::size_t index);
+  void handleSelectedRegionDragMove(double xOverChord,
+                                    double pressureCoefficient);
+  void handleSelectedRegionDragEnd();
+  void handleSelectedRegionDragCancel();
+  bool handleSelectedRegionUndoLastDrag();
+  void clearSelectedRegionState();
+  Result<MixedInverseCpRegionMapping> resolveMixedCpRegion(
+      const InverseCpRegion& region);
+  Result<void> checkSelectedRegionSide(
+      const InverseCpRegion& region) const;
   void startFullCpEditing();
   void cancelFullCpEditing();
   void applyFullCpTarget();
@@ -472,6 +514,21 @@ class XFoilInverseDesignWidget::Impl {
   std::size_t cpDragIndex_{0};
   bool cpDragActive_{false};
   std::optional<CpDragUndo> cpUndoDrag_;
+  std::unique_ptr<SelectedRegionCpDraft> cpRegionDraft_;
+  bool cpRegionEditing_{false};
+  bool cpRegionComparison_{false};
+  bool cpRegionPicking_{false};
+  bool cpRegionHasFirst_{false};
+  InverseCpSide cpRegionPickSide_{InverseCpSide::upper};
+  double cpRegionPickFirstX_{};
+  SelectedRegionCpNode cpRegionDragOriginal_{};
+  std::size_t cpRegionDragIndex_{0};
+  bool cpRegionDragActive_{false};
+  struct CpRegionDragUndo {
+    std::size_t index{0};
+    SelectedRegionCpNode node{};
+  };
+  std::optional<CpRegionDragUndo> cpRegionUndo_;
 };
 
 void XFoilInverseDesignWidget::Impl::startWorker() {
@@ -555,6 +612,9 @@ void XFoilInverseDesignWidget::Impl::build() {
 
   QObject::connect(modeTabs_, &QTabWidget::currentChanged, owner_,
                    [this](int index) {
+                     if (cpRegionPicking_) {
+                       cancelSelectedRegionPicking();
+                     }
                      mode_ = index == 1 ? InverseDesignMode::mixedInverse
                                         : InverseDesignMode::fullInverse;
                    });
@@ -761,6 +821,65 @@ void XFoilInverseDesignWidget::Impl::buildPage(
     QObject::connect(fullControls_.operatingSpec,
                      &QPushButton::clicked, owner_,
                      [this]() { openFullOperatingDialog(); });
+  } else if (mode == InverseDesignMode::mixedInverse) {
+    auto* cpEditBar = new QWidget(page.cpDesignPage);
+    auto* cpEditLayout = new QHBoxLayout(cpEditBar);
+    cpEditLayout->setContentsMargins(0, 0, 0, 0);
+    cpEditLayout->setSpacing(4);
+    mixedControls_.selectCpRegion = new QPushButton(
+        QStringLiteral("Select Cp Region"), cpEditBar);
+    mixedControls_.selectCpRegion->setObjectName(
+        QStringLiteral("mixedInverseSelectCpRegionButton"));
+    mixedControls_.selectCpRegion->setCheckable(true);
+    mixedControls_.selectCpRegion->setToolTip(
+        QStringLiteral("Pick the two x/c boundaries on one Cp surface."));
+    mixedControls_.setCpRegion = new QPushButton(
+        QStringLiteral("Set Cp Region…"), cpEditBar);
+    mixedControls_.setCpRegion->setObjectName(
+        QStringLiteral("mixedInverseSetCpRegionButton"));
+    mixedControls_.editCpRegionPoints = new QPushButton(
+        QStringLiteral("Control points…"), cpEditBar);
+    mixedControls_.editCpRegionPoints->setObjectName(
+        QStringLiteral("mixedInverseEditCpRegionPointsButton"));
+    mixedControls_.applyCpRegion = new QPushButton(
+        QStringLiteral("Apply Cp Region"), cpEditBar);
+    mixedControls_.applyCpRegion->setObjectName(
+        QStringLiteral("mixedInverseApplyCpRegionButton"));
+    mixedControls_.cancelCpRegion = new QPushButton(
+        QStringLiteral("Cancel"), cpEditBar);
+    mixedControls_.cancelCpRegion->setObjectName(
+        QStringLiteral("mixedInverseCancelCpRegionButton"));
+    mixedControls_.resetCpTarget = new QPushButton(
+        QStringLiteral("Reset target to current Q"), cpEditBar);
+    mixedControls_.resetCpTarget->setObjectName(
+        QStringLiteral("mixedInverseResetCpTargetButton"));
+    cpEditLayout->addWidget(mixedControls_.selectCpRegion);
+    cpEditLayout->addWidget(mixedControls_.setCpRegion);
+    cpEditLayout->addWidget(mixedControls_.editCpRegionPoints);
+    cpEditLayout->addWidget(mixedControls_.applyCpRegion);
+    cpEditLayout->addWidget(mixedControls_.cancelCpRegion);
+    cpEditLayout->addStretch(1);
+    cpEditLayout->addWidget(mixedControls_.resetCpTarget);
+    cpDesignLayout->addWidget(cpEditBar);
+
+    QObject::connect(
+        mixedControls_.selectCpRegion, &QPushButton::clicked, owner_,
+        [this]() { startSelectedRegionPicking(); });
+    QObject::connect(mixedControls_.setCpRegion,
+                     &QPushButton::clicked, owner_,
+                     [this]() { openSelectedRegionDialog(); });
+    QObject::connect(mixedControls_.editCpRegionPoints,
+                     &QPushButton::clicked, owner_,
+                     [this]() { openSelectedRegionControlPointDialog(); });
+    QObject::connect(mixedControls_.applyCpRegion,
+                     &QPushButton::clicked, owner_,
+                     [this]() { applySelectedRegionDraft(); });
+    QObject::connect(mixedControls_.cancelCpRegion,
+                     &QPushButton::clicked, owner_,
+                     [this]() { cancelSelectedRegionDraft(); });
+    QObject::connect(mixedControls_.resetCpTarget,
+                     &QPushButton::clicked, owner_,
+                     [this]() { resetMixedTarget(); });
   }
 
   page.cpDesignSplitter = new QSplitter(Qt::Vertical, page.cpDesignPage);
@@ -789,6 +908,47 @@ void XFoilInverseDesignWidget::Impl::buildPage(
         [this]() { handleCpDragCancel(); });
     page.cpView->setDragUndoCallback(
         [this]() { return handleCpUndoLastDrag(); });
+  } else if (mode == InverseDesignMode::mixedInverse) {
+    page.cpView->setRegionPickCallback(
+        [this](InverseCpSide side, double x) {
+          handleSelectedRegionPick(side, x);
+        });
+    page.cpView->setRegionCancelCallback([this]() {
+      cancelSelectedRegionPicking();
+      setMixedStatus(QStringLiteral("Cp region selection cancelled"));
+    });
+    page.cpView->setRegionAnchorCallback(
+        [this](InverseCpSide side, double x) {
+          handleSelectedRegionAnchorMoved(side, x);
+        });
+    page.cpView->setFixedAnchorDragCallback(
+        [this](InverseCpSide side, double originalX, double x) {
+          handleSelectedRegionFixedAnchorDrag(side, originalX, x);
+        });
+    page.cpView->setFixedAnchorDragCancelCallback(
+        [this]() { cancelSelectedRegionFixedAnchorDrag(); });
+    page.cpView->setAddNodeCallback(
+        [this](InverseCpSide side, double x) {
+          handleSelectedRegionAddNode(side, x);
+        });
+    page.cpView->setDeleteNodeCallback(
+        [this](InverseCpSide side, std::size_t index) {
+          handleSelectedRegionDeleteNode(side, index);
+        });
+    page.cpView->setDragStartCallback(
+        [this](InverseCpSide side, std::size_t index) {
+          handleSelectedRegionDragStart(side, index);
+        });
+    page.cpView->setDragMoveCallback(
+        [this](double x, double cp) {
+          handleSelectedRegionDragMove(x, cp);
+        });
+    page.cpView->setDragEndCallback(
+        [this]() { handleSelectedRegionDragEnd(); });
+    page.cpView->setDragCancelCallback(
+        [this]() { handleSelectedRegionDragCancel(); });
+    page.cpView->setDragUndoCallback(
+        [this]() { return handleSelectedRegionUndoLastDrag(); });
   }
   QHBoxLayout* cpHeader = nullptr;
   QWidget* cpPanel = makePanel(
@@ -1281,7 +1441,8 @@ void XFoilInverseDesignWidget::Impl::buildMixedControls(
   execute->addWidget(new QLabel(QStringLiteral("Max iterations"),
                                 executeContent),
                      0, 0);
-  mixedControls_.maxIterations = new QLineEdit(executeContent);
+  mixedControls_.maxIterations = new QLineEdit(
+      QStringLiteral("7"), executeContent);
   mixedControls_.maxIterations->setObjectName(
       QStringLiteral("mixedInverseMaxIterationsEdit"));
   mixedControls_.maxIterations->setPlaceholderText(
@@ -1432,6 +1593,7 @@ Result<void> XFoilInverseDesignWidget::Impl::applySetup(
   cpComparison_ = false;
   cpActiveNode_.reset();
   cpUndoDrag_.reset();
+  clearSelectedRegionState();
   fullPage_.cpView->setEditingEnabled(false);
   updateFullMappingDefaults();
   refreshAll(true);
@@ -1463,6 +1625,7 @@ Result<void> XFoilInverseDesignWidget::Impl::resetMode(
     return Result<void>::fail(result->error());
   }
   snapshot_ = std::move(result->value());
+  clearSelectedRegionState();
   if (mode == InverseDesignMode::fullInverse) {
     cpDraft_.reset();
     cpEditing_ = false;
@@ -1606,11 +1769,20 @@ void XFoilInverseDesignWidget::Impl::refreshMixed(bool fit) {
                       std::isfinite(segmentUpperX);
       }
     }
-    mixedPage_.cpView->setSnapshot(cp.current, cp.target, hasSegmentX,
-                                   segmentLowerX, segmentUpperX, fit);
-    mixedPage_.cpDifferenceView->setSnapshot(
-        cp.current, cp.target, hasSegmentX, segmentLowerX, segmentUpperX,
-        fit);
+    if (cpRegionDraft_ != nullptr &&
+        (cpRegionEditing_ || cpRegionComparison_)) {
+      refreshSelectedRegionDraft(fit, hasSegmentX, segmentLowerX,
+                                 segmentUpperX);
+    } else {
+      mixedPage_.cpView->setSnapshot(cp.current, cp.target, hasSegmentX,
+                                     segmentLowerX, segmentUpperX, fit);
+      mixedPage_.cpDifferenceView->setSnapshot(
+          cp.current, cp.target, hasSegmentX, segmentLowerX, segmentUpperX,
+          fit);
+      mixedPage_.cpDifferenceView->setDifferenceLabel(
+          QStringLiteral("Target Cp - Current Cp"));
+      mixedPage_.cpDifferenceView->fitYVisibleData();
+    }
   } else {
     mixedPage_.cpView->clear();
     mixedPage_.cpDifferenceView->clear();
@@ -1932,6 +2104,502 @@ void XFoilInverseDesignWidget::Impl::handleCpDragCancel() {
       QStringLiteral("Full Cp drag cancelled"));
 }
 
+Result<void> XFoilInverseDesignWidget::Impl::checkSelectedRegionSide(
+    const InverseCpRegion& region) const {
+  if (!snapshot_.has_value() || !snapshot_->mixedCpSnapshot.has_value()) {
+    return Result<void>::ok();
+  }
+  const MixedInverseCpSnapshot& cp = *snapshot_->mixedCpSnapshot;
+  if (!cp.targetSegment.has_value()) {
+    return Result<void>::ok();
+  }
+  if (!cp.targetSegmentSide.has_value()) {
+    return Result<void>::fail(Error::make(
+        ErrorCategory::invalidState,
+        "mixedInverse.targetSegmentSideAmbiguous",
+        "The current QDES target segment side is not unambiguous. Reset "
+        "the target to current Q before editing.",
+        "inverse.cpRegion"));
+  }
+  if (cp.targetSegmentSide.value() != region.side) {
+    return Result<void>::fail(Error::make(
+        ErrorCategory::invalidArgument, "mixedInverse.targetSideLocked",
+        "The current QDES target segment is on the other airfoil surface. "
+        "Reset the target to current Q before editing the other airfoil "
+        "surface.",
+        "inverse.cpRegion"));
+  }
+  return Result<void>::ok();
+}
+
+Result<MixedInverseCpRegionMapping>
+XFoilInverseDesignWidget::Impl::resolveMixedCpRegion(
+    const InverseCpRegion& region) {
+  auto result = invokeWorker([this, region]() {
+    return worker_->mixedCpRegionMapping(region);
+  });
+  if (!result.has_value()) {
+    return Result<MixedInverseCpRegionMapping>::fail(Error::make(
+        ErrorCategory::invalidState, "gui.workerUnavailable",
+        "The inverse worker is not available.", "inverse.cpRegion"));
+  }
+  if (result->isErr()) {
+    return Result<MixedInverseCpRegionMapping>::fail(result->error());
+  }
+  const Result<void> side = checkSelectedRegionSide(region);
+  if (side.isErr()) {
+    return Result<MixedInverseCpRegionMapping>::fail(side.error());
+  }
+  return Result<MixedInverseCpRegionMapping>::ok(result->value());
+}
+
+void XFoilInverseDesignWidget::Impl::startSelectedRegionPicking() {
+  if (busy_ || cpRegionEditing_) {
+    return;
+  }
+  if (cpRegionPicking_) {
+    cancelSelectedRegionPicking();
+    setMixedStatus(QStringLiteral("Cp region selection cancelled"));
+    return;
+  }
+  if (cpRegionComparison_) {
+    cancelSelectedRegionDraft();
+  }
+  cpRegionPicking_ = true;
+  cpRegionHasFirst_ = false;
+  if (mixedControls_.selectCpRegion != nullptr) {
+    mixedControls_.selectCpRegion->setChecked(true);
+    mixedControls_.selectCpRegion->setText(
+        QStringLiteral("Cancel Selection"));
+  }
+  if (mixedPage_.cpView != nullptr) {
+    mixedPage_.cpView->setRegionPickEnabled(true);
+    mixedPage_.cpView->setRegionPickAnchor(std::nullopt);
+  }
+  setMixedStatus(
+      QStringLiteral("Select the first boundary on the target Cp surface"));
+  updateControls();
+}
+
+void XFoilInverseDesignWidget::Impl::cancelSelectedRegionPicking() {
+  cpRegionPicking_ = false;
+  cpRegionHasFirst_ = false;
+  if (mixedControls_.selectCpRegion != nullptr) {
+    mixedControls_.selectCpRegion->setChecked(false);
+    mixedControls_.selectCpRegion->setText(
+        QStringLiteral("Select Cp Region"));
+  }
+  if (mixedPage_.cpView != nullptr) {
+    mixedPage_.cpView->setRegionPickEnabled(false);
+    mixedPage_.cpView->setRegionPickAnchor(std::nullopt);
+  }
+}
+
+void XFoilInverseDesignWidget::Impl::handleSelectedRegionPick(
+    InverseCpSide side, double xOverChord) {
+  if (!cpRegionPicking_ || busy_) {
+    return;
+  }
+  if (!cpRegionHasFirst_) {
+    cpRegionHasFirst_ = true;
+    cpRegionPickSide_ = side;
+    cpRegionPickFirstX_ = xOverChord;
+    if (mixedPage_.cpView != nullptr) {
+      mixedPage_.cpView->setRegionPickAnchor(
+          std::make_pair(side, xOverChord));
+    }
+    setMixedStatus(
+        QStringLiteral("Select the second boundary on the same surface"));
+    return;
+  }
+  if (side != cpRegionPickSide_) {
+    cancelSelectedRegionPicking();
+    setMixedStatus(
+        QStringLiteral("The second boundary must lie on the same surface."));
+    return;
+  }
+  InverseCpRegion region;
+  region.side = side;
+  region.startXOverChord = std::min(cpRegionPickFirstX_, xOverChord);
+  region.endXOverChord = std::max(cpRegionPickFirstX_, xOverChord);
+  const Result<MixedInverseCpRegionMapping> mapping =
+      resolveMixedCpRegion(region);
+  if (mapping.isErr()) {
+    cancelSelectedRegionPicking();
+    reportMixedError(mapping.error());
+    return;
+  }
+  cancelSelectedRegionPicking();
+  startSelectedRegionDraft(region, mapping.value());
+}
+
+void XFoilInverseDesignWidget::Impl::handleSelectedRegionAnchorMoved(
+    InverseCpSide side, double xOverChord) {
+  if (!cpRegionPicking_ || !cpRegionHasFirst_) {
+    return;
+  }
+  cpRegionPickSide_ = side;
+  cpRegionPickFirstX_ = xOverChord;
+  setMixedStatus(
+      QStringLiteral("Region boundary moved; select the second boundary"));
+}
+
+void XFoilInverseDesignWidget::Impl::handleSelectedRegionFixedAnchorDrag(
+    InverseCpSide side, double originalX, double xOverChord) {
+  if (!cpRegionEditing_ || cpRegionDraft_ == nullptr) {
+    return;
+  }
+  if (side != cpRegionDraft_->side()) {
+    refreshMixed(false);
+    return;
+  }
+  const bool firstBoundary =
+      std::abs(originalX - cpRegionDraft_->startXOverChord()) <=
+      std::abs(originalX - cpRegionDraft_->endXOverChord());
+  InverseCpRegion region = cpRegionDraft_->requestedRegion();
+  if (firstBoundary) {
+    region.startXOverChord = xOverChord;
+  } else {
+    region.endXOverChord = xOverChord;
+  }
+  const Result<MixedInverseCpRegionMapping> mapping =
+      resolveMixedCpRegion(region);
+  if (mapping.isErr()) {
+    reportMixedError(mapping.error());
+    refreshMixed(false);
+    return;
+  }
+  const bool hadNodes = !cpRegionDraft_->userNodes().empty();
+  auto draft = std::make_unique<SelectedRegionCpDraft>();
+  std::string error;
+  if (!draft->begin(cpRegionDraft_->baselineTarget(), region,
+                    mapping.value(), error)) {
+    setMixedStatus(QString::fromStdString(error));
+    refreshMixed(false);
+    return;
+  }
+  cpRegionDraft_ = std::move(draft);
+  cpRegionDragActive_ = false;
+  cpRegionUndo_.reset();
+  refreshMixed(false);
+  updateControls();
+  setMixedStatus(hadNodes
+                     ? QStringLiteral("Region boundary updated; control "
+                                      "points cleared")
+                     : QStringLiteral("Region boundary updated"));
+}
+
+void XFoilInverseDesignWidget::Impl::cancelSelectedRegionFixedAnchorDrag() {
+  if (cpRegionEditing_ && cpRegionDraft_ != nullptr) {
+    refreshMixed(false);
+  }
+}
+
+void XFoilInverseDesignWidget::Impl::openSelectedRegionDialog() {
+  if (busy_ || cpRegionEditing_ || !snapshot_.has_value()) {
+    return;
+  }
+  InverseCpRegion initial;
+  initial.side = InverseCpSide::upper;
+  initial.startXOverChord = 0.3;
+  initial.endXOverChord = 0.7;
+  if (snapshot_->mixedCpSnapshot.has_value() &&
+      snapshot_->mixedCpSnapshot->targetSegmentSide.has_value()) {
+    initial.side = *snapshot_->mixedCpSnapshot->targetSegmentSide;
+  }
+  InverseCpRegionDialog dialog(initial, owner_);
+  dialog.setMappingCallback(
+      [this](const InverseCpRegion& region) {
+        return resolveMixedCpRegion(region);
+      });
+  if (dialog.exec() != QDialog::Accepted) {
+    return;
+  }
+  const Result<InverseCpRegion> region = dialog.region();
+  const Result<MixedInverseCpRegionMapping> mapping = dialog.mapping();
+  if (region.isErr() || mapping.isErr()) {
+    return;
+  }
+  startSelectedRegionDraft(region.value(), mapping.value());
+}
+
+void XFoilInverseDesignWidget::Impl::startSelectedRegionDraft(
+    const InverseCpRegion& requestedRegion,
+    const MixedInverseCpRegionMapping& mapping) {
+  if (busy_ || cpRegionEditing_ || !snapshot_.has_value() ||
+      !snapshot_->mixedCpSnapshot.has_value()) {
+    return;
+  }
+  const Result<void> side = checkSelectedRegionSide(requestedRegion);
+  if (side.isErr()) {
+    reportMixedError(side.error());
+    return;
+  }
+  const MixedInverseCpSnapshot& cp = *snapshot_->mixedCpSnapshot;
+  const InverseCpTarget& baseline =
+      cp.targetSegment.has_value() ? cp.target : cp.current;
+  auto draft = std::make_unique<SelectedRegionCpDraft>();
+  std::string error;
+  if (!draft->begin(baseline, requestedRegion, mapping, error)) {
+    setMixedStatus(QStringLiteral("Cannot start Selected Cp editing"),
+                   QString::fromStdString(error));
+    return;
+  }
+  cpRegionDraft_ = std::move(draft);
+  cpRegionEditing_ = true;
+  cpRegionComparison_ = false;
+  cpRegionPicking_ = false;
+  cpRegionHasFirst_ = false;
+  cpRegionDragActive_ = false;
+  cpRegionUndo_.reset();
+  if (mixedControls_.selectCpRegion != nullptr) {
+    mixedControls_.selectCpRegion->setChecked(false);
+    mixedControls_.selectCpRegion->setText(
+        QStringLiteral("Select Cp Region"));
+  }
+  if (mixedPage_.cpView != nullptr) {
+    mixedPage_.cpView->setRegionPickEnabled(false);
+    mixedPage_.cpView->setRegionPickAnchor(std::nullopt);
+    mixedPage_.cpView->setEditingEnabled(true);
+  }
+  refreshMixed(false);
+  updateControls();
+  setMixedStatus(QStringLiteral("Selected Cp region draft active"));
+}
+
+void XFoilInverseDesignWidget::Impl::clearSelectedRegionState() {
+  cpRegionDraft_.reset();
+  cpRegionEditing_ = false;
+  cpRegionComparison_ = false;
+  cpRegionDragActive_ = false;
+  cpRegionUndo_.reset();
+  cancelSelectedRegionPicking();
+  if (mixedPage_.cpView != nullptr) {
+    mixedPage_.cpView->setEditingEnabled(false);
+  }
+}
+
+void XFoilInverseDesignWidget::Impl::cancelSelectedRegionDraft() {
+  const bool hadDraft = cpRegionDraft_ != nullptr;
+  clearSelectedRegionState();
+  refreshMixed(true);
+  updateControls();
+  if (hadDraft) {
+    setMixedStatus(QStringLiteral("Selected Cp region draft cancelled"));
+  }
+}
+
+void XFoilInverseDesignWidget::Impl::applySelectedRegionDraft() {
+  if (!cpRegionEditing_ || cpRegionDraft_ == nullptr || busy_) {
+    return;
+  }
+  std::string error;
+  if (!cpRegionDraft_->reevaluate(error)) {
+    setMixedStatus(QString::fromStdString(error));
+    return;
+  }
+  const InverseCpTarget target = cpRegionDraft_->editedTarget();
+  const InverseCpRegion region = cpRegionDraft_->requestedRegion();
+  const bool cumulative = snapshot_.has_value() &&
+                          snapshot_->mixedCpSnapshot.has_value() &&
+                          snapshot_->mixedCpSnapshot->targetSegment.has_value();
+  auto result = invokeWorker([this, target, region, cumulative]() {
+    return cumulative ? worker_->extendMixedCpTargetRegion(target, region)
+                      : worker_->setMixedCpTargetRegion(target, region);
+  });
+  if (!result.has_value()) {
+    setMixedStatus(QStringLiteral("The inverse worker is not available."));
+    return;
+  }
+  if (result->isErr()) {
+    reportMixedError(result->error());
+    return;
+  }
+  snapshot_ = std::move(result->value());
+  cpRegionEditing_ = false;
+  cpRegionComparison_ = true;
+  cpRegionDragActive_ = false;
+  cpRegionUndo_.reset();
+  if (mixedPage_.cpView != nullptr) {
+    mixedPage_.cpView->setEditingEnabled(false);
+  }
+  refreshMixed(false);
+  updateControls();
+  setMixedStatus(QStringLiteral(
+      "Cp region applied; execute again to update the geometry"));
+}
+
+void XFoilInverseDesignWidget::Impl::openSelectedRegionControlPointDialog() {
+  if (!cpRegionEditing_ || cpRegionDraft_ == nullptr) {
+    return;
+  }
+  SelectedRegionCpDraftDialog dialog(*cpRegionDraft_, owner_);
+  if (dialog.exec() != QDialog::Accepted) {
+    return;
+  }
+  std::string error;
+  if (!cpRegionDraft_->setUserNodes(dialog.userNodes(), error)) {
+    setMixedStatus(QString::fromStdString(error));
+    return;
+  }
+  cpRegionDragActive_ = false;
+  cpRegionUndo_.reset();
+  refreshMixed(false);
+  setMixedStatus(QStringLiteral("Selected Cp control points updated"));
+}
+
+void XFoilInverseDesignWidget::Impl::handleSelectedRegionAddNode(
+    InverseCpSide side, double xOverChord) {
+  if (!cpRegionEditing_ || cpRegionDraft_ == nullptr ||
+      side != cpRegionDraft_->side()) {
+    return;
+  }
+  std::string error;
+  if (!cpRegionDraft_->addNode(xOverChord, error)) {
+    setMixedStatus(QString::fromStdString(error));
+    return;
+  }
+  cpRegionUndo_.reset();
+  refreshMixed(false);
+  setMixedStatus(QStringLiteral("Selected Cp control point added"));
+}
+
+void XFoilInverseDesignWidget::Impl::handleSelectedRegionDeleteNode(
+    InverseCpSide side, std::size_t index) {
+  if (!cpRegionEditing_ || cpRegionDraft_ == nullptr ||
+      side != cpRegionDraft_->side()) {
+    return;
+  }
+  if (!cpRegionDraft_->removeNode(index)) {
+    return;
+  }
+  cpRegionUndo_.reset();
+  refreshMixed(false);
+  setMixedStatus(QStringLiteral("Selected Cp control point removed"));
+}
+
+void XFoilInverseDesignWidget::Impl::handleSelectedRegionDragStart(
+    InverseCpSide side, std::size_t index) {
+  if (!cpRegionEditing_ || cpRegionDraft_ == nullptr ||
+      side != cpRegionDraft_->side() ||
+      index >= cpRegionDraft_->userNodes().size()) {
+    return;
+  }
+  cpRegionDragIndex_ = index;
+  cpRegionDragOriginal_ = cpRegionDraft_->userNodes()[index];
+  cpRegionDragActive_ = true;
+  cpRegionUndo_.reset();
+  refreshMixed(false);
+  setMixedStatus(
+      QStringLiteral("Dragging control point; Escape restores its start"));
+}
+
+void XFoilInverseDesignWidget::Impl::handleSelectedRegionDragMove(
+    double xOverChord, double pressureCoefficient) {
+  if (!cpRegionDragActive_ || !cpRegionEditing_ ||
+      cpRegionDraft_ == nullptr) {
+    return;
+  }
+  const double x =
+      cpRegionDraft_->clampedNodeX(cpRegionDragIndex_, xOverChord);
+  const double baseline = cpRegionDraft_->baselineCpAt(x);
+  if (!std::isfinite(baseline) || !std::isfinite(pressureCoefficient)) {
+    return;
+  }
+  std::string error;
+  if (!cpRegionDraft_->moveNode(cpRegionDragIndex_, x,
+                                pressureCoefficient - baseline, error)) {
+    setMixedStatus(QString::fromStdString(error));
+  }
+  refreshMixed(false);
+}
+
+void XFoilInverseDesignWidget::Impl::handleSelectedRegionDragEnd() {
+  if (!cpRegionDragActive_ || cpRegionDraft_ == nullptr) {
+    return;
+  }
+  cpRegionUndo_ = CpRegionDragUndo{cpRegionDragIndex_,
+                                   cpRegionDragOriginal_};
+  cpRegionDragActive_ = false;
+  refreshMixed(false);
+  setMixedStatus(QStringLiteral("Selected Cp control point moved"));
+}
+
+bool XFoilInverseDesignWidget::Impl::handleSelectedRegionUndoLastDrag() {
+  if (!cpRegionEditing_ || cpRegionDraft_ == nullptr ||
+      !cpRegionUndo_.has_value()) {
+    return false;
+  }
+  const CpRegionDragUndo undo = *cpRegionUndo_;
+  cpRegionUndo_.reset();
+  std::string error;
+  if (!cpRegionDraft_->moveNode(undo.index, undo.node.xOverChord,
+                                undo.node.deltaCp, error)) {
+    setMixedStatus(QString::fromStdString(error));
+    return false;
+  }
+  cpRegionDragActive_ = false;
+  refreshMixed(false);
+  setMixedStatus(QStringLiteral("Last Selected Cp drag undone"));
+  return true;
+}
+
+void XFoilInverseDesignWidget::Impl::handleSelectedRegionDragCancel() {
+  if (!cpRegionDragActive_ || cpRegionDraft_ == nullptr) {
+    return;
+  }
+  std::string error;
+  (void)cpRegionDraft_->moveNode(cpRegionDragIndex_,
+                                 cpRegionDragOriginal_.xOverChord,
+                                 cpRegionDragOriginal_.deltaCp, error);
+  cpRegionDragActive_ = false;
+  cpRegionUndo_.reset();
+  refreshMixed(false);
+  setMixedStatus(QStringLiteral("Selected Cp drag cancelled"));
+}
+
+void XFoilInverseDesignWidget::Impl::refreshSelectedRegionDraft(
+    bool fit, bool hasSegment, double segmentLowerX,
+    double segmentUpperX) {
+  if (cpRegionDraft_ == nullptr || !snapshot_.has_value() ||
+      !snapshot_->mixedCpSnapshot.has_value()) {
+    return;
+  }
+  const MixedInverseCpSnapshot& cp = *snapshot_->mixedCpSnapshot;
+  std::vector<InverseCpMarkerView> views;
+  for (const SelectedRegionCpMarker& marker : cpRegionDraft_->markers()) {
+    InverseCpMarkerView view;
+    view.side = marker.side;
+    view.userIndex = marker.userIndex;
+    view.xOverChord = marker.xOverChord;
+    view.pressureCoefficient = marker.pressureCoefficient;
+    view.fixed = marker.fixed;
+    views.push_back(view);
+  }
+  std::optional<std::pair<InverseCpSide, std::size_t>> active;
+  if (cpRegionDragActive_) {
+    active = std::make_pair(cpRegionDraft_->side(), cpRegionDragIndex_);
+  }
+  std::optional<std::pair<double, double>> existing;
+  if (hasSegment) {
+    existing = std::make_pair(segmentLowerX, segmentUpperX);
+  }
+  const std::pair<double, double> draftRegion{
+      cpRegionDraft_->startXOverChord(),
+      cpRegionDraft_->endXOverChord()};
+  mixedPage_.cpView->setDraftSnapshot(
+      cp.current, cpRegionDraft_->baselineOnGrid(),
+      cpRegionDraft_->editedTarget(), views, active, fit, existing,
+      draftRegion);
+  mixedPage_.cpDifferenceView->setSnapshot(
+      cpRegionDraft_->baselineOnGrid(), cpRegionDraft_->editedTarget(),
+      false, 0.0, 0.0, fit);
+  mixedPage_.cpDifferenceView->setDifferenceLabel(
+      cpRegionEditing_ ? QStringLiteral("Edited Cp - baseline Cp")
+                       : QStringLiteral("Applied Cp - baseline Cp"));
+  mixedPage_.cpDifferenceView->fitYVisibleData();
+}
+
 void XFoilInverseDesignWidget::Impl::updateExpertPanelVisibility() {
   const bool fullExpert = fullPage_.resultTabs != nullptr &&
                           fullPage_.resultTabs->currentIndex() == 1;
@@ -2005,21 +2673,45 @@ void XFoilInverseDesignWidget::Impl::updateControls() {
                     : QStringLiteral("Cancel"));
   }
 
-  setEnabled(mixedControls_.editTarget, idle);
+  const bool cpRegionDraft = cpRegionEditing_;
+  if (mixedControls_.selectCpRegion != nullptr) {
+    mixedControls_.selectCpRegion->setVisible(!cpRegionDraft);
+  }
+  if (mixedControls_.setCpRegion != nullptr) {
+    mixedControls_.setCpRegion->setVisible(!cpRegionDraft);
+  }
+  for (QWidget* widget : {mixedControls_.editCpRegionPoints,
+                          mixedControls_.applyCpRegion,
+                          mixedControls_.cancelCpRegion}) {
+    if (widget != nullptr) {
+      widget->setVisible(cpRegionDraft);
+    }
+  }
+  setEnabled(mixedControls_.selectCpRegion, idle && !cpRegionDraft);
+  setEnabled(mixedControls_.setCpRegion,
+             idle && !cpRegionDraft && !cpRegionPicking_);
+  setEnabled(mixedControls_.editCpRegionPoints, idle && cpRegionDraft);
+  setEnabled(mixedControls_.applyCpRegion, idle && cpRegionDraft);
+  setEnabled(mixedControls_.cancelCpRegion, idle && cpRegionDraft);
+  setEnabled(mixedControls_.resetCpTarget, idle);
+  setEnabled(mixedControls_.editTarget, idle && !cpRegionDraft);
   setEnabled(mixedControls_.resetTarget, idle);
-  setEnabled(mixedControls_.markSegment, idle);
-  setEnabled(mixedControls_.setSegment, idle);
-  setEnabled(mixedControls_.clearSegment, idle);
-  setEnabled(mixedControls_.smooth, idle);
-  setEnabled(mixedControls_.slopeMatching, idle);
-  setEnabled(mixedControls_.endpointCurvature, idle);
-  setEnabled(mixedControls_.maxIterations, idle);
+  setEnabled(mixedControls_.markSegment,
+             idle && !cpRegionDraft && !cpRegionPicking_);
+  setEnabled(mixedControls_.setSegment, idle && !cpRegionDraft);
+  setEnabled(mixedControls_.clearSegment, idle && !cpRegionDraft);
+  setEnabled(mixedControls_.smooth, idle && !cpRegionDraft);
+  setEnabled(mixedControls_.slopeMatching, idle && !cpRegionDraft);
+  setEnabled(mixedControls_.endpointCurvature, idle && !cpRegionDraft);
+  setEnabled(mixedControls_.maxIterations, idle && !cpRegionDraft);
   const bool mixedSegment =
       snapshot_.has_value() && snapshot_->mixedSegment.has_value();
   setEnabled(mixedControls_.execute,
-             idle && mixedSegment && mixedIterationLimitValid());
+             idle && mixedSegment && !cpRegionDraft &&
+                 mixedIterationLimitValid());
   setEnabled(mixedControls_.restore,
-             idle && snapshot_.has_value() && snapshot_->mixedCanRestore);
+             idle && !cpRegionDraft && snapshot_.has_value() &&
+                 snapshot_->mixedCanRestore);
   const bool mixedJob =
       busy_ && activeJobKind_ == JobKind::mixedExecute;
   setEnabled(mixedControls_.cancel, mixedJob && !cancelling_);
@@ -2039,7 +2731,8 @@ void XFoilInverseDesignWidget::Impl::updateControls() {
       idle && !cpDraft && snapshot_.has_value() &&
       snapshot_->fullDirty);
   mixedPage_.resetButton->setEnabled(
-      idle && snapshot_.has_value() && snapshot_->mixedDirty);
+      idle && !cpRegionDraft && snapshot_.has_value() &&
+      snapshot_->mixedDirty);
 
   if (fullControls_.execute != nullptr) {
     if (busy_ && activeJobKind_ == JobKind::execute) {
@@ -2115,7 +2808,8 @@ int XFoilInverseDesignWidget::Impl::mixedIterationLimit() const {
 }
 
 void XFoilInverseDesignWidget::Impl::openMixedTargetDialog() {
-  if (busy_ || !snapshot_.has_value()) {
+  if (busy_ || cpRegionEditing_ || cpRegionPicking_ ||
+      !snapshot_.has_value()) {
     return;
   }
   InverseMixedTargetDialog dialog(snapshot_->mixedTarget,
@@ -2134,9 +2828,10 @@ void XFoilInverseDesignWidget::Impl::openMixedTargetDialog() {
 }
 
 void XFoilInverseDesignWidget::Impl::resetMixedTarget() {
+  clearSelectedRegionState();
   (void)runMixedSync(
-      [this]() { return worker_->resetMixedTargetToCurrent(); },
-      QStringLiteral("Target reset to current Q"));
+      [this]() { return worker_->resetMixedCpTargetToCurrent(); },
+      QStringLiteral("Target reset to current Q; segment cleared"));
 }
 
 void XFoilInverseDesignWidget::Impl::openMixedSegmentDialog() {
@@ -2182,7 +2877,8 @@ void XFoilInverseDesignWidget::Impl::smoothMixedSegment() {
 }
 
 void XFoilInverseDesignWidget::Impl::startMixedMark() {
-  if (busy_ || !snapshot_.has_value()) {
+  if (busy_ || cpRegionEditing_ || cpRegionPicking_ ||
+      !snapshot_.has_value()) {
     if (mixedControls_.markSegment != nullptr) {
       mixedControls_.markSegment->setChecked(false);
     }
@@ -2253,8 +2949,8 @@ void XFoilInverseDesignWidget::Impl::onMixedPointSelected(
 }
 
 void XFoilInverseDesignWidget::Impl::startMixedExecute() {
-  if (busy_ || !snapshot_.has_value() ||
-      !snapshot_->mixedSegment.has_value()) {
+  if (busy_ || cpRegionEditing_ || cpRegionPicking_ ||
+      !snapshot_.has_value() || !snapshot_->mixedSegment.has_value()) {
     return;
   }
   if (!mixedIterationLimitValid()) {

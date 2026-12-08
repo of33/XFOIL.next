@@ -340,6 +340,57 @@ GuiInverseDesignWorker::applyFullTargetFilter() {
   return snapshot();
 }
 
+Result<MixedInverseCpRegionMapping>
+GuiInverseDesignWorker::mixedCpRegionMapping(
+    const InverseCpRegion& region) const {
+  return mixed_.cpRegionMapping(region);
+}
+
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::setMixedCpTargetRegion(
+    const InverseCpTarget& target, const InverseCpRegion& region) {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  InverseCpConversionContext context;
+  context.machNumber = cpMachNumber_;
+  const Result<MixedInverseCpRegionMapping> result =
+      mixed_.setCpTargetRegion(target, region, context);
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::extendMixedCpTargetRegion(
+    const InverseCpTarget& target, const InverseCpRegion& region) {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  InverseCpConversionContext context;
+  context.machNumber = cpMachNumber_;
+  const Result<MixedInverseCpRegionMapping> result =
+      mixed_.extendCpTargetRegion(target, region, context);
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::resetMixedCpTargetToCurrent() {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result =
+      mixed_.resetCpTargetToCurrentDistribution();
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
 Result<InverseWorkerSnapshot>
 GuiInverseDesignWorker::setMixedTargetDistribution(
     const InverseTargetDistribution& target) {

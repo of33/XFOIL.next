@@ -310,6 +310,236 @@ TEST(unit, MixedInverseCpSetRegionKeepsOutsideExact) {
   CHECK(snapshotInsideChanged);
 }
 
+void bumpUpperRegion(InverseCpTarget& target, double start, double end,
+                      double delta) {
+  for (InverseCpPoint& point : target.upper) {
+    if (point.xOverChord >= start && point.xOverChord <= end) {
+      point.pressureCoefficient += delta;
+    }
+  }
+}
+
+TEST(unit, MixedInverseCpExtendWithoutSegmentMatchesSet) {
+  MixedInverseDesignWorkspace workspace;
+  CHECK(workspace.adopt(makeSetup(12)).isOk());
+  const InverseCpConversionContext context = makeContext(0.0);
+  const auto snapshot = workspace.cpSnapshot(context);
+  CHECK(snapshot.isOk());
+  if (!snapshot.isOk()) {
+    return;
+  }
+  const InverseCpRegion region = upperRegion(0.3, 0.7);
+  const auto mapping = workspace.cpRegionMapping(region);
+  CHECK(mapping.isOk());
+  if (!mapping.isOk()) {
+    return;
+  }
+  InverseCpTarget edited = snapshot.value().current;
+  bumpUpperRegion(edited, mapping.value().resolvedStartXOverChord,
+                  mapping.value().resolvedEndXOverChord, 0.1);
+  const auto applied = workspace.extendCpTargetRegion(edited, region, context);
+  CHECK(applied.isOk());
+  if (!applied.isOk()) {
+    return;
+  }
+  CHECK(workspace.targetSegment().has_value());
+  CHECK_EQ(workspace.targetSegment()->firstIndex,
+           mapping.value().targetSegment.firstIndex);
+  CHECK_EQ(workspace.targetSegment()->lastIndex,
+           mapping.value().targetSegment.lastIndex);
+  const auto refreshed = workspace.cpSnapshot(context);
+  CHECK(refreshed.isOk());
+  if (!refreshed.isOk()) {
+    return;
+  }
+  CHECK(refreshed.value().targetSegmentSide.has_value());
+  CHECK(refreshed.value().targetSegmentSide.value() ==
+        InverseCpSide::upper);
+}
+
+TEST(unit, MixedInverseCpExtendSameSidePreservesEarlierEdits) {
+  MixedInverseDesignWorkspace workspace;
+  CHECK(workspace.adopt(makeSetup(12)).isOk());
+  const InverseCpConversionContext context = makeContext(0.0);
+  const auto firstSnapshot = workspace.cpSnapshot(context);
+  CHECK(firstSnapshot.isOk());
+  if (!firstSnapshot.isOk()) {
+    return;
+  }
+  const InverseCpRegion firstRegion = upperRegion(0.2, 0.4);
+  const auto firstMapping = workspace.cpRegionMapping(firstRegion);
+  CHECK(firstMapping.isOk());
+  if (!firstMapping.isOk()) {
+    return;
+  }
+  InverseCpTarget firstTarget = firstSnapshot.value().current;
+  bumpUpperRegion(firstTarget, firstMapping.value().resolvedStartXOverChord,
+                  firstMapping.value().resolvedEndXOverChord, 0.1);
+  CHECK(workspace.setCpTargetRegion(firstTarget, firstRegion, context).isOk());
+  const auto firstApplied = workspace.cpSnapshot(context);
+  CHECK(firstApplied.isOk());
+  if (!firstApplied.isOk()) {
+    return;
+  }
+  const auto firstTargetQ = workspace.targetDistribution();
+  const auto beforeSecond = workspace.cpSnapshot(context);
+  CHECK(beforeSecond.isOk());
+  if (!beforeSecond.isOk()) {
+    return;
+  }
+
+  const InverseCpRegion secondRegion = upperRegion(0.6, 0.8);
+  const auto secondMapping = workspace.cpRegionMapping(secondRegion);
+  CHECK(secondMapping.isOk());
+  if (!secondMapping.isOk()) {
+    return;
+  }
+  InverseCpTarget secondTarget = beforeSecond.value().target;
+  bumpUpperRegion(secondTarget,
+                  secondMapping.value().resolvedStartXOverChord,
+                  secondMapping.value().resolvedEndXOverChord, 0.2);
+  const auto extended =
+      workspace.extendCpTargetRegion(secondTarget, secondRegion, context);
+  CHECK(extended.isOk());
+  if (!extended.isOk()) {
+    return;
+  }
+  const auto segment = workspace.targetSegment();
+  CHECK(segment.has_value());
+  if (!segment.has_value()) {
+    return;
+  }
+  CHECK_EQ(segment->firstIndex,
+           std::min(firstMapping.value().targetSegment.firstIndex,
+                    secondMapping.value().targetSegment.firstIndex));
+  CHECK_EQ(segment->lastIndex,
+           std::max(firstMapping.value().targetSegment.lastIndex,
+                    secondMapping.value().targetSegment.lastIndex));
+  const auto afterSecond = workspace.targetDistribution();
+  CHECK_EQ(afterSecond.points.size(), firstTargetQ.points.size());
+  for (std::size_t i = 0; i < afterSecond.points.size(); ++i) {
+    if (i >= secondMapping.value().targetSegment.firstIndex &&
+        i <= secondMapping.value().targetSegment.lastIndex) {
+      continue;
+    }
+    CHECK_EQ(afterSecond.points[i].incompressibleVelocityRatio,
+             firstTargetQ.points[i].incompressibleVelocityRatio);
+  }
+  const auto refreshed = workspace.cpSnapshot(context);
+  CHECK(refreshed.isOk());
+  if (refreshed.isOk()) {
+    CHECK(refreshed.value().targetSegment.has_value());
+    CHECK(refreshed.value().targetSegmentSide.has_value());
+    CHECK(refreshed.value().targetSegmentSide.value() ==
+          InverseCpSide::upper);
+  }
+
+  const InverseCpRegion lower = [] {
+    InverseCpRegion region;
+    region.side = InverseCpSide::lower;
+    region.startXOverChord = 0.3;
+    region.endXOverChord = 0.5;
+    return region;
+  }();
+  const auto locked =
+      workspace.extendCpTargetRegion(firstTarget, lower, context);
+  CHECK(locked.isErr());
+  CHECK_EQ(locked.error().code, std::string("mixedInverse.targetSideLocked"));
+  const auto afterLocked = workspace.targetDistribution();
+  CHECK_EQ(afterLocked.points.size(), afterSecond.points.size());
+  for (std::size_t i = 0; i < afterLocked.points.size(); ++i) {
+    CHECK_EQ(afterLocked.points[i].incompressibleVelocityRatio,
+             afterSecond.points[i].incompressibleVelocityRatio);
+  }
+  CHECK(workspace.targetSegment().has_value());
+  CHECK_EQ(workspace.targetSegment()->firstIndex, segment->firstIndex);
+  CHECK_EQ(workspace.targetSegment()->lastIndex, segment->lastIndex);
+
+  CHECK(workspace.resetCpTargetToCurrentDistribution().isOk());
+  CHECK_FALSE(workspace.targetSegment().has_value());
+  const auto lowerSnapshot = workspace.cpSnapshot(context);
+  CHECK(lowerSnapshot.isOk());
+  if (lowerSnapshot.isOk()) {
+    InverseCpTarget lowerTarget = lowerSnapshot.value().current;
+    const auto lowerMapping = workspace.cpRegionMapping(lower);
+    CHECK(lowerMapping.isOk());
+    if (lowerMapping.isOk()) {
+      for (InverseCpPoint& point : lowerTarget.lower) {
+        if (point.xOverChord >= lowerMapping.value().resolvedStartXOverChord &&
+            point.xOverChord <= lowerMapping.value().resolvedEndXOverChord) {
+          point.pressureCoefficient += 0.1;
+        }
+      }
+      const auto lowerApplied =
+          workspace.extendCpTargetRegion(lowerTarget, lower, context);
+      CHECK(lowerApplied.isOk());
+      CHECK(workspace.targetSegment().has_value());
+    }
+  }
+}
+
+TEST(unit, MixedInverseCpExtendInvalidatesResultAndRestore) {
+  MixedInverseDesignWorkspace workspace;
+  CHECK(workspace.adopt(makeSetup(12)).isOk());
+  const InverseCpConversionContext context = makeContext(0.0);
+  const auto snapshot = workspace.cpSnapshot(context);
+  CHECK(snapshot.isOk());
+  if (!snapshot.isOk()) {
+    return;
+  }
+  const InverseCpRegion firstRegion = upperRegion(0.2, 0.4);
+  const auto firstMapping = workspace.cpRegionMapping(firstRegion);
+  CHECK(firstMapping.isOk());
+  if (!firstMapping.isOk()) {
+    return;
+  }
+  InverseCpTarget firstTarget = snapshot.value().current;
+  bumpUpperRegion(firstTarget, firstMapping.value().resolvedStartXOverChord,
+                  firstMapping.value().resolvedEndXOverChord, 0.1);
+  CHECK(workspace.setCpTargetRegion(firstTarget, firstRegion, context).isOk());
+  const auto executed = workspace.execute(0);
+  CHECK(executed.isOk());
+  CHECK(workspace.hasResult());
+  CHECK(workspace.canRestore());
+  const std::size_t pointsBefore = workspace.workingGeometry().pointCount();
+
+  const InverseCpRegion blockedLower = [] {
+    InverseCpRegion region;
+    region.side = InverseCpSide::lower;
+    region.startXOverChord = 0.3;
+    region.endXOverChord = 0.5;
+    return region;
+  }();
+  const auto blocked =
+      workspace.extendCpTargetRegion(firstTarget, blockedLower, context);
+  CHECK(blocked.isErr());
+  CHECK_EQ(blocked.error().code,
+           std::string("mixedInverse.targetSideLocked"));
+  CHECK(workspace.targetSegment().has_value());
+  CHECK_EQ(workspace.targetSegment()->firstIndex,
+           firstMapping.value().targetSegment.firstIndex);
+
+  const auto secondSnapshot = workspace.cpSnapshot(context);
+  CHECK(secondSnapshot.isOk());
+  if (!secondSnapshot.isOk()) {
+    return;
+  }
+  const InverseCpRegion secondRegion = upperRegion(0.6, 0.8);
+  const auto secondMapping = workspace.cpRegionMapping(secondRegion);
+  CHECK(secondMapping.isOk());
+  if (!secondMapping.isOk()) {
+    return;
+  }
+  InverseCpTarget secondTarget = secondSnapshot.value().target;
+  bumpUpperRegion(secondTarget,
+                  secondMapping.value().resolvedStartXOverChord,
+                  secondMapping.value().resolvedEndXOverChord, 0.2);
+  CHECK(workspace.extendCpTargetRegion(secondTarget, secondRegion, context).isOk());
+  CHECK_FALSE(workspace.hasResult());
+  CHECK_FALSE(workspace.canRestore());
+  CHECK_EQ(workspace.workingGeometry().pointCount(), pointsBefore);
+}
+
 TEST(unit, MixedInverseCpSetRegionIsAtomic) {
   MixedInverseDesignWorkspace workspace;
   CHECK(workspace.adopt(makeSetup(12)).isOk());

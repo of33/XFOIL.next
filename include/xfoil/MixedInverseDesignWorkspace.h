@@ -83,6 +83,10 @@ struct MixedInverseCpSnapshot {
   InverseCpTarget target;
   InverseCpStagnationAnchor stagnation;
   std::optional<InverseTargetSegment> targetSegment;
+  // Side of the existing target segment, derived from the canonical panel
+  // sampling state. Absent when no segment exists or when the segment side is
+  // not unambiguous; the latter is rejected by cumulative edits.
+  std::optional<InverseCpSide> targetSegmentSide;
 };
 
 class XFOIL_API MixedInverseDesignWorkspace {
@@ -155,6 +159,18 @@ class XFOIL_API MixedInverseDesignWorkspace {
       const InverseCpTarget& target, const InverseCpRegion& region,
       const InverseCpConversionContext& context);
 
+  // Cumulative selected-region edit. Without an existing target segment it
+  // behaves like setCpTargetRegion(). With an existing segment on the same
+  // side, keeps the existing target outside the new region, applies the new
+  // target inside it, and extends the segment to the union of both index
+  // ranges. A segment on the other side or an ambiguous segment side is an
+  // error and leaves the workspace completely unchanged. No execute, geometry
+  // transfer, or automatic reset is performed.
+  [[nodiscard]]
+  Result<MixedInverseCpRegionMapping> extendCpTargetRegion(
+      const InverseCpTarget& target, const InverseCpRegion& region,
+      const InverseCpConversionContext& context);
+
   [[nodiscard]]
   bool hasResult() const noexcept;
 
@@ -187,6 +203,13 @@ class XFOIL_API MixedInverseDesignWorkspace {
   // result and restore checkpoint are discarded. The operation is atomic.
   [[nodiscard]]
   Result<void> resetTargetToCurrentDistribution();
+
+  // Cp Workflow reset: sets the target to the current Q and removes the
+  // QDES target segment. Invalidates the result and restore checkpoint. This
+  // is the explicit reset that releases the selected-region side lock; the
+  // historical reset above keeps the segment.
+  [[nodiscard]]
+  Result<void> resetCpTargetToCurrentDistribution();
 
   // Historical MARK: sets the 0-based inclusive target segment on the current
   // QDES/panel grid. Distinct bounds within 0..n-1 are required, and the
