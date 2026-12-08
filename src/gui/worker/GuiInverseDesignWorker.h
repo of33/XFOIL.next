@@ -113,6 +113,13 @@ class GuiInverseDesignWorker : public QObject {
   Result<InverseWorkerSnapshot> setFullDesignDefinition(
       const FullInverseDesignDefinition& definition);
   [[nodiscard]]
+  Result<InverseWorkerSnapshot> setFullCpDesignTarget(
+      const InverseCpTarget& target);
+  [[nodiscard]]
+  Result<InverseWorkerSnapshot> setFullOperatingSpecification(
+      InverseOperatingSpecificationKind kind,
+      const std::vector<double>& values);
+  [[nodiscard]]
   Result<InverseWorkerSnapshot> resetFullTargetToCurrent();
   [[nodiscard]]
   Result<InverseWorkerSnapshot> setFullSymmetry(bool enabled);

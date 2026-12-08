@@ -55,7 +55,9 @@
 #include <QThread>
 #include <QVBoxLayout>
 
+#include "FullCpDraftDialog.h"
 #include "InverseDesignDialogs.h"
+#include "model/FullCpDraft.h"
 #include "plots/GeometryDesignPlotView.h"
 #include "plots/InverseCpPlotView.h"
 #include "plots/InversePlotView.h"
@@ -86,6 +88,12 @@ Error workerFailureError() {
   return Error::make(ErrorCategory::internal, "gui.workerFailure",
                      "The inverse design worker did not return a result.",
                      "inverse.worker");
+}
+
+Error cpDraftActiveError() {
+  return Error::make(ErrorCategory::invalidState, "gui.cpDraftActive",
+                     "Finish or cancel the Full Cp draft first.",
+                     "inverse");
 }
 
 QString geometryName(const geometry::AirfoilGeometry& geometry) {
@@ -245,6 +253,11 @@ class XFoilInverseDesignWidget::Impl {
 
   struct FullControls {
     QFrame* panel{};
+    QPushButton* editCpTarget{};
+    QPushButton* editCpControlPoints{};
+    QPushButton* applyCpTarget{};
+    QPushButton* cancelCpEditing{};
+    QPushButton* operatingSpec{};
     QFrame* targetPanel{};
     QFrame* mappingPanel{};
     QFrame* refinementPanel{};
@@ -309,6 +322,19 @@ class XFoilInverseDesignWidget::Impl {
   void updateControls();
   void updateExpertPanelVisibility();
   void updateFullMappingDefaults();
+  void startFullCpEditing();
+  void cancelFullCpEditing();
+  void applyFullCpTarget();
+  void openFullCpControlPointDialog();
+  void openFullOperatingDialog();
+  void refreshFullCpDraft(bool fit);
+  void handleCpAddNode(InverseCpSide side, double xOverChord);
+  void handleCpDeleteNode(InverseCpSide side, std::size_t index);
+  void handleCpDragStart(InverseCpSide side, std::size_t index);
+  void handleCpDragMove(double xOverChord, double pressureCoefficient);
+  void handleCpDragEnd();
+  void handleCpDragCancel();
+  bool handleCpUndoLastDrag();
   void setStatus(const QString& text, const QString& tooltip = {});
   void reportError(const Error& error);
   void setMixedStatus(const QString& text,
@@ -432,6 +458,20 @@ class XFoilInverseDesignWidget::Impl {
   InversePerturbRequest lastPerturb_{};
   bool mixedMarkActive_{false};
   std::optional<std::size_t> mixedMarkFirst_;
+  std::unique_ptr<FullCpDraft> cpDraft_;
+  bool cpEditing_{false};
+  bool cpComparison_{false};
+  std::optional<std::pair<InverseCpSide, std::size_t>> cpActiveNode_;
+  struct CpDragUndo {
+    InverseCpSide side{InverseCpSide::upper};
+    std::size_t index{0};
+    FullCpDraftNode node{};
+  };
+  FullCpDraftNode cpDragOriginal_{};
+  InverseCpSide cpDragSide_{InverseCpSide::upper};
+  std::size_t cpDragIndex_{0};
+  bool cpDragActive_{false};
+  std::optional<CpDragUndo> cpUndoDrag_;
 };
 
 void XFoilInverseDesignWidget::Impl::startWorker() {
@@ -668,6 +708,61 @@ void XFoilInverseDesignWidget::Impl::buildPage(
   page.cpNotice->setVisible(false);
   cpDesignLayout->addWidget(page.cpNotice);
 
+  if (mode == InverseDesignMode::fullInverse) {
+    auto* cpEditBar = new QWidget(page.cpDesignPage);
+    auto* cpEditLayout = new QHBoxLayout(cpEditBar);
+    cpEditLayout->setContentsMargins(0, 0, 0, 0);
+    cpEditLayout->setSpacing(4);
+    fullControls_.editCpTarget = new QPushButton(
+        QStringLiteral("Edit Cp Target"), cpEditBar);
+    fullControls_.editCpTarget->setObjectName(
+        QStringLiteral("fullInverseEditCpTargetButton"));
+    fullControls_.editCpTarget->setToolTip(
+        QStringLiteral("Start a local additive Full Cp editing round."));
+    fullControls_.editCpControlPoints = new QPushButton(
+        QStringLiteral("Control points\u2026"), cpEditBar);
+    fullControls_.editCpControlPoints->setObjectName(
+        QStringLiteral("fullInverseEditCpControlPointsButton"));
+    fullControls_.applyCpTarget = new QPushButton(
+        QStringLiteral("Apply"), cpEditBar);
+    fullControls_.applyCpTarget->setObjectName(
+        QStringLiteral("fullInverseApplyCpTargetButton"));
+    fullControls_.cancelCpEditing = new QPushButton(
+        QStringLiteral("Cancel"), cpEditBar);
+    fullControls_.cancelCpEditing->setObjectName(
+        QStringLiteral("fullInverseCancelCpEditingButton"));
+    fullControls_.operatingSpec = new QPushButton(
+        QStringLiteral("Alpha / CL\u2026"), cpEditBar);
+    fullControls_.operatingSpec->setObjectName(
+        QStringLiteral("fullInverseOperatingSpecButton"));
+    fullControls_.operatingSpec->setToolTip(
+        QStringLiteral(
+            "Set the design alpha or lift coefficient without leaving "
+            "Cp Design."));
+    cpEditLayout->addWidget(fullControls_.editCpTarget);
+    cpEditLayout->addWidget(fullControls_.editCpControlPoints);
+    cpEditLayout->addWidget(fullControls_.applyCpTarget);
+    cpEditLayout->addWidget(fullControls_.cancelCpEditing);
+    cpEditLayout->addStretch(1);
+    cpEditLayout->addWidget(fullControls_.operatingSpec);
+    cpDesignLayout->addWidget(cpEditBar);
+
+    QObject::connect(fullControls_.editCpTarget, &QPushButton::clicked,
+                     owner_, [this]() { startFullCpEditing(); });
+    QObject::connect(fullControls_.editCpControlPoints,
+                     &QPushButton::clicked, owner_,
+                     [this]() { openFullCpControlPointDialog(); });
+    QObject::connect(fullControls_.applyCpTarget,
+                     &QPushButton::clicked, owner_,
+                     [this]() { applyFullCpTarget(); });
+    QObject::connect(fullControls_.cancelCpEditing,
+                     &QPushButton::clicked, owner_,
+                     [this]() { cancelFullCpEditing(); });
+    QObject::connect(fullControls_.operatingSpec,
+                     &QPushButton::clicked, owner_,
+                     [this]() { openFullOperatingDialog(); });
+  }
+
   page.cpDesignSplitter = new QSplitter(Qt::Vertical, page.cpDesignPage);
   page.cpDesignSplitter->setObjectName(prefix +
                                        QStringLiteral("CpDesignSplitter"));
@@ -676,6 +771,25 @@ void XFoilInverseDesignWidget::Impl::buildPage(
   page.cpView = new InverseCpPlotView(
       InverseCpPlotView::Kind::distribution, page.cpDesignSplitter);
   page.cpView->setObjectName(prefix + QStringLiteral("CpView"));
+  if (mode == InverseDesignMode::fullInverse) {
+    page.cpView->setAddNodeCallback(
+        [this](InverseCpSide side, double x) { handleCpAddNode(side, x); });
+    page.cpView->setDeleteNodeCallback(
+        [this](InverseCpSide side, std::size_t index) {
+          handleCpDeleteNode(side, index);
+        });
+    page.cpView->setDragStartCallback(
+        [this](InverseCpSide side, std::size_t index) {
+          handleCpDragStart(side, index);
+        });
+    page.cpView->setDragMoveCallback(
+        [this](double x, double cp) { handleCpDragMove(x, cp); });
+    page.cpView->setDragEndCallback([this]() { handleCpDragEnd(); });
+    page.cpView->setDragCancelCallback(
+        [this]() { handleCpDragCancel(); });
+    page.cpView->setDragUndoCallback(
+        [this]() { return handleCpUndoLastDrag(); });
+  }
   QHBoxLayout* cpHeader = nullptr;
   QWidget* cpPanel = makePanel(
       prefix + QStringLiteral("CpPanel"),
@@ -940,7 +1054,7 @@ void XFoilInverseDesignWidget::Impl::buildFullControls(
   fullControls_.perturb->setObjectName(
       QStringLiteral("fullInversePerturbButton"));
   fullControls_.spectrum = new QPushButton(
-      QStringLiteral("Coefficient spectrum\u2026"), executeContent);
+      QStringLiteral("Coefficient overview\u2026"), executeContent);
   fullControls_.spectrum->setObjectName(
       QStringLiteral("fullInverseSpectrumButton"));
   fullControls_.cancel =
@@ -1294,6 +1408,9 @@ Result<void> XFoilInverseDesignWidget::Impl::applySetup(
   if (busy_) {
     return Result<void>::fail(busyError());
   }
+  if (cpEditing_) {
+    return Result<void>::fail(cpDraftActiveError());
+  }
   stopMixedMark();
   auto result = invokeWorker(
       [this, setup = std::move(setup)]() mutable {
@@ -1310,6 +1427,12 @@ Result<void> XFoilInverseDesignWidget::Impl::applySetup(
     return Result<void>::fail(result->error());
   }
   snapshot_ = std::move(result->value());
+  cpDraft_.reset();
+  cpEditing_ = false;
+  cpComparison_ = false;
+  cpActiveNode_.reset();
+  cpUndoDrag_.reset();
+  fullPage_.cpView->setEditingEnabled(false);
   updateFullMappingDefaults();
   refreshAll(true);
   setStatus(QStringLiteral("Geometry adopted"));
@@ -1323,6 +1446,9 @@ Result<void> XFoilInverseDesignWidget::Impl::resetMode(
   }
   if (busy_) {
     return Result<void>::fail(busyError());
+  }
+  if (mode == InverseDesignMode::fullInverse && cpEditing_) {
+    return Result<void>::fail(cpDraftActiveError());
   }
   stopMixedMark();
   auto result = invokeWorker([this, mode]() {
@@ -1338,6 +1464,12 @@ Result<void> XFoilInverseDesignWidget::Impl::resetMode(
   }
   snapshot_ = std::move(result->value());
   if (mode == InverseDesignMode::fullInverse) {
+    cpDraft_.reset();
+    cpEditing_ = false;
+    cpComparison_ = false;
+    cpActiveNode_.reset();
+    cpUndoDrag_.reset();
+    fullPage_.cpView->setEditingEnabled(false);
     updateFullMappingDefaults();
   }
   refreshAll(true);
@@ -1386,20 +1518,29 @@ void XFoilInverseDesignWidget::Impl::refreshFull(bool fit) {
   fullPage_.differenceView->setSnapshot(distribution, hasSegment,
                                         segment, fit);
 
-  if (snapshot.fullCpSnapshot.has_value()) {
+  const bool superseded =
+      snapshot.fullInputState ==
+      FullInverseDesignInputState::supersededByCompiledState;
+  const bool draftDisplay = cpDraft_ && (cpEditing_ || cpComparison_);
+  if (draftDisplay) {
+    refreshFullCpDraft(fit);
+    fullPage_.cpNotice->setVisible(false);
+  } else if (snapshot.fullCpSnapshot.has_value()) {
     const FullInverseCpSnapshot& cp = *snapshot.fullCpSnapshot;
     fullPage_.cpView->setSnapshot(cp.current, cp.effectiveTarget, false, 0.0,
                                   0.0, fit);
     fullPage_.cpDifferenceView->setSnapshot(cp.current, cp.effectiveTarget,
                                             false, 0.0, 0.0, fit);
+    fullPage_.cpDifferenceView->setDifferenceLabel(
+        QStringLiteral("Target Cp - Current Cp"));
+    fullPage_.cpNotice->setVisible(superseded);
   } else {
     fullPage_.cpView->clear();
     fullPage_.cpDifferenceView->clear();
+    fullPage_.cpDifferenceView->setDifferenceLabel(
+        QStringLiteral("Target Cp - Current Cp"));
+    fullPage_.cpNotice->setVisible(false);
   }
-  const bool superseded =
-      snapshot.fullInputState ==
-      FullInverseDesignInputState::supersededByCompiledState;
-  fullPage_.cpNotice->setVisible(superseded);
   if (fullPage_.expertInputState != nullptr) {
     fullPage_.expertInputState->setText(
         superseded ? QStringLiteral(
@@ -1502,6 +1643,295 @@ void XFoilInverseDesignWidget::Impl::refreshMixed(bool fit) {
   }
 }
 
+
+void XFoilInverseDesignWidget::Impl::startFullCpEditing() {
+  if (cpEditing_ || busy_ || !snapshot_.has_value() ||
+      !snapshot_->hasGeometry || !snapshot_->fullCpSnapshot.has_value()) {
+    return;
+  }
+  const FullInverseCpSnapshot& cp = *snapshot_->fullCpSnapshot;
+  auto draft = std::make_unique<FullCpDraft>();
+  std::string error;
+  if (!draft->begin(cp.effectiveTarget, cp.stagnation, error)) {
+    setStatus(QStringLiteral("Cannot start Cp editing"),
+              QString::fromStdString(error));
+    return;
+  }
+  cpDraft_ = std::move(draft);
+  cpEditing_ = true;
+  cpComparison_ = false;
+  cpActiveNode_.reset();
+  cpUndoDrag_.reset();
+  fullPage_.cpView->setEditingEnabled(true);
+  refreshFull(false);
+  updateControls();
+  setStatus(
+      QStringLiteral("Editing Full Cp target"));
+}
+
+void XFoilInverseDesignWidget::Impl::cancelFullCpEditing() {
+  if (!cpEditing_ && !cpComparison_) {
+    return;
+  }
+  cpDraft_.reset();
+  cpEditing_ = false;
+  cpComparison_ = false;
+  cpActiveNode_.reset();
+  cpDragActive_ = false;
+  cpUndoDrag_.reset();
+  fullPage_.cpView->setEditingEnabled(false);
+  refreshFull(true);
+  updateControls();
+  setStatus(
+      QStringLiteral("Full Cp editing cancelled"));
+}
+
+void XFoilInverseDesignWidget::Impl::applyFullCpTarget() {
+  if (!cpEditing_ || !cpDraft_ || busy_) {
+    return;
+  }
+  std::string error;
+  if (!cpDraft_->reevaluate(error)) {
+    setStatus(QString::fromStdString(error));
+    return;
+  }
+  const InverseCpTarget target = cpDraft_->editedTarget();
+  auto result = invokeWorker([this, target]() {
+    return worker_->setFullCpDesignTarget(target);
+  });
+  if (!result.has_value()) {
+    setStatus(
+        QStringLiteral("The inverse worker is not available."));
+    return;
+  }
+  if (result->isErr()) {
+    setStatus(
+        QString::fromStdString(result->error().message));
+    reportError(result->error());
+    return;
+  }
+  snapshot_ = std::move(result->value());
+  cpEditing_ = false;
+  cpComparison_ = true;
+  cpActiveNode_.reset();
+  cpDragActive_ = false;
+  cpUndoDrag_.reset();
+  fullPage_.cpView->setEditingEnabled(false);
+  refreshFull(false);
+  updateControls();
+  setStatus(QStringLiteral(
+      "Cp target applied; execute again to update the geometry"));
+}
+
+void XFoilInverseDesignWidget::Impl::openFullCpControlPointDialog() {
+  if (!cpEditing_ || !cpDraft_) {
+    return;
+  }
+  FullCpDraftDialog dialog(*cpDraft_, owner_);
+  if (dialog.exec() != QDialog::Accepted) {
+    return;
+  }
+  std::string error;
+  if (!cpDraft_->setUserNodes(dialog.upperNodes(), dialog.lowerNodes(),
+                              error)) {
+    setStatus(QString::fromStdString(error));
+    return;
+  }
+  cpActiveNode_.reset();
+  cpUndoDrag_.reset();
+  refreshFull(false);
+  setStatus(
+      QStringLiteral("Control points updated"));
+}
+
+void XFoilInverseDesignWidget::Impl::openFullOperatingDialog() {
+  if (!snapshot_.has_value() || busy_) {
+    return;
+  }
+  InverseOperatingDialog dialog(snapshot_->fullDefinition, owner_);
+  if (dialog.exec() != QDialog::Accepted) {
+    return;
+  }
+  const Result<InverseOperatingSpecification> specification =
+      dialog.specification();
+  if (specification.isErr()) {
+    setStatus(QString::fromStdString(specification.error().message));
+    return;
+  }
+  const InverseOperatingSpecification operating = specification.value();
+  auto result = invokeWorker([this, operating]() {
+    return worker_->setFullOperatingSpecification(
+        operating.kind, operating.values);
+  });
+  if (!result.has_value()) {
+    setStatus(QStringLiteral("The inverse worker is not available."));
+    return;
+  }
+  if (result->isErr()) {
+    reportError(result->error());
+    return;
+  }
+  snapshot_ = std::move(result->value());
+  refreshFull(false);
+  updateControls();
+  setStatus(cpEditing_
+                ? QStringLiteral(
+                      "Operating point updated; Cp draft unchanged")
+                : QStringLiteral("Operating point updated"));
+}
+
+void XFoilInverseDesignWidget::Impl::refreshFullCpDraft(bool fit) {
+  if (!cpDraft_ || !snapshot_.has_value()) {
+    return;
+  }
+  InverseCpTarget current;
+  if (snapshot_->fullCpSnapshot.has_value()) {
+    current = snapshot_->fullCpSnapshot->current;
+  }
+  std::vector<InverseCpMarkerView> views;
+  for (const FullCpDraftMarker& marker : cpDraft_->markers()) {
+    InverseCpMarkerView view;
+    view.side = marker.side;
+    view.userIndex = marker.userIndex;
+    view.xOverChord = marker.xOverChord;
+    view.pressureCoefficient = marker.pressureCoefficient;
+    view.fixed = marker.fixed;
+    views.push_back(view);
+  }
+  fullPage_.cpView->setDraftSnapshot(
+      current, cpDraft_->baselineOnGrid(), cpDraft_->editedTarget(),
+      views, cpActiveNode_, fit);
+  fullPage_.cpDifferenceView->setSnapshot(
+      cpDraft_->baselineOnGrid(), cpDraft_->editedTarget(), false, 0.0,
+      0.0, fit);
+  fullPage_.cpDifferenceView->setDifferenceLabel(
+      cpEditing_ ? QStringLiteral("Edited Cp - baseline Cp")
+                 : QStringLiteral("Applied Cp - baseline Cp"));
+  // Node edits can move the difference curve outside the current y range.
+  // Keep the x zoom/pan and rescale only the value axis.
+  fullPage_.cpDifferenceView->fitYVisibleData();
+}
+
+void XFoilInverseDesignWidget::Impl::handleCpAddNode(
+    InverseCpSide side, double xOverChord) {
+  if (!cpEditing_ || !cpDraft_) {
+    return;
+  }
+  std::string error;
+  if (!cpDraft_->addNode(side, xOverChord, error)) {
+    setStatus(QString::fromStdString(error));
+    return;
+  }
+  cpActiveNode_.reset();
+  cpUndoDrag_.reset();
+  refreshFull(false);
+  setStatus(
+      QStringLiteral("Full Cp control point added"));
+}
+
+void XFoilInverseDesignWidget::Impl::handleCpDeleteNode(
+    InverseCpSide side, std::size_t index) {
+  if (!cpEditing_ || !cpDraft_) {
+    return;
+  }
+  if (!cpDraft_->removeNode(side, index)) {
+    setStatus(
+        QStringLiteral("The control point could not be removed."));
+    return;
+  }
+  cpActiveNode_.reset();
+  cpUndoDrag_.reset();
+  refreshFull(false);
+  setStatus(
+      QStringLiteral("Full Cp control point removed"));
+}
+
+void XFoilInverseDesignWidget::Impl::handleCpDragStart(
+    InverseCpSide side, std::size_t index) {
+  if (!cpEditing_ || !cpDraft_) {
+    return;
+  }
+  const auto& nodes = cpDraft_->userNodes(side);
+  if (index >= nodes.size()) {
+    return;
+  }
+  cpDragSide_ = side;
+  cpDragIndex_ = index;
+  cpDragOriginal_ = nodes[index];
+  cpDragActive_ = true;
+  cpActiveNode_ = std::make_pair(side, index);
+  cpUndoDrag_.reset();
+  refreshFull(false);
+  setStatus(
+      QStringLiteral("Dragging control point; Escape restores its start"));
+}
+
+void XFoilInverseDesignWidget::Impl::handleCpDragMove(
+    double xOverChord, double pressureCoefficient) {
+  if (!cpDragActive_ || !cpEditing_ || !cpDraft_) {
+    return;
+  }
+  const double x = cpDraft_->clampedNodeX(
+      cpDragSide_, cpDragIndex_, xOverChord);
+  const double baseline = cpDraft_->baselineCpAt(cpDragSide_, x);
+  if (!std::isfinite(baseline) || !std::isfinite(pressureCoefficient)) {
+    return;
+  }
+  std::string error;
+  if (!cpDraft_->moveNode(cpDragSide_, cpDragIndex_, x,
+                          pressureCoefficient - baseline, error)) {
+    setStatus(QString::fromStdString(error));
+  }
+  refreshFull(false);
+}
+
+void XFoilInverseDesignWidget::Impl::handleCpDragEnd() {
+  if (!cpDragActive_) {
+    return;
+  }
+  cpUndoDrag_ = CpDragUndo{cpDragSide_, cpDragIndex_, cpDragOriginal_};
+  cpDragActive_ = false;
+  cpActiveNode_.reset();
+  refreshFull(false);
+  setStatus(
+      QStringLiteral("Full Cp control point moved"));
+}
+
+bool XFoilInverseDesignWidget::Impl::handleCpUndoLastDrag() {
+  if (!cpEditing_ || !cpDraft_ || !cpUndoDrag_) {
+    return false;
+  }
+  const CpDragUndo undo = *cpUndoDrag_;
+  cpUndoDrag_.reset();
+  std::string error;
+  if (!cpDraft_->moveNode(undo.side, undo.index, undo.node.xOverChord,
+                          undo.node.deltaCp, error)) {
+    setStatus(QString::fromStdString(error));
+    return false;
+  }
+  cpDragActive_ = false;
+  cpActiveNode_.reset();
+  refreshFull(false);
+  setStatus(QStringLiteral("Last Cp drag undone"));
+  return true;
+}
+
+void XFoilInverseDesignWidget::Impl::handleCpDragCancel() {
+  if (!cpDragActive_ || !cpDraft_) {
+    return;
+  }
+  std::string error;
+  (void)cpDraft_->moveNode(cpDragSide_, cpDragIndex_,
+                           cpDragOriginal_.xOverChord,
+                           cpDragOriginal_.deltaCp, error);
+  cpDragActive_ = false;
+  cpActiveNode_.reset();
+  cpUndoDrag_.reset();
+  refreshFull(false);
+  setStatus(
+      QStringLiteral("Full Cp drag cancelled"));
+}
+
 void XFoilInverseDesignWidget::Impl::updateExpertPanelVisibility() {
   const bool fullExpert = fullPage_.resultTabs != nullptr &&
                           fullPage_.resultTabs->currentIndex() == 1;
@@ -1532,22 +1962,38 @@ void XFoilInverseDesignWidget::Impl::updateControls() {
     }
   };
 
-  setEnabled(fullControls_.editTarget, idle);
-  setEnabled(fullControls_.resetTarget, idle);
-  setEnabled(fullControls_.symmetry, idle);
-  setEnabled(fullControls_.slopeMatching, idle);
-  setEnabled(fullControls_.gapX, idle);
-  setEnabled(fullControls_.gapY, idle);
-  setEnabled(fullControls_.applyGap, idle);
-  setEnabled(fullControls_.teAngle, idle);
-  setEnabled(fullControls_.applyAngle, idle);
-  setEnabled(fullControls_.setSegment, idle);
-  setEnabled(fullControls_.clearSegment, idle);
-  setEnabled(fullControls_.smooth, idle);
-  setEnabled(fullControls_.filter, idle);
-  setEnabled(fullControls_.execute, idle);
-  setEnabled(fullControls_.perturb, idle);
+  const bool cpDraft = cpEditing_;
+  if (fullControls_.editCpTarget != nullptr) {
+    fullControls_.editCpTarget->setVisible(!cpDraft);
+  }
+  for (QWidget* widget : {fullControls_.editCpControlPoints,
+                          fullControls_.applyCpTarget,
+                          fullControls_.cancelCpEditing}) {
+    if (widget != nullptr) {
+      widget->setVisible(cpDraft);
+    }
+  }
+  setEnabled(fullControls_.editCpTarget, idle && !cpDraft);
+  setEnabled(fullControls_.editCpControlPoints, idle && cpDraft);
+  setEnabled(fullControls_.applyCpTarget, idle && cpDraft);
+  setEnabled(fullControls_.cancelCpEditing, idle && cpDraft);
+  setEnabled(fullControls_.editTarget, idle && !cpDraft);
+  setEnabled(fullControls_.resetTarget, idle && !cpDraft);
+  setEnabled(fullControls_.symmetry, idle && !cpDraft);
+  setEnabled(fullControls_.slopeMatching, idle && !cpDraft);
+  setEnabled(fullControls_.gapX, idle && !cpDraft);
+  setEnabled(fullControls_.gapY, idle && !cpDraft);
+  setEnabled(fullControls_.applyGap, idle && !cpDraft);
+  setEnabled(fullControls_.teAngle, idle && !cpDraft);
+  setEnabled(fullControls_.applyAngle, idle && !cpDraft);
+  setEnabled(fullControls_.setSegment, idle && !cpDraft);
+  setEnabled(fullControls_.clearSegment, idle && !cpDraft);
+  setEnabled(fullControls_.smooth, idle && !cpDraft);
+  setEnabled(fullControls_.filter, idle && !cpDraft);
+  setEnabled(fullControls_.execute, idle && !cpDraft);
+  setEnabled(fullControls_.perturb, idle && !cpDraft);
   setEnabled(fullControls_.spectrum, idle);
+  setEnabled(fullControls_.operatingSpec, idle);
   const bool fullJob =
       busy_ && (activeJobKind_ == JobKind::execute ||
                 activeJobKind_ == JobKind::perturb);
@@ -1590,7 +2036,8 @@ void XFoilInverseDesignWidget::Impl::updateControls() {
             : QStringLiteral("Execute Mixed Inverse"));
   }
   fullPage_.resetButton->setEnabled(
-      idle && snapshot_.has_value() && snapshot_->fullDirty);
+      idle && !cpDraft && snapshot_.has_value() &&
+      snapshot_->fullDirty);
   mixedPage_.resetButton->setEnabled(
       idle && snapshot_.has_value() && snapshot_->mixedDirty);
 

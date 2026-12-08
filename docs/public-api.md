@@ -853,6 +853,8 @@ struct xfoil::InverseCpDeltaPoint {
   double deltaPressureCoefficient{};
 };
 
+inline constexpr double xfoil::inverseCpDraftMinimumSpacing = 1.0e-5;
+
 struct xfoil::SelectedRegionInverseCpDraft {
   xfoil::InverseCpSide side{xfoil::InverseCpSide::upper};
   double startXOverChord{};
@@ -892,6 +894,15 @@ no extrapolation. The draft path never uses the non-interpolating `SPLINA`
 fallback: more than `inverseCpSplineBoundary = 2500` control points fail with
 `inverseCp.capacityExceeded`. The result is owning and no workspace is
 touched.
+
+Draft control points are additionally separated by at least
+`inverseCpDraftMinimumSpacing = 1.0e-5` in `x/c`; exact equality is valid and a
+smaller gap fails with `inverseCp.minimumSpacing`. The value is derived from
+the canonical inverse `x/c` inversion tolerance (the `sinvrt` reproduction
+accuracy used by the camber conversion), is independent of zoom, DPI and the
+pixel selection radius, and is not a Cp-sample merge tolerance, a comparison
+tolerance for unrelated `x/c` grids or a spacing requirement for Analysis
+source points or workspace sampling grids.
 
 The full-profile draft has no Mach context and therefore no stagnation-Cp
 knowledge. It never inserts, moves or clamps a stagnation Cp; a formally
@@ -2615,7 +2626,7 @@ default. No action switches the result tab automatically. `Cp Design` contains
 a vertical splitter with `Current / Target Cp` above `Cp Difference` (about
 67/33); `Expert Q` retains the existing `Current / Target Q` and
 `Target Q - Current Q` plots, the Full input status, the effective operating
-controls, the coefficient spectrum and the diagnostics.
+controls, the coefficient overview and the diagnostics.
 
 #### Cp Design and Expert Q
 
@@ -2659,6 +2670,91 @@ the workspace unchanged. INV-Cp5 adds no Cp control-point editing, no
 `setCpDesignTarget` or `setCpTargetRegion` call, no draft application, no
 execute from a plot action, no host transfer and no file I/O.
 
+#### Full Cp target editing (INV-Cp6)
+
+`Edit Cp Target` starts a local GUI draft from the currently effective Full
+target Cp (`FullInverseCpSnapshot::effectiveTarget`) and the canonical
+`FullInverseCpSnapshot::stagnation` anchor. The edit bar initially shows only
+`Edit Cp Target`; while a draft is active it shows `Control points…`, `Apply`
+and `Cancel` instead, and returns to `Edit Cp Target` after Apply or Cancel.
+The draft is owned by the widget, not by the worker workspace; it does not
+change dirty, result or diagnostics state until `Apply`, and it is discarded
+by `Cancel` or a new setup.
+Upper and lower are independent. Each side has fixed, non-movable and
+non-deletable LE (`x/c = 0`, ΔCp = 0) and TE (`x/c = 1`, ΔCp = 0) anchors; the
+canonical stagnation anchor is a fixed zero-ΔCp anchor on its documented side
+unless it coincides with LE/TE within `inverseCpDraftMinimumSpacing`. Fixed
+anchors are not counted as user nodes.
+
+`Alpha / CL…` at the right of the Cp edit bar opens a focused operating-
+specification dialog independent of Expert Q. It accepts Alpha in degrees or
+Lift coefficient (dimensionless), one to five finite values, and applies the
+selection immediately through
+`FullInverseDesignWorkspace::setOperatingSpecification`; it does not alter the
+Cp design distribution. The selection is a separate workspace setting, not
+part of the Cp draft: it is available while a Cp draft is active, keeps the
+draft and its user nodes, and is not reverted by `Cancel` of that draft. The
+same setting remains available in the Expert Q target dialog.
+
+In the primary `Current / Target Cp` plot:
+
+- `Ctrl + left click` adds a user node with ΔCp = 0 on the nearest visible
+  target-baseline side inside the existing pixel selection radius;
+- `Alt + left click` removes the nearest user node; fixed anchors are never
+  removed;
+- a plain left drag on a user node moves it. The `x/c` is clamped to
+  `[previous.x + inverseCpDraftMinimumSpacing, next.x - inverseCpDraftMinimumSpacing]`;
+  vertical motion sets
+  `Cp_new = -plotY` and
+  `ΔCp_new = Cp_new - Cp_baseline(x_new)`;
+- `Escape` during a drag restores exactly the pre-drag node position; after a
+  completed node drag, `Escape` restores the last committed drag position.
+  Fixed anchors and the current-Cp curve are never edited;
+- outside a node drag, left drag pans, the wheel zooms, right click fits and
+  Ctrl+right click toggles sample markers; Ctrl/Alt clicks do not start pan.
+
+A node is inserted only when the minimum spacing remains to both neighbours;
+an insufficient interval is rejected without merging, deleting or reordering
+near points. The plot shows the current Cp, the dashed baseline target, the
+prominent edited target and distinct fixed/user markers; the active drag node
+is highlighted. `Cp_edited = Cp_baseline + ΔCp` is evaluated live through the
+canonical additive-Cp draft path; user nodes are exact, LE/TE and the fixed
+stagnation anchor keep ΔCp = 0, and the draft never clamps Cp. The
+difference plot rescales its value axis to the current difference extrema on
+node changes while preserving the x zoom/pan. While editing (or after a
+successful apply) the difference plot shows
+`Cp_edited - Cp_baseline` with the axis label
+`Edited Cp - baseline Cp` or `Applied Cp - baseline Cp`, not
+`Cp_target - Cp_current`. Status and validation messages use the widget's
+existing bottom status label, not a separate label above the Cp plot.
+
+`Control points…` opens the numeric Upper/Lower table alternative:
+fixed LE/TE/stagnation rows are read-only, user rows are editable, Type is
+`Fixed`, `User` or `Stagnation`, and the dialog offers Add row, Delete
+selected, Sort rows, Apply to draft and Cancel. Numbers accept the system
+locale with a C-locale fallback; the same minimum spacing, sorted-order and
+finite-value contract applies, and the dialog returns the same local draft
+(no second independent draft).
+
+`Apply` converts the local draft to a full owning `InverseCpTarget`
+and calls `FullInverseDesignWorkspace::setCpDesignTarget(target, context)` with
+the explicit Cp conversion Mach through the existing worker. It does not
+execute, transfer geometry, use the effective operating distribution
+automatically or add a host/file path. On success the design input is
+`active`, the result and diagnostics are invalidated (the geometry shows
+`No inverse result` until a new execute), the workspace is dirty, the Cp
+target becomes effective, and the baseline/applied comparison and read-only
+nodes remain visible. A subsequent `Edit Cp Target` starts a new round with
+the applied target as baseline, empty user nodes and ΔCp = 0. `Cancel`
+before apply discards every node and live curve, restores the normal
+`Target Cp - Current Cp` difference and leaves the workspace, dirty state and
+result unchanged except for a separately applied `Alpha / CL` operating point.
+Apply errors such as `inverseCp.stagnationMismatch`,
+`inverseCp.cpOutOfRange` or `inverseCp.invalidMach` keep the draft editable and
+the workspace unchanged. No Full Cp editing exists in the Selected
+cp-Region mode; Analysis-Cp import, file I/O, automatic execute and host
+transfers remain outside this slice.
+
 #### Full Inverse operations (INV-5)
 
 The widget owns one private `QThread` and one internal
@@ -2680,7 +2776,7 @@ The Full Inverse page adds the public workspace operations:
   smooth target segment and the canonical target filter;
 - `Execute`: `Execute Full Inverse`, `Perturb and Execute...` with a 0-based
   coefficient index and real/imaginary increments, and a read-only
-  coefficient spectrum report.
+  Coefficient overview report.
 
 `Execute` and PERT use the public `InverseExecutionControl` cancellation token
 and iteration callback. The compact status line shows `Full Inverse`,
@@ -2688,7 +2784,7 @@ the iteration index and, when present, the maximum coefficient increment; it
 never shows a percentage. `Cancel` only requests the token. A cancelled or
 failed job leaves the last valid snapshot visible and does not commit a
 partial result. A complete not-converged run remains visible with a red
-`Not converged` state and the iteration diagnostics. The coefficient spectrum
+`Not converged` state and the iteration diagnostics. The Coefficient overview
 is read-only and changes no workspace or dirty state.
 
 #### Mixed Inverse operations (INV-6)

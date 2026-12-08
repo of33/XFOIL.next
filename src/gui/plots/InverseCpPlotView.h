@@ -32,6 +32,9 @@
 
 #include <cstddef>
 #include <functional>
+#include <optional>
+#include <utility>
+#include <vector>
 
 #include <QWidget>
 
@@ -40,7 +43,11 @@
 class QCPGraph;
 class QCPItemRect;
 class QCustomPlot;
+class QEvent;
 class QLabel;
+class QMouseEvent;
+class QPoint;
+class QString;
 class QShowEvent;
 
 namespace xfoil::gui {
@@ -68,12 +75,31 @@ class InverseCpPlotAxisLink {
   bool updating_{false};
 };
 
+struct InverseCpMarkerView {
+  InverseCpSide side{InverseCpSide::upper};
+  std::size_t userIndex{0};
+  double xOverChord{};
+  double pressureCoefficient{};
+  bool fixed{false};
+};
+
 class InverseCpPlotView : public QWidget {
  public:
   enum class Kind { distribution, difference };
 
   using XRangeCallback = std::function<void(double lower, double upper)>;
   using FitCallback = std::function<void()>;
+  using AddNodeCallback =
+      std::function<void(InverseCpSide, double xOverChord)>;
+  using DeleteNodeCallback =
+      std::function<void(InverseCpSide, std::size_t userIndex)>;
+  using DragStartCallback =
+      std::function<void(InverseCpSide, std::size_t userIndex)>;
+  using DragMoveCallback =
+      std::function<void(double xOverChord, double pressureCoefficient)>;
+  using DragEndCallback = std::function<void()>;
+  using DragCancelCallback = std::function<void()>;
+  using DragUndoCallback = std::function<bool()>;
 
   explicit InverseCpPlotView(Kind kind, QWidget* parent = nullptr);
   ~InverseCpPlotView() override;
@@ -89,6 +115,30 @@ class InverseCpPlotView : public QWidget {
   void setSnapshot(const InverseCpTarget& current,
                    const InverseCpTarget& target, bool hasSegment,
                    double segmentLowerX, double segmentUpperX, bool fit);
+
+  // Full Cp editing presentation: current Cp, dashed baseline target and
+  // prominent edited target plus fixed/user node markers and the active drag
+  // marker. The difference kind follows the same baseline/edited data through
+  // the normal setSnapshot(current=baseline, target=edited) path.
+  void setDraftSnapshot(
+      const InverseCpTarget& current, const InverseCpTarget& baseline,
+      const InverseCpTarget& edited,
+      const std::vector<InverseCpMarkerView>& markers,
+      std::optional<std::pair<InverseCpSide, std::size_t>> active,
+      bool fit);
+  void setEditingEnabled(bool enabled);
+  void setDifferenceLabel(const QString& label);
+  void setAddNodeCallback(AddNodeCallback callback);
+  void setDeleteNodeCallback(DeleteNodeCallback callback);
+  void setDragStartCallback(DragStartCallback callback);
+  void setDragMoveCallback(DragMoveCallback callback);
+  void setDragEndCallback(DragEndCallback callback);
+  void setDragCancelCallback(DragCancelCallback callback);
+  void setDragUndoCallback(DragUndoCallback callback);
+  [[nodiscard]]
+  bool dragging() const noexcept {
+    return dragging_;
+  }
   void clear();
   void fitVisibleData();
   void fitYVisibleData();
@@ -156,9 +206,26 @@ class InverseCpPlotView : public QWidget {
 
  protected:
   void showEvent(QShowEvent* event) override;
+  bool eventFilter(QObject* watched, QEvent* event) override;
 
  private:
   void applySampleMarkers();
+  void applyEditedTargetPens();
+  void applyNormalTargetPens();
+  void clearDraftMarkers();
+  void setMarkerGraphData(QCPGraph* graph,
+                          const std::vector<InverseCpMarkerView>& markers,
+                          InverseCpSide side, bool fixed);
+  [[nodiscard]]
+  bool nearestUserMarker(const QPoint& position, InverseCpSide& side,
+                         std::size_t& index) const;
+  [[nodiscard]]
+  bool nearestTargetSide(const QPoint& position,
+                         InverseCpSide& side) const;
+  [[nodiscard]]
+  double graphDistancePixels(QCPGraph* graph,
+                             const QPoint& position) const;
+  void finishDrag(bool cancelled);
   void applySegmentX(bool valid, double lower, double upper);
   void updateEmptyHint();
   bool computeDifference(const InverseCpTarget& current,
@@ -173,6 +240,13 @@ class InverseCpPlotView : public QWidget {
   QCPGraph* targetLower_{};
   QCPGraph* differenceUpper_{};
   QCPGraph* differenceLower_{};
+  QCPGraph* baselineUpper_{};
+  QCPGraph* baselineLower_{};
+  QCPGraph* fixedUpper_{};
+  QCPGraph* fixedLower_{};
+  QCPGraph* userUpper_{};
+  QCPGraph* userLower_{};
+  QCPGraph* activeNode_{};
   QCPItemRect* segmentZone_{};
   InteractivePlotController* interaction_{};
   XRangeCallback xRangeChanged_;
@@ -185,6 +259,18 @@ class InverseCpPlotView : public QWidget {
   bool segmentVisible_{false};
   std::size_t currentPointCount_{0};
   std::size_t targetPointCount_{0};
+  bool editingEnabled_{false};
+  bool dragging_{false};
+  InverseCpSide dragSide_{InverseCpSide::upper};
+  std::size_t dragIndex_{0};
+  std::vector<InverseCpMarkerView> markers_;
+  AddNodeCallback addNodeCallback_;
+  DeleteNodeCallback deleteNodeCallback_;
+  DragStartCallback dragStartCallback_;
+  DragMoveCallback dragMoveCallback_;
+  DragEndCallback dragEndCallback_;
+  DragCancelCallback dragCancelCallback_;
+  DragUndoCallback dragUndoCallback_;
   bool firstShow_{true};
 };
 

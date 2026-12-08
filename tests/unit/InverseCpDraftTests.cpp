@@ -624,4 +624,59 @@ TEST(unit, InverseCpSelectedRegionResultIsOwning) {
   CHECK_NEAR(cpAt(target.upper, 0.5), sourceUpper(0.5) + 0.2, 1.0e-9, 0.0);
 }
 
+
+TEST(unit, InverseCpDraftMinimumSpacingContract) {
+  CHECK_EQ(xfoil::inverseCpDraftMinimumSpacing, 1.0e-5);
+
+  const std::vector<double> upperGrid = grid({0.0, 0.5, 1.0});
+  const std::vector<double> lowerGrid = grid({0.0, 0.5, 1.0});
+  const auto evaluateFull = [&](const std::vector<InverseCpPoint>& upper) {
+    FullProfileInverseCpDraft draft = makeFullDraft(
+        upper, curve({{0.0, 0.0}, {1.0, 0.0}}));
+    return xfoil::evaluateFullProfileCpDraft(draft, upperGrid, lowerGrid);
+  };
+
+  const auto exactLimit = evaluateFull(
+      curve({{0.0, 0.0},
+             {xfoil::inverseCpDraftMinimumSpacing, 0.1},
+             {1.0, 0.0}}));
+  CHECK(exactLimit.isOk());
+
+  const auto belowLimit = evaluateFull(
+      curve({{0.0, 0.0},
+             {0.5 * xfoil::inverseCpDraftMinimumSpacing, 0.1},
+             {1.0, 0.0}}));
+  CHECK(belowLimit.isErr());
+  if (belowLimit.isErr()) {
+    CHECK_EQ(belowLimit.error().code, std::string("inverseCp.minimumSpacing"));
+  }
+
+  const InverseCpTarget source = sourceTarget();
+  const std::vector<double> evaluationGrid = grid({0.0, 0.5, 1.0});
+  const auto regionExact = xfoil::applySelectedRegionCpDraft(
+      source,
+      makeRegionDraft(InverseCpSide::upper, 0.4, 0.5,
+                      {InverseCpDeltaPoint{0.4, 0.0},
+                       InverseCpDeltaPoint{
+                           0.4 + xfoil::inverseCpDraftMinimumSpacing, 0.1},
+                       InverseCpDeltaPoint{0.5, 0.0}}),
+      evaluationGrid, evaluationGrid);
+  CHECK(regionExact.isOk());
+
+  const auto regionBelow = xfoil::applySelectedRegionCpDraft(
+      source,
+      makeRegionDraft(InverseCpSide::upper, 0.4, 0.5,
+                      {InverseCpDeltaPoint{0.4, 0.0},
+                       InverseCpDeltaPoint{
+                           0.4 + 0.5 * xfoil::inverseCpDraftMinimumSpacing,
+                           0.1},
+                       InverseCpDeltaPoint{0.5, 0.0}}),
+      evaluationGrid, evaluationGrid);
+  CHECK(regionBelow.isErr());
+  if (regionBelow.isErr()) {
+    CHECK_EQ(regionBelow.error().code,
+             std::string("inverseCp.minimumSpacing"));
+  }
+}
+
 // End: tests/unit/InverseCpDraftTests.cpp

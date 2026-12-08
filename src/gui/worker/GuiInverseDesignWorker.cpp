@@ -202,6 +202,36 @@ GuiInverseDesignWorker::setFullDesignDefinition(
 }
 
 Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::setFullCpDesignTarget(
+    const InverseCpTarget& target) {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  InverseCpConversionContext context;
+  context.machNumber = cpMachNumber_;
+  const Result<void> result = full_.setCpDesignTarget(target, context);
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::setFullOperatingSpecification(
+    InverseOperatingSpecificationKind kind,
+    const std::vector<double>& values) {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result =
+      full_.setOperatingSpecification(kind, values);
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot>
 GuiInverseDesignWorker::resetFullTargetToCurrent() {
   if (jobActive()) {
     return Result<InverseWorkerSnapshot>::fail(busyError());

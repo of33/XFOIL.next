@@ -51,6 +51,7 @@ using xfoil::gui::InversePerturbRequest;
 using xfoil::InverseTargetPoint;
 using xfoil::InverseTargetSegment;
 using xfoil::gui::InverseMixedTargetDialog;
+using xfoil::gui::InverseOperatingDialog;
 using xfoil::gui::InversePerturbDialog;
 using xfoil::gui::InverseSegmentDialog;
 using xfoil::gui::InverseSpectrumDialog;
@@ -77,6 +78,46 @@ class InverseDesignDialogsTests : public QObject {
   void init() {
     QVERIFY(QApplication::instance() != nullptr);
     QCOMPARE(QGuiApplication::platformName(), QStringLiteral("offscreen"));
+  }
+
+  void operatingDialogShowsCurrentSpecAndCollectsChanges() {
+    InverseOperatingDialog dialog(exampleDefinition());
+    QCOMPARE(dialog.kindCombo()->count(), 2);
+    QCOMPARE(dialog.kindCombo()->currentIndex(), 0);
+    QCOMPARE(dialog.valuesTable()->rowCount(), 2);
+    QCOMPARE(dialog.valuesTable()->horizontalHeaderItem(0)->text(),
+             QStringLiteral("Alpha [deg]"));
+
+    dialog.kindCombo()->setCurrentIndex(1);
+    QCOMPARE(dialog.valuesTable()->horizontalHeaderItem(0)->text(),
+             QStringLiteral("Lift coefficient CL"));
+    dialog.valuesTable()->item(0, 0)->setText(QStringLiteral("1.25"));
+    const auto specification = dialog.specification();
+    QVERIFY(specification.isOk());
+    QCOMPARE(specification.value().kind,
+             InverseOperatingSpecificationKind::liftCoefficient);
+    QCOMPARE(specification.value().values.size(), std::size_t{2});
+    QCOMPARE(specification.value().values[0], 1.25);
+    QCOMPARE(specification.value().values[1], 4.0);
+  }
+
+  void operatingDialogValidatesFiniteAndOneToFiveValues() {
+    InverseOperatingDialog dialog(exampleDefinition());
+    dialog.valuesTable()->item(0, 0)->setText(
+        QStringLiteral("not-a-number"));
+    QVERIFY(dialog.specification().isErr());
+    dialog.valuesTable()->item(0, 0)->setText(QStringLiteral("2"));
+    QVERIFY(dialog.specification().isOk());
+
+    for (int index = 0; index < 6; ++index) {
+      dialog.addValueButton()->click();
+    }
+    QCOMPARE(dialog.valuesTable()->rowCount(), 5);
+    for (int index = 0; index < 6; ++index) {
+      dialog.deleteValueButton()->click();
+    }
+    QCOMPARE(dialog.valuesTable()->rowCount(), 1);
+    QVERIFY(dialog.specification().isOk());
   }
 
   void targetDialogUsesCanonicalColumnsAndDraft() {

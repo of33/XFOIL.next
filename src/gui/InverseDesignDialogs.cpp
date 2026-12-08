@@ -72,6 +72,184 @@ Result<FullInverseDesignDefinition> failDefinition(const char* message) {
 
 }  // namespace
 
+Result<InverseOperatingSpecification> failOperating(const char* message) {
+  return Result<InverseOperatingSpecification>::fail(Error::make(
+      ErrorCategory::invalidArgument, "gui.invalidOperatingSpecification",
+      message, "inverse.operating"));
+}
+
+InverseOperatingDialog::InverseOperatingDialog(
+    const FullInverseDesignDefinition& definition, QWidget* parent)
+    : QDialog(parent) {
+  setWindowTitle(QStringLiteral("Alpha / CL"));
+  setModal(true);
+  resize(420, 360);
+
+  auto* layout = new QVBoxLayout(this);
+  layout->setContentsMargins(8, 8, 8, 8);
+  layout->setSpacing(6);
+
+  auto* intro = new QLabel(
+      QStringLiteral(
+          "Design operating specification. Alpha is in degrees; "
+          "lift coefficient is dimensionless."),
+      this);
+  intro->setWordWrap(true);
+  layout->addWidget(intro);
+
+  auto* kindRow = new QHBoxLayout();
+  kindRow->addWidget(new QLabel(QStringLiteral("Specification:"), this));
+  kindCombo_ = new QComboBox(this);
+  kindCombo_->setObjectName(QStringLiteral("inverseOperatingKindCombo"));
+  kindCombo_->addItem(
+      QStringLiteral("Alpha"),
+      static_cast<int>(InverseOperatingSpecificationKind::alpha));
+  kindCombo_->addItem(
+      QStringLiteral("Lift coefficient"),
+      static_cast<int>(
+          InverseOperatingSpecificationKind::liftCoefficient));
+  kindCombo_->setCurrentIndex(
+      definition.operatingKind ==
+              InverseOperatingSpecificationKind::liftCoefficient
+          ? 1
+          : 0);
+  kindRow->addWidget(kindCombo_);
+  kindRow->addStretch(1);
+  layout->addLayout(kindRow);
+
+  valuesTable_ = new QTableWidget(0, 1, this);
+  valuesTable_->setObjectName(QStringLiteral("inverseOperatingValuesTable"));
+  valuesTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+  valuesTable_->verticalHeader()->setVisible(false);
+  layout->addWidget(valuesTable_, 1);
+
+  const auto addFormattedRow = [this](double value) {
+    const int row = valuesTable_->rowCount();
+    valuesTable_->insertRow(row);
+    valuesTable_->setItem(row, 0,
+                          new QTableWidgetItem(formatNumber(value)));
+  };
+  if (definition.operatingValues.empty()) {
+    addFormattedRow(0.0);
+  } else {
+    for (const double value : definition.operatingValues) {
+      addFormattedRow(value);
+    }
+  }
+
+  auto* valueButtons = new QHBoxLayout();
+  addValueButton_ = new QPushButton(QStringLiteral("Add value"), this);
+  addValueButton_->setObjectName(
+      QStringLiteral("inverseOperatingAddValueButton"));
+  deleteValueButton_ = new QPushButton(QStringLiteral("Delete value"), this);
+  deleteValueButton_->setObjectName(
+      QStringLiteral("inverseOperatingDeleteValueButton"));
+  valueButtons->addWidget(addValueButton_);
+  valueButtons->addWidget(deleteValueButton_);
+  valueButtons->addStretch(1);
+  layout->addLayout(valueButtons);
+
+  validationLabel_ = new QLabel(this);
+  validationLabel_->setObjectName(
+      QStringLiteral("inverseOperatingValidationLabel"));
+  validationLabel_->setStyleSheet(QStringLiteral("color: #a40000;"));
+  validationLabel_->setWordWrap(true);
+  layout->addWidget(validationLabel_);
+
+  auto* actionButtons = new QHBoxLayout();
+  actionButtons->addStretch(1);
+  auto* cancel = new QPushButton(QStringLiteral("Cancel"), this);
+  cancel->setObjectName(QStringLiteral("inverseOperatingCancelButton"));
+  applyButton_ = new QPushButton(QStringLiteral("Apply"), this);
+  applyButton_->setObjectName(
+      QStringLiteral("inverseOperatingApplyButton"));
+  actionButtons->addWidget(cancel);
+  actionButtons->addWidget(applyButton_);
+  layout->addLayout(actionButtons);
+
+  QObject::connect(kindCombo_,
+                   QOverload<int>::of(&QComboBox::currentIndexChanged),
+                   this, [this](int) { updateValueHeader(); });
+  QObject::connect(addValueButton_, &QPushButton::clicked, this,
+                   [this]() { addValue(); });
+  QObject::connect(deleteValueButton_, &QPushButton::clicked, this,
+                   [this]() { deleteValue(); });
+  QObject::connect(applyButton_, &QPushButton::clicked, this,
+                   [this]() { onApply(); });
+  QObject::connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+  updateValueHeader();
+}
+
+Result<InverseOperatingSpecification>
+InverseOperatingDialog::specification() const {
+  InverseOperatingSpecification specification;
+  specification.kind =
+      kindCombo_->currentData().toInt() ==
+              static_cast<int>(
+                  InverseOperatingSpecificationKind::liftCoefficient)
+          ? InverseOperatingSpecificationKind::liftCoefficient
+          : InverseOperatingSpecificationKind::alpha;
+  const int count = valuesTable_->rowCount();
+  if (count < 1 ||
+      count > static_cast<int>(maxFullInverseOperatingValues)) {
+    return failOperating(
+        "One to five operating values are required.");
+  }
+  specification.values.reserve(static_cast<std::size_t>(count));
+  for (int row = 0; row < count; ++row) {
+    QTableWidgetItem* item = valuesTable_->item(row, 0);
+    double value = 0.0;
+    if (item == nullptr || !parseNumber(item->text(), value)) {
+      return failOperating(
+          "All operating values must be finite numbers.");
+    }
+    specification.values.push_back(value);
+  }
+  return Result<InverseOperatingSpecification>::ok(
+      std::move(specification));
+}
+
+void InverseOperatingDialog::addValue() {
+  if (valuesTable_->rowCount() >=
+      static_cast<int>(maxFullInverseOperatingValues)) {
+    return;
+  }
+  const int row = valuesTable_->rowCount();
+  valuesTable_->insertRow(row);
+  valuesTable_->setItem(row, 0,
+                        new QTableWidgetItem(QStringLiteral("0")));
+}
+
+void InverseOperatingDialog::deleteValue() {
+  if (valuesTable_->rowCount() <= 1) {
+    return;
+  }
+  int row = valuesTable_->currentRow();
+  if (row < 0) {
+    row = valuesTable_->rowCount() - 1;
+  }
+  valuesTable_->removeRow(row);
+}
+
+void InverseOperatingDialog::updateValueHeader() {
+  const bool alpha =
+      kindCombo_->currentData().toInt() ==
+      static_cast<int>(InverseOperatingSpecificationKind::alpha);
+  valuesTable_->setHorizontalHeaderLabels(
+      {alpha ? QStringLiteral("Alpha [deg]")
+             : QStringLiteral("Lift coefficient CL")});
+}
+
+void InverseOperatingDialog::onApply() {
+  const Result<InverseOperatingSpecification> result = specification();
+  if (result.isErr()) {
+    validationLabel_->setText(
+        QString::fromStdString(result.error().message));
+    return;
+  }
+  accept();
+}
+
 InverseTargetDialog::InverseTargetDialog(
     const FullInverseDesignDefinition& definition, QWidget* parent)
     : QDialog(parent) {
@@ -754,7 +932,7 @@ void InverseSegmentDialog::onApply() {
 InverseSpectrumDialog::InverseSpectrumDialog(
     const std::vector<FullInverseCoefficientRow>& rows, QWidget* parent)
     : QDialog(parent) {
-  setWindowTitle(QStringLiteral("Coefficient Spectrum"));
+  setWindowTitle(QStringLiteral("Coefficient Overview"));
   setModal(true);
   resize(620, 480);
 

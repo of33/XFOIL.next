@@ -89,6 +89,21 @@ InverseCpConversionContext makeContext(double mach) {
   return context;
 }
 
+std::vector<xfoil::InverseCpPoint> draftCurve(
+    const std::vector<xfoil::InverseCpPoint>& side, double firstCp) {
+  std::vector<xfoil::InverseCpPoint> result;
+  result.push_back(xfoil::InverseCpPoint{0.0, firstCp});
+  for (const xfoil::InverseCpPoint& point : side) {
+    if (point.xOverChord >= xfoil::inverseCpDraftMinimumSpacing &&
+        point.xOverChord <= 1.0 - xfoil::inverseCpDraftMinimumSpacing) {
+      result.push_back(point);
+    }
+  }
+  result.push_back(
+      xfoil::InverseCpPoint{1.0, side.back().pressureCoefficient});
+  return result;
+}
+
 std::vector<double> upperGrid(const xfoil::InverseCpTarget& target) {
   std::vector<double> grid;
   grid.reserve(target.upper.size());
@@ -120,11 +135,31 @@ TEST(unit, InverseCpDraftChainsToFullInverse) {
   }
   const xfoil::FullInverseDesignDefinition before = workspace.designDefinition();
 
+  const double cpStagnation =
+      snapshot.value().stagnation.stagnationPressureCoefficient;
+  const bool stagnationUpper =
+      snapshot.value().stagnation.side == xfoil::InverseCpSide::upper;
   FullProfileInverseCpDraft draft;
-  draft.upper.controlPoints = snapshot.value().current.upper;
-  draft.lower.controlPoints = snapshot.value().current.lower;
-  const std::vector<double> upper = upperGrid(snapshot.value().current);
-  const std::vector<double> lower = lowerGrid(snapshot.value().current);
+  draft.upper.controlPoints = draftCurve(
+      snapshot.value().current.upper,
+      stagnationUpper ? cpStagnation
+                      : snapshot.value().current.upper.front()
+                            .pressureCoefficient);
+  draft.lower.controlPoints = draftCurve(
+      snapshot.value().current.lower,
+      stagnationUpper ? snapshot.value().current.lower.front()
+                            .pressureCoefficient
+                      : cpStagnation);
+  std::vector<double> upper;
+  upper.reserve(draft.upper.controlPoints.size());
+  for (const xfoil::InverseCpPoint& point : draft.upper.controlPoints) {
+    upper.push_back(point.xOverChord);
+  }
+  std::vector<double> lower;
+  lower.reserve(draft.lower.controlPoints.size());
+  for (const xfoil::InverseCpPoint& point : draft.lower.controlPoints) {
+    lower.push_back(point.xOverChord);
+  }
 
   const auto evaluated =
       xfoil::evaluateFullProfileCpDraft(draft, upper, lower);

@@ -59,6 +59,15 @@ struct InverseCpDeltaPoint {
   double deltaPressureCoefficient{};
 };
 
+// Minimum x/c spacing between editable Cp draft control points. It is derived
+// from the canonical inverse x/arc-length inversion tolerance (1.0e-5 x/c),
+// not from a pixel radius or a sampling-grid contract. Fixed and user draft
+// controls, including LE/TE/stagnation anchors, must be at least this far
+// apart; exact equality is valid. It is not a Cp-sample merge tolerance, a
+// grid-comparison tolerance, a selection radius or a spacing requirement for
+// analysis/workspace sampling grids.
+inline constexpr double inverseCpDraftMinimumSpacing = 1.0e-5;
+
 // One selected upper or lower x/c region with an additive ΔCp draft:
 // Cp_target(x) = Cp_source(x) + ΔCp(x) inside [start,end], and
 // Cp_target(x) = Cp_source(x) outside. Start/end may be given in either order

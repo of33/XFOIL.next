@@ -216,6 +216,7 @@ GUI_ARCHIVE_OBJS := \
 	$(GUI_OBJ_DIR)/model/GuiPolarManager.o \
 	$(GUI_OBJ_DIR)/model/GuiResultSelectionModel.o \
 	$(GUI_OBJ_DIR)/model/GuiResultSummary.o \
+	$(GUI_OBJ_DIR)/model/FullCpDraft.o \
 	$(GUI_OBJ_DIR)/backend/GuiSessionBackend.o \
 	$(GUI_OBJ_DIR)/worker/GuiAnalysisWorker.o \
 	$(GUI_OBJ_DIR)/moc_GuiAnalysisWorker.o \
@@ -226,6 +227,7 @@ GUI_ARCHIVE_OBJS := \
 	$(GUI_OBJ_DIR)/worker/GuiInverseDesignWorker.o \
 	$(GUI_OBJ_DIR)/moc_GuiInverseDesignWorker.o \
 	$(GUI_OBJ_DIR)/CamberDraftDialog.o \
+	$(GUI_OBJ_DIR)/FullCpDraftDialog.o \
 	$(GUI_OBJ_DIR)/InverseDesignDialogs.o \
 	$(GUI_OBJ_DIR)/plots/GeometryPlotView.o \
 	$(GUI_OBJ_DIR)/plots/GeometryDesignPlotView.o \
@@ -283,6 +285,8 @@ GUI_TEST_OBJS := \
 	$(GUI_OBJ_DIR)/tests/XFoilCamberDesignWidgetOpsTests.o \
 	$(GUI_OBJ_DIR)/tests/XFoilInverseDesignWidgetTests.o \
 	$(GUI_OBJ_DIR)/tests/XFoilInverseDesignWidgetCpTests.o \
+	$(GUI_OBJ_DIR)/tests/FullCpDraftTests.o \
+	$(GUI_OBJ_DIR)/tests/XFoilInverseDesignWidgetCpEditingTests.o \
 	$(GUI_OBJ_DIR)/tests/InverseDesignDialogsTests.o \
 	$(GUI_OBJ_DIR)/tests/XFoilInverseDesignWidgetOperationsTests.o \
 	$(GUI_OBJ_DIR)/tests/XFoilInverseDesignWidgetMixedOperationsTests.o \
@@ -471,6 +475,8 @@ $(GUI_OBJ_DIR)/XFoilInverseDesignWidget.o: \
 		include/xfoil/gui/XFoilInverseDesignWidget.h \
 		include/xfoil/FullInverseDesignWorkspace.h \
 		include/xfoil/MixedInverseDesignWorkspace.h \
+		src/gui/model/FullCpDraft.h \
+		src/gui/FullCpDraftDialog.h \
 		src/gui/plots/GeometryDesignPlotView.h \
 		src/gui/plots/InverseCpPlotView.h \
 		src/gui/plots/InversePlotView.h \
@@ -509,6 +515,13 @@ $(GUI_OBJ_DIR)/worker/GuiGeometryDesignWorker.o: \
 $(GUI_OBJ_DIR)/worker/GuiCamberDesignWorker.o: \
 		src/gui/worker/GuiCamberDesignWorker.cpp \
 		src/gui/worker/GuiCamberDesignWorker.h | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/FullCpDraftDialog.o: \
+		src/gui/FullCpDraftDialog.cpp \
+		src/gui/FullCpDraftDialog.h \
+		src/gui/model/FullCpDraft.h | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
 
@@ -562,6 +575,14 @@ $(GUI_OBJ_DIR)/model/GuiResultSelectionModel.o: \
 $(GUI_OBJ_DIR)/model/GuiResultSummary.o: \
 		src/gui/model/GuiResultSummary.cpp \
 		src/gui/model/GuiResultSummary.h | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/model/FullCpDraft.o: \
+		src/gui/model/FullCpDraft.cpp \
+		src/gui/model/FullCpDraft.h \
+		include/xfoil/InverseCpDraft.h \
+		include/xfoil/InverseCpConversion.h | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
 
@@ -851,6 +872,22 @@ $(GUI_OBJ_DIR)/tests/XFoilInverseDesignWidgetCpTests.o: \
 		src/gui/plots/InverseCpPlotView.h \
 		src/gui/InverseDesignDialogs.h \
 		$(GUI_GEN_DIR)/XFoilInverseDesignWidgetCpTests.moc | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/tests/FullCpDraftTests.o: \
+		tests/gui/FullCpDraftTests.cpp \
+		src/gui/model/FullCpDraft.h \
+		$(GUI_GEN_DIR)/FullCpDraftTests.moc | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/tests/XFoilInverseDesignWidgetCpEditingTests.o: \
+		tests/gui/XFoilInverseDesignWidgetCpEditingTests.cpp \
+		include/xfoil/gui/XFoilInverseDesignWidget.h \
+		src/gui/FullCpDraftDialog.h \
+		src/gui/plots/InverseCpPlotView.h \
+		$(GUI_GEN_DIR)/XFoilInverseDesignWidgetCpEditingTests.moc | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
 

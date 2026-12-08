@@ -30,13 +30,18 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 #include <vector>
 
 #include <QColor>
+#include <QEvent>
 #include <QFont>
 #include <QGridLayout>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QMouseEvent>
+#include <QPointF>
 #include <QPen>
 #include <QShowEvent>
 #include <QSizePolicy>
@@ -121,6 +126,25 @@ double clamp01(double value) {
   return std::min(1.0, std::max(0.0, value));
 }
 
+double pointSegmentDistance(const QPoint& point, const QPointF& first,
+                            const QPointF& second) {
+  const QPointF p(point);
+  const QPointF segment = second - first;
+  const double lengthSquared = segment.x() * segment.x() +
+                               segment.y() * segment.y();
+  if (lengthSquared < 1.0e-18) {
+    return std::hypot(p.x() - first.x(), p.y() - first.y());
+  }
+  const double t = std::clamp(
+      ((p.x() - first.x()) * segment.x() +
+       (p.y() - first.y()) * segment.y()) /
+          lengthSquared,
+      0.0, 1.0);
+  const double x = first.x() + t * segment.x();
+  const double y = first.y() + t * segment.y();
+  return std::hypot(p.x() - x, p.y() - y);
+}
+
 }  // namespace
 
 InverseCpPlotView::InverseCpPlotView(Kind kind, QWidget* parent)
@@ -181,6 +205,63 @@ InverseCpPlotView::InverseCpPlotView(Kind kind, QWidget* parent)
                                QStringLiteral("Lower difference"), lowerColor(),
                                Qt::SolidLine, kDifferenceLineWidth);
 
+  const auto makeBaselineGraph = [this](const QString& name,
+                                        const QColor& color) {
+    QCPGraph* graph = plot_->addGraph(plot_->xAxis, plot_->yAxis);
+    graph->setObjectName(name);
+    graph->setName(name);
+    QColor subdued = color;
+    subdued.setAlpha(150);
+    graph->setPen(QPen(subdued, 1.0, Qt::DashLine));
+    graph->setLineStyle(QCPGraph::lsLine);
+    graph->setScatterStyle(QCPScatterStyle::ssNone);
+    graph->setAdaptiveSampling(false);
+    graph->setVisible(false);
+    return graph;
+  };
+  baselineUpper_ = makeBaselineGraph(
+      QStringLiteral("inverseCpBaselineUpperGraph"), upperColor());
+  baselineLower_ = makeBaselineGraph(
+      QStringLiteral("inverseCpBaselineLowerGraph"), lowerColor());
+
+  const auto makeMarkerGraph = [this](const QString& name,
+                                      const QColor& color,
+                                      bool fixed) {
+    QCPGraph* graph = plot_->addGraph(plot_->xAxis, plot_->yAxis);
+    graph->setObjectName(name);
+    graph->setName(name);
+    graph->setLineStyle(QCPGraph::lsNone);
+    if (fixed) {
+      graph->setScatterStyle(QCPScatterStyle(
+          QCPScatterStyle::ssSquare, QPen(QColor(90, 90, 90), 1.0),
+          QBrush(QColor(210, 210, 210)), 8.0));
+    } else {
+      graph->setScatterStyle(QCPScatterStyle(
+          QCPScatterStyle::ssCircle, QPen(color, 1.5),
+          QBrush(color.lighter(160)), 8.0));
+    }
+    graph->setAdaptiveSampling(false);
+    graph->setVisible(false);
+    return graph;
+  };
+  fixedUpper_ = makeMarkerGraph(QStringLiteral("inverseCpFixedUpperGraph"),
+                                QColor(90, 90, 90), true);
+  fixedLower_ = makeMarkerGraph(QStringLiteral("inverseCpFixedLowerGraph"),
+                                QColor(90, 90, 90), true);
+  userUpper_ = makeMarkerGraph(QStringLiteral("inverseCpUserUpperGraph"),
+                               upperColor(), false);
+  userLower_ = makeMarkerGraph(QStringLiteral("inverseCpUserLowerGraph"),
+                               lowerColor(), false);
+  activeNode_ = plot_->addGraph(plot_->xAxis, plot_->yAxis);
+  activeNode_->setObjectName(QStringLiteral("inverseCpActiveNodeGraph"));
+  activeNode_->setName(QStringLiteral("Active node"));
+  activeNode_->setLineStyle(QCPGraph::lsNone);
+  activeNode_->setScatterStyle(QCPScatterStyle(
+      QCPScatterStyle::ssCircle, QPen(QColor(25, 25, 25), 2.0),
+      QBrush(QColor(255, 210, 0)), 12.0));
+  activeNode_->setAdaptiveSampling(false);
+  activeNode_->setVisible(false);
+
   segmentZone_ = new QCPItemRect(plot_);
   segmentZone_->setObjectName(QStringLiteral("inverseCpTargetSegmentZone"));
   segmentZone_->setClipToAxisRect(true);
@@ -209,6 +290,7 @@ InverseCpPlotView::InverseCpPlotView(Kind kind, QWidget* parent)
 
   interaction_ = new InteractivePlotController(plot_, false, true, this);
   interaction_->setPointSelectionEnabled(false);
+  plot_->installEventFilter(this);
   interaction_->setMarkerToggleCallback(
       [this]() { setSampleMarkersEnabled(!sampleMarkersEnabled_); });
   fitCallback_ = [this]() { fitVisibleData(); };
@@ -249,6 +331,10 @@ void InverseCpPlotView::setSnapshot(const InverseCpTarget& current,
                                     const InverseCpTarget& target,
                                     bool hasSegment, double segmentLowerX,
                                     double segmentUpperX, bool fit) {
+  applyNormalTargetPens();
+  clearDraftMarkers();
+  baselineUpper_->setVisible(false);
+  baselineLower_->setVisible(false);
   currentPointCount_ = std::max(current.upper.size(), current.lower.size());
   targetPointCount_ = std::max(target.upper.size(), target.lower.size());
 
@@ -323,6 +409,341 @@ void InverseCpPlotView::setSnapshot(const InverseCpTarget& current,
   }
 }
 
+
+void InverseCpPlotView::applyNormalTargetPens() {
+  targetUpper_->setPen(
+      QPen(upperColor(), kTargetLineWidth, Qt::DashLine));
+  targetLower_->setPen(
+      QPen(lowerColor(), kTargetLineWidth, Qt::DashLine));
+}
+
+void InverseCpPlotView::applyEditedTargetPens() {
+  targetUpper_->setPen(QPen(upperColor(), 1.9, Qt::SolidLine));
+  targetLower_->setPen(QPen(lowerColor(), 1.9, Qt::SolidLine));
+}
+
+void InverseCpPlotView::clearDraftMarkers() {
+  markers_.clear();
+  for (QCPGraph* graph :
+       {fixedUpper_, fixedLower_, userUpper_, userLower_, activeNode_}) {
+    graph->data()->clear();
+    graph->setVisible(false);
+  }
+}
+
+void InverseCpPlotView::setMarkerGraphData(
+    QCPGraph* graph, const std::vector<InverseCpMarkerView>& markers,
+    InverseCpSide side, bool fixed) {
+  QVector<double> x;
+  QVector<double> y;
+  for (const InverseCpMarkerView& marker : markers) {
+    if (marker.side != side || marker.fixed != fixed) {
+      continue;
+    }
+    x.push_back(marker.xOverChord);
+    y.push_back(-marker.pressureCoefficient);
+  }
+  graph->setData(x, y, true);
+  graph->setVisible(!x.isEmpty());
+}
+
+void InverseCpPlotView::setDraftSnapshot(
+    const InverseCpTarget& current, const InverseCpTarget& baseline,
+    const InverseCpTarget& edited,
+    const std::vector<InverseCpMarkerView>& markers,
+    std::optional<std::pair<InverseCpSide, std::size_t>> active,
+    bool fit) {
+  markers_ = markers;
+  if (kind_ == Kind::difference) {
+    setSnapshot(baseline, edited, false, 0.0, 0.0, fit);
+    return;
+  }
+
+  applyEditedTargetPens();
+  const auto setGraph = [](QCPGraph* graph,
+                           const std::vector<InverseCpPoint>& side) {
+    QVector<double> x;
+    QVector<double> y;
+    x.reserve(static_cast<int>(side.size()));
+    y.reserve(static_cast<int>(side.size()));
+    for (const InverseCpPoint& point : side) {
+      if (!finitePoint(point)) {
+        continue;
+      }
+      x.push_back(point.xOverChord);
+      y.push_back(-point.pressureCoefficient);
+    }
+    graph->setData(x, y, true);
+    graph->setVisible(!x.isEmpty());
+  };
+  setGraph(currentUpper_, current.upper);
+  setGraph(currentLower_, current.lower);
+  setGraph(baselineUpper_, baseline.upper);
+  setGraph(baselineLower_, baseline.lower);
+  setGraph(targetUpper_, edited.upper);
+  setGraph(targetLower_, edited.lower);
+  baselineUpper_->setVisible(!baseline.upper.empty());
+  baselineLower_->setVisible(!baseline.lower.empty());
+
+  currentPointCount_ = std::max(current.upper.size(), current.lower.size());
+  targetPointCount_ = std::max(edited.upper.size(), edited.lower.size());
+  hasTargetData_ = true;
+  hasDifferenceData_ = false;
+  gridMismatch_ = false;
+  hasData_ = !current.upper.empty() || !current.lower.empty() ||
+             !edited.upper.empty() || !edited.lower.empty();
+  setMarkerGraphData(fixedUpper_, markers, InverseCpSide::upper, true);
+  setMarkerGraphData(fixedLower_, markers, InverseCpSide::lower, true);
+  setMarkerGraphData(userUpper_, markers, InverseCpSide::upper, false);
+  setMarkerGraphData(userLower_, markers, InverseCpSide::lower, false);
+  activeNode_->data()->clear();
+  activeNode_->setVisible(false);
+  if (active.has_value()) {
+    for (const InverseCpMarkerView& marker : markers) {
+      if (!marker.fixed && marker.side == active->first &&
+          marker.userIndex == active->second) {
+        QVector<double> x;
+        QVector<double> y;
+        x.push_back(marker.xOverChord);
+        y.push_back(-marker.pressureCoefficient);
+        activeNode_->setData(x, y, true);
+        activeNode_->setVisible(true);
+        break;
+      }
+    }
+  }
+  applySegmentX(false, 0.0, 0.0);
+  updateEmptyHint();
+  if (fit && hasData_) {
+    fitVisibleData();
+  } else {
+    plot_->replot();
+  }
+}
+
+void InverseCpPlotView::setEditingEnabled(bool enabled) {
+  if (!enabled && dragging_) {
+    finishDrag(true);
+  }
+  editingEnabled_ = enabled;
+  if (enabled) {
+    plot_->setFocusPolicy(Qt::StrongFocus);
+    plot_->setFocus(Qt::OtherFocusReason);
+  } else {
+    plot_->setCursor(Qt::ArrowCursor);
+  }
+}
+
+void InverseCpPlotView::setDifferenceLabel(const QString& label) {
+  plot_->yAxis->setLabel(label);
+  plot_->replot();
+}
+
+void InverseCpPlotView::setAddNodeCallback(AddNodeCallback callback) {
+  addNodeCallback_ = std::move(callback);
+}
+
+void InverseCpPlotView::setDeleteNodeCallback(
+    DeleteNodeCallback callback) {
+  deleteNodeCallback_ = std::move(callback);
+}
+
+void InverseCpPlotView::setDragStartCallback(DragStartCallback callback) {
+  dragStartCallback_ = std::move(callback);
+}
+
+void InverseCpPlotView::setDragMoveCallback(DragMoveCallback callback) {
+  dragMoveCallback_ = std::move(callback);
+}
+
+void InverseCpPlotView::setDragEndCallback(DragEndCallback callback) {
+  dragEndCallback_ = std::move(callback);
+}
+
+void InverseCpPlotView::setDragCancelCallback(
+    DragCancelCallback callback) {
+  dragCancelCallback_ = std::move(callback);
+}
+
+void InverseCpPlotView::setDragUndoCallback(DragUndoCallback callback) {
+  dragUndoCallback_ = std::move(callback);
+}
+
+bool InverseCpPlotView::nearestUserMarker(const QPoint& position,
+                                          InverseCpSide& side,
+                                          std::size_t& index) const {
+  const double radius =
+      InteractivePlotController::selectionRadiusPixels();
+  bool found = false;
+  double best = 0.0;
+  for (const InverseCpMarkerView& marker : markers_) {
+    if (marker.fixed) {
+      continue;
+    }
+    const double px =
+        plot_->xAxis->coordToPixel(marker.xOverChord);
+    const double py =
+        plot_->yAxis->coordToPixel(-marker.pressureCoefficient);
+    const double distance =
+        std::hypot(px - position.x(), py - position.y());
+    if (distance <= radius && (!found || distance < best)) {
+      found = true;
+      best = distance;
+      side = marker.side;
+      index = marker.userIndex;
+    }
+  }
+  return found;
+}
+
+bool InverseCpPlotView::nearestTargetSide(const QPoint& position,
+                                          InverseCpSide& side) const {
+  const double radius =
+      InteractivePlotController::selectionRadiusPixels();
+  const double upperDistance =
+      graphDistancePixels(targetUpper_, position);
+  const double lowerDistance =
+      graphDistancePixels(targetLower_, position);
+  if (upperDistance > radius && lowerDistance > radius) {
+    return false;
+  }
+  side = upperDistance <= lowerDistance ? InverseCpSide::upper
+                                        : InverseCpSide::lower;
+  return true;
+}
+
+double InverseCpPlotView::graphDistancePixels(
+    QCPGraph* graph, const QPoint& position) const {
+  if (graph == nullptr || !graph->visible() || graph->dataCount() == 0) {
+    return std::numeric_limits<double>::infinity();
+  }
+  const auto data = graph->data();
+  bool hasPrevious = false;
+  QPointF previous;
+  double best = std::numeric_limits<double>::infinity();
+  for (auto it = data->constBegin(); it != data->constEnd(); ++it) {
+    const QPointF current(
+        plot_->xAxis->coordToPixel(it->key),
+        plot_->yAxis->coordToPixel(it->value));
+    if (hasPrevious) {
+      best = std::min(best,
+                      pointSegmentDistance(position, previous, current));
+    }
+    previous = current;
+    hasPrevious = true;
+  }
+  if (!hasPrevious) {
+    return best;
+  }
+  if (graph->dataCount() == 1) {
+    return std::hypot(previous.x() - position.x(),
+                      previous.y() - position.y());
+  }
+  return best;
+}
+
+void InverseCpPlotView::finishDrag(bool cancelled) {
+  if (!dragging_) {
+    return;
+  }
+  dragging_ = false;
+  plot_->setCursor(Qt::ArrowCursor);
+  if (cancelled) {
+    if (dragCancelCallback_) {
+      dragCancelCallback_();
+    }
+  } else if (dragEndCallback_) {
+    dragEndCallback_();
+  }
+}
+
+bool InverseCpPlotView::eventFilter(QObject* watched, QEvent* event) {
+  if (watched != plot_) {
+    return QWidget::eventFilter(watched, event);
+  }
+  if (event->type() == QEvent::MouseButtonPress) {
+    auto* mouse = static_cast<QMouseEvent*>(event);
+    if (dragging_) {
+      return true;
+    }
+    if (!editingEnabled_ || mouse->button() != Qt::LeftButton) {
+      return false;
+    }
+    // The plot accepts mouse focus on a normal click.  The press is consumed
+    // by this filter, so set focus explicitly; otherwise Escape after a drag
+    // would be delivered to an unrelated widget.
+    plot_->setFocus(Qt::MouseFocusReason);
+    const QPoint position = mouse->pos();
+    if (plot_->axisRect() == nullptr ||
+        !plot_->axisRect()->rect().contains(position)) {
+      return false;
+    }
+    const Qt::KeyboardModifiers modifiers = mouse->modifiers();
+    if ((modifiers & Qt::ControlModifier) != 0) {
+      InverseCpSide side = InverseCpSide::upper;
+      if (nearestTargetSide(position, side)) {
+        double x = plot_->xAxis->pixelToCoord(position.x());
+        x = std::min(1.0, std::max(0.0, x));
+        if (addNodeCallback_) {
+          addNodeCallback_(side, x);
+        }
+      }
+      return true;
+    }
+    if ((modifiers & Qt::AltModifier) != 0) {
+      InverseCpSide side = InverseCpSide::upper;
+      std::size_t index = 0;
+      if (nearestUserMarker(position, side, index) &&
+          deleteNodeCallback_) {
+        deleteNodeCallback_(side, index);
+      }
+      return true;
+    }
+    InverseCpSide side = InverseCpSide::upper;
+    std::size_t index = 0;
+    if (nearestUserMarker(position, side, index)) {
+      dragging_ = true;
+      dragSide_ = side;
+      dragIndex_ = index;
+      plot_->setCursor(Qt::SizeAllCursor);
+      if (dragStartCallback_) {
+        dragStartCallback_(side, index);
+      }
+      return true;
+    }
+    return false;
+  }
+  if (event->type() == QEvent::MouseMove && dragging_) {
+    auto* mouse = static_cast<QMouseEvent*>(event);
+    double x = plot_->xAxis->pixelToCoord(mouse->pos().x());
+    x = std::min(1.0, std::max(0.0, x));
+    const double cp = -plot_->yAxis->pixelToCoord(mouse->pos().y());
+    if (std::isfinite(x) && std::isfinite(cp) && dragMoveCallback_) {
+      dragMoveCallback_(x, cp);
+    }
+    return true;
+  }
+  if (event->type() == QEvent::MouseButtonRelease && dragging_ &&
+      static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
+    finishDrag(false);
+    return true;
+  }
+  if (event->type() == QEvent::KeyPress &&
+      static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
+    if (dragging_) {
+      finishDrag(true);
+      return true;
+    }
+    if (editingEnabled_ && dragUndoCallback_ && dragUndoCallback_()) {
+      return true;
+    }
+  }
+  if (event->type() == QEvent::Wheel && dragging_) {
+    return true;
+  }
+  return false;
+}
+
 bool InverseCpPlotView::computeDifference(const InverseCpTarget& current,
                                           const InverseCpTarget& target) {
   const auto sideDifference =
@@ -394,6 +815,11 @@ void InverseCpPlotView::clear() {
     graph->setVisible(false);
   }
   segmentZone_->setVisible(false);
+  clearDraftMarkers();
+  baselineUpper_->setVisible(false);
+  baselineLower_->setVisible(false);
+  dragging_ = false;
+  plot_->setCursor(Qt::ArrowCursor);
   updateEmptyHint();
   plot_->xAxis->setRange(0.0, 1.0);
   plot_->yAxis->setRange(-1.0, 1.0);

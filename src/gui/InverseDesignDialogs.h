@@ -53,6 +53,60 @@ struct InversePerturbRequest {
   double imaginaryIncrement{};
 };
 
+struct InverseOperatingSpecification {
+  InverseOperatingSpecificationKind kind{
+      InverseOperatingSpecificationKind::alpha};
+  std::vector<double> values;
+};
+
+class InverseOperatingDialog : public QDialog {
+ public:
+  explicit InverseOperatingDialog(
+      const FullInverseDesignDefinition& definition,
+      QWidget* parent = nullptr);
+
+  [[nodiscard]]
+  Result<InverseOperatingSpecification> specification() const;
+
+  [[nodiscard]]
+  QComboBox* kindCombo() const noexcept {
+    return kindCombo_;
+  }
+  [[nodiscard]]
+  QTableWidget* valuesTable() const noexcept {
+    return valuesTable_;
+  }
+  [[nodiscard]]
+  QPushButton* addValueButton() const noexcept {
+    return addValueButton_;
+  }
+  [[nodiscard]]
+  QPushButton* deleteValueButton() const noexcept {
+    return deleteValueButton_;
+  }
+  [[nodiscard]]
+  QPushButton* applyButton() const noexcept {
+    return applyButton_;
+  }
+  [[nodiscard]]
+  QLabel* validationLabel() const noexcept {
+    return validationLabel_;
+  }
+
+ private:
+  void addValue();
+  void deleteValue();
+  void updateValueHeader();
+  void onApply();
+
+  QComboBox* kindCombo_{};
+  QTableWidget* valuesTable_{};
+  QPushButton* addValueButton_{};
+  QPushButton* deleteValueButton_{};
+  QPushButton* applyButton_{};
+  QLabel* validationLabel_{};
+};
+
 class InverseTargetDialog : public QDialog {
  public:
   using ApplyCallback =

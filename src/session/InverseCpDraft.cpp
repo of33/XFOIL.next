@@ -33,6 +33,7 @@
 #include <cmath>
 #include <cstddef>
 #include <exception>
+#include <limits>
 #include <span>
 #include <utility>
 #include <vector>
@@ -58,6 +59,15 @@ Result<T> failAs(ErrorCategory category, const char* code,
 Result<void> failVoid(ErrorCategory category, const char* code,
                       const char* message) {
   return Result<void>::fail(makeError(category, code, message));
+}
+
+// Floating-representation guard only. A mathematically exact minimum spacing
+// can differ by a few ulps when x values are stored as doubles; this guard
+// accepts that representation noise but still rejects a real below-limit gap.
+bool belowMinimumSpacing(double spacing) {
+  constexpr double roundoff =
+      64.0 * std::numeric_limits<double>::epsilon();
+  return spacing < inverseCpDraftMinimumSpacing - roundoff;
 }
 
 struct DraftSpline {
@@ -132,10 +142,20 @@ Result<void> validateCurveControlPoints(
                       "inverseCp.invalidControlPoints",
                       "Control-point x/c must be in [0,1]");
     }
-    if (index > 0 && !(point.xOverChord > points[index - 1].xOverChord)) {
-      return failVoid(ErrorCategory::invalidArgument,
-                      "inverseCp.nonMonotonic",
-                      "Control-point x/c must be strictly increasing");
+    if (index > 0) {
+      const double spacing =
+          point.xOverChord - points[index - 1].xOverChord;
+      if (!(spacing > 0.0)) {
+        return failVoid(ErrorCategory::invalidArgument,
+                        "inverseCp.nonMonotonic",
+                        "Control-point x/c must be strictly increasing");
+      }
+      if (belowMinimumSpacing(spacing)) {
+        return failVoid(ErrorCategory::invalidArgument,
+                        "inverseCp.minimumSpacing",
+                        "Control-point x/c spacing is below the draft "
+                        "minimum");
+      }
     }
   }
   if (points.front().xOverChord != 0.0 ||
@@ -195,11 +215,19 @@ Result<ResolvedRegion> validateDeltaDraft(
           ErrorCategory::invalidArgument, "inverseCp.invalidControlPoints",
           "ΔCp control points must lie inside the selected region");
     }
-    if (index > 0 &&
-        !(point.xOverChord > points[index - 1].xOverChord)) {
-      return failAs<ResolvedRegion>(
-          ErrorCategory::invalidArgument, "inverseCp.nonMonotonic",
-          "ΔCp control-point x/c must be strictly increasing");
+    if (index > 0) {
+      const double spacing =
+          point.xOverChord - points[index - 1].xOverChord;
+      if (!(spacing > 0.0)) {
+        return failAs<ResolvedRegion>(
+            ErrorCategory::invalidArgument, "inverseCp.nonMonotonic",
+            "ΔCp control-point x/c must be strictly increasing");
+      }
+      if (belowMinimumSpacing(spacing)) {
+        return failAs<ResolvedRegion>(
+            ErrorCategory::invalidArgument, "inverseCp.minimumSpacing",
+            "ΔCp control-point x/c spacing is below the draft minimum");
+      }
     }
   }
   if (points.front().xOverChord != region.start ||
