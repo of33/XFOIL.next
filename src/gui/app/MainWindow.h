@@ -32,11 +32,13 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <utility>
 
 #include <QList>
 #include <QMainWindow>
 #include <QString>
 #include <QStringList>
+
 
 class QAction;
 class QCloseEvent;
@@ -50,6 +52,8 @@ namespace xfoil::gui {
 class XFoilAnalysisWidget;
 class XFoilCamberDesignWidget;
 class XFoilGeometryDesignWidget;
+class XFoilInverseDesignWidget;
+enum class InverseWorkflowResultStatus;
 }
 
 namespace xfoil::gui::app {
@@ -57,6 +61,7 @@ namespace xfoil::gui::app {
 class MainWindow : public QMainWindow {
  public:
   enum class FileDialogMode { open, save };
+  enum class ViscousCpTransferChoice { cancel, currentQspec, viscousCp };
 
   struct Dependencies {
     std::function<std::optional<QString>(
@@ -71,10 +76,18 @@ class MainWindow : public QMainWindow {
         const QString& title, const QString& label, int initial,
         int minimum, int maximum)>
         askInt;
+    std::function<std::optional<std::pair<double, double>>(
+        const QString& title, const QString& alphaInitial,
+        const QString& machInitial)>
+        askInverseSetup;
     std::function<bool(const QString& title, const QString& text)> confirm;
     std::function<bool(const QString& title, const QString& text,
                        const QString& objectName)>
         confirmNamed;
+    std::function<ViscousCpTransferChoice(
+        const QString& title, const QString& text,
+        const QString& objectName)>
+        chooseViscousCpTransfer;
     std::function<void(const QString& title, const QString& text)> showError;
     std::function<void(const QString& title, const QString& text)> showInfo;
     QString settingsFile;
@@ -116,13 +129,19 @@ class MainWindow : public QMainWindow {
   void showAbout();
   void schedulePendingCloseCheck();
   void createTransferBar();
+  void updateTransferHost();
   void updateTransferActions();
   void transferToGeometryDesign();
   void transferToAnalysis();
   void transferToCamberDesign();
   void transferCamberToAnalysis();
   void transferCamberToGeometryDesign();
+  void transferToInverseDesign();
+  void transferInverseToAnalysis();
+  void transferInverseToGeometryDesign();
+  void transferInverseToCamberDesign();
   void createLoadingDraftFromAnalysis();
+  void createCpTargetFromAnalysis();
 
   [[nodiscard]]
   std::optional<QString> chooseFile(
@@ -136,6 +155,13 @@ class MainWindow : public QMainWindow {
   std::optional<int> askInt(const QString& title, const QString& label,
                             int initial, int minimum, int maximum) const;
   [[nodiscard]]
+  std::optional<std::pair<double, double>> askInverseSetup() const;
+  [[nodiscard]]
+  bool confirmInverseTargetReplacement();
+  [[nodiscard]]
+  bool confirmInverseNonConvergence(
+      InverseWorkflowResultStatus status);
+  [[nodiscard]]
   bool confirm(const QString& title, const QString& text) const;
   [[nodiscard]]
   bool confirmNamed(const QString& title, const QString& text,
@@ -148,10 +174,20 @@ class MainWindow : public QMainWindow {
   XFoilAnalysisWidget* widget_{};
   XFoilGeometryDesignWidget* geometryWidget_{};
   XFoilCamberDesignWidget* camberWidget_{};
+  XFoilInverseDesignWidget* inverseWidget_{};
+  // Last operating point used by "Create Cp from different operating point".
+  // Stored as alpha/CL so the picker can preselect it after the Analysis
+  // selection has moved elsewhere; it falls back to the current selection
+  // when that point is no longer present.
+  std::optional<std::pair<double, double>> lastInverseCpOperatingPoint_;
   QPushButton* editInGeometryDesignButton_{};
   QPushButton* editInCamberDesignButton_{};
   QPushButton* useInAnalysisButton_{};
   QPushButton* useInGeometryDesignButton_{};
+  QPushButton* useInCamberDesignButton_{};
+  QWidget* transferBar_{};
+  QWidget* transferHost_{};
+  QPushButton* editInInverseDesignButton_{};
   QAction* loadAirfoilAction_{};
   QAction* saveAirfoilAction_{};
   QAction* exportDxfAction_{};
@@ -175,6 +211,8 @@ class MainWindow : public QMainWindow {
   QList<QAction*> recentActions_;
   QStringList recentFiles_;
   std::unique_ptr<QSettings> settings_;
+  mutable std::optional<double> lastMixedInverseAlpha_;
+  mutable std::optional<double> lastMixedInverseMach_;
   bool pendingClose_{false};
 };
 

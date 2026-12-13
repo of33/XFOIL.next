@@ -65,6 +65,25 @@ class GeometryDesignPlotView : public QWidget {
   void setSampleMarkersEnabled(bool enabled);
   void setScaleMode(ScaleMode mode);
   void fitVisibleData();
+  void setFirstShowFitEnabled(bool enabled);
+  void setAxisRanges(double xLower, double xUpper,
+                     double yLower, double yUpper);
+
+  [[nodiscard]]
+  double axisAspectRatio() const noexcept;
+
+  [[nodiscard]]
+  bool dataBounds(double& xLower, double& xUpper,
+                  double& yLower, double& yUpper) const noexcept;
+
+  [[nodiscard]]
+  double xRangeLower() const;
+  [[nodiscard]]
+  double xRangeUpper() const;
+  [[nodiscard]]
+  double yRangeLower() const;
+  [[nodiscard]]
+  double yRangeUpper() const;
 
   [[nodiscard]]
   bool showSourceAirfoil() const noexcept {
@@ -131,6 +150,7 @@ class GeometryDesignPlotView : public QWidget {
   bool sampleMarkersEnabled_{false};
   ScaleMode scaleMode_{ScaleMode::proportional};
   bool firstShow_{true};
+  bool firstShowFitEnabled_{true};
 };
 
 }  // namespace xfoil::gui

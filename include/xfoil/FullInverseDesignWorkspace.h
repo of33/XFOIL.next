@@ -59,7 +59,18 @@ namespace xfoil {
 struct FullInverseDesignSetup {
   geometry::AirfoilGeometry geometry;
   PanelingOptions paneling;
+  // Optional explicit operating alpha used only to initialize the inverse
+  // operating state, so its current/target Cp reflects the adopted operating
+  // point. When absent, the canonical default operating state is used.
+  std::optional<double> operatingAlphaDegrees;
 };
+
+// Initial Full target choice for an Analysis-Cp transfer. The default keeps
+// the workspace's own initialized source Qspec, so an unchanged Cp reproduces
+// the source geometry exactly. `transferredCp` instead converts the supplied
+// Cp target (e.g. an original viscous Cp) and uses it as the design target,
+// leaving the current Qspec untouched.
+enum class FullInverseInitialTarget { currentQspec, transferredCp };
 
 // One row of the owning Cn/PIQ coefficient spectrum (historical DUMP report).
 // mode is the Fortran index m (0-based, m = 0..mc for Cn and m = 1..nc for
@@ -172,6 +183,19 @@ class XFOIL_API FullInverseDesignWorkspace {
   Result<void> setCpDesignTarget(
       const InverseCpTarget& target,
       const InverseCpConversionContext& context);
+
+  // Seeds the initial Full target from one owning Analysis Cp. With
+  // `currentQspec` the workspace's initialized source Qspec becomes the target
+  // (Current == Target, exact reproduction); with `transferredCp` the supplied
+  // Cp is converted and becomes the target while the current Q stays. The
+  // clean checkpoint is updated so this is an initial state, not a user edit.
+  // No execute, result or host transfer is performed.
+  [[nodiscard]]
+  Result<void> seedInitialCpTarget(
+      const InverseCpTarget& target,
+      const InverseCpConversionContext& context,
+      FullInverseInitialTarget initialTarget =
+          FullInverseInitialTarget::currentQspec);
 
   // Operating-only update: re-runs QSPCIR from the existing compiled CN state.
   // The design distribution, CN/PIQ, mapping and existing result are unchanged.

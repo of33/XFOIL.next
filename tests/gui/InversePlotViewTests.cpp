@@ -102,7 +102,7 @@ class InversePlotViewTests : public QObject {
     QVERIFY(plot != nullptr);
     QCOMPARE(plot->xAxis->label(),
              QStringLiteral("Normalized arc length S/S(N)"));
-    QCOMPARE(plot->yAxis->label(), QStringLiteral("Incompressible Q"));
+    QCOMPARE(plot->yAxis->label(), QStringLiteral("Incompr. velocity ratio (Q)"));
     QVERIFY(!plot->legend->visible());
 
     QCPGraph* current = graphOf(plot, QStringLiteral("inverseCurrentGraph"));
@@ -138,7 +138,7 @@ class InversePlotViewTests : public QObject {
     QCustomPlot* plot = plotOf(view, QStringLiteral("inverseDifferencePlot"));
     QVERIFY(plot != nullptr);
     QCOMPARE(plot->yAxis->label(),
-             QStringLiteral("Target Q - Current Q"));
+             QStringLiteral("\u0394 velocity ratio (Q)"));
     QCPGraph* difference =
         graphOf(plot, QStringLiteral("inverseDifferenceGraph"));
     QVERIFY(difference != nullptr);

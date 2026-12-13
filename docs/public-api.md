@@ -730,6 +730,9 @@ xfoil::resampleInverseCpTargetCp(
     std::span<const xfoil::InverseCpSampleLocation> samplingGrid,
     const xfoil::InverseCpConversionContext& context);
 xfoil::Result<xfoil::InverseCpTarget>
+xfoil::inverseCpTargetFromSurfaceDistribution(
+    const xfoil::SurfaceDistribution& distribution);
+xfoil::Result<xfoil::InverseCpTarget>
 xfoil::inverseQToCpTarget(
     const xfoil::InverseTargetDistribution& distribution,
     std::span<const xfoil::InverseCpSampleLocation> samplingGrid,
@@ -747,7 +750,15 @@ values are carried. `resampleInverseCpTargetCp` evaluates a full target's side
 splines at the sampling-grid `x/c` stations without the Q conversion or the
 stagnation anchor; `inverseCpTargetToQ` remains the strict conversion contract.
 
-`InverseCpConversionContext` makes the Mach number explicit. `QINF` remains the
+`inverseCpTargetFromSurfaceDistribution` accepts the owning TE-upper → LE →
+TE-lower Analysis contour, canonicalizes the leading-edge `x/c` to zero, and
+returns separate upper/lower targets in ascending order. Geometry import and
+re-paneling can leave a TE or LE `x/c` a few 1e-8 outside `[0,1]`; the function
+clamps such chord roundoff to the endpoints within `1e-6` and rejects a larger
+excursion with `inverseCp.invalidSurfaceDistribution`. Cp values are copied
+unchanged; the function performs no Mach conversion, stagnation correction,
+workspace mutation, file I/O or GUI action. `InverseCpConversionContext` makes
+the Mach number explicit. `QINF` remains the
 canonical internal value `1`. There is no hidden Mach default and no analysis
 configuration, Reynolds number, Ncrit, transition or viscous flag.
 
@@ -792,8 +803,13 @@ anchor `x/c` and must equal the Mach-dependent stagnation Cp
 conversion does not extrapolate, mutate a workspace, apply a MDES/QDES target
 or execute. `inverseQToCpTarget` is the reverse projection: each distribution
 point must correspond index-wise to the sampling grid (same `SSPEC`), Cp is
-produced by CPCALC and each side is sorted by ascending `x/c`. It performs no
-GUI `-Cp` negation.
+produced by CPCALC, and each side is sorted by ascending `x/c`. The sampling
+`stagnation` sample is emitted with the canonical Mach-dependent stagnation Cp
+rather than CPCALC applied to a roundoff/relocated nonzero Q, so a following
+target round trip still satisfies the anchor. The Full Cp draft likewise
+restores the fixed stagnation anchor (and the leading-edge point on its side)
+after additive editing, so distant edits cannot move it. It performs no GUI
+`-Cp` negation.
 
 Implemented error codes:
 
@@ -1326,7 +1342,15 @@ context.
 `setCpDesignTarget` validates the workspace and the Cp target, converts it to
 signed incompressible Q on the canonical sampling grid with the INV-Cp1
 contract, preserves the current operating kind and one to five operating
-values, and compiles through the same atomic path as `setDesignDefinition`. On
+values, and compiles through the same atomic path as `setDesignDefinition`.
+The canonical Cp spline is used unchanged, preserving exact reproduction. Only
+when it would leave the stagnation Cp near the leading edge, making a
+non-stagnation sample evaluate to `Q = 0`, does the adapter switch to a
+linear resample on the exact sampling `x/c` stations. This keeps the evaluated
+Cp at or below the analysis value, so a leading-edge overshoot cannot create a
+second `Q = 0` sample besides the physical stagnation (which made edited
+low-CL nose targets singular or non-finite). The structural target validation
+runs first, so invalid targets keep their original atomic error. On
 success the design input state is `active`, the result and diagnostics are
 invalidated, the derived/effective columns are regenerated and dirty is
 re-evaluated. It does not execute, transfer geometry, edit a GUI draft or touch
@@ -2623,14 +2647,24 @@ if (adopted.isErr()) { /* adopted.error() */ }
 ```
 
 `InverseDesignWorkflowSetup` is an owning host value with the source
-`geometry`, `PanelingOptions`, the Mixed Inverse angle of attack in degrees and
-the explicit Cp conversion Mach number. The Mach number is supplied by the
-host, must be finite and inside the `InverseCpConversionContext` domain; it is
-not inferred from an analysis configuration and has no hidden default.
-`applySetup()` adopts the geometry, paneling, Mixed alpha and Cp context
-atomically in one Full Inverse `Workspace` and one Mixed Inverse `Workspace`;
-if either adoption or the Mach validation fails, the previous setup, Mach
-context and all workspace state remain unchanged.
+`geometry`, `PanelingOptions`, the Mixed Inverse angle of attack in degrees,
+an optional Full-inverse operating alpha, the initial Full target choice and
+the explicit Cp conversion Mach number. The optional Full alpha is set only by
+the Analysis transfer: it seeds the Full Inverse operating state so that
+workspace's current/target Cp reflects the selected Analysis point instead of
+the canonical default. The initial target defaults to
+`InverseFullInitialTarget::currentQspec`, which uses the workspace's own
+initialized source Qspec so an unchanged Cp reproduces the source. The
+`transferredCp` choice validates the supplied Analysis Cp and uses it as the
+target, leaving the current Qspec untouched; this is used only for the explicit
+viscous-Cp option. Neither choice converts a viscous distribution. The Mach number is
+supplied by the host, must be finite and inside the
+`InverseCpConversionContext` domain; it is not inferred from an analysis
+configuration and has no hidden default. `applySetup()` adopts the geometry,
+paneling, Mixed alpha, optional Full operating alpha and Cp context atomically
+in one Full Inverse `Workspace` and one Mixed Inverse `Workspace`; if either
+adoption or the Mach validation fails, the previous setup, Mach context and all
+workspace state remain unchanged.
 
 The visible mode names are `Full cp-Distribution` and `Selected cp-Region`
 (tooltips `Full cp-Distribution — MDES` and `Selected cp-Region — QDES`). The
@@ -2652,20 +2686,30 @@ The widget owns one private `QThread` and one internal
 `GuiInverseDesignWorker`; that worker alone owns the canonical workspaces and
 publishes owning snapshots with the current/target Q, the Full/Mixed Cp
 snapshots and the explicit Cp Mach number. The layout keeps Geometry
-permanently on the left (about 46%) and puts a result-tab area on the right
-(about 54%): `Cp Design` is the default tab and `Expert Q` is inactive by
+permanently on the left (40%) and puts a result-tab area on the right
+(60%): `Cp Design` is the default tab and `Expert` is inactive by
 default. No action switches the result tab automatically. `Cp Design` contains
 a vertical splitter with `Current / Target Cp` above `Cp Difference` (about
-67/33); `Expert Q` retains the existing `Current / Target Q` and
+67/33); `Expert` retains the existing `Current / Target Q` and
 `Target Q - Current Q` plots, the Full input status, the effective operating
-controls, the coefficient overview and the diagnostics.
+controls, the coefficient overview and the diagnostics. The compact name/points
+header exposes `transferActionHost()`; the host moves its `Use in …`/`Edit in …`
+frame there instead of placing those buttons beside the workflow tabs. Analysis,
+Geometry Design and Camber Design expose the same host and draw the header in a
+consistent frame. The expert ordinate is
+labelled `Incompr. velocity ratio (Q)`; the difference ordinate is
+`Δ velocity ratio (Q)`.
 
-#### Cp Design and Expert Q
+#### Cp Design and Expert
 
 The primary Cp plot shows four curves with `x/c` on the x axis and `-Cp` on
 the visible y axis: current upper/lower and target upper/lower. Upper and
-lower keep the existing Analysis colours; current is solid and target is
-dashed and slightly emphasized. The product Cp values are not negated
+lower use red for the upper side and blue for the lower side; current is solid and target is
+dashed and slightly emphasized. With a transferred viscous target the current
+Q curve is emphasized and the target is thinner in every state (the viscous
+case uses the strongest contrast), matching the small top-right Cp legend. The
+panel header is only an upper/lower colour key; it makes no line-style claim.
+The product Cp values are not negated
 internally: only the visible main-plot y axis displays `-Cp`. There is no
 artificial upper/lower connection, no trailing-edge closure and no large
 QCustomPlot legend; the panel header carries the compact style key.
@@ -2719,14 +2763,14 @@ unless it coincides with LE/TE within `inverseCpDraftMinimumSpacing`. Fixed
 anchors are not counted as user nodes.
 
 `Alpha / CL…` at the right of the Cp edit bar opens a focused operating-
-specification dialog independent of Expert Q. It accepts Alpha in degrees or
+specification dialog independent of Expert. It accepts Alpha in degrees or
 Lift coefficient (dimensionless), one to five finite values, and applies the
 selection immediately through
 `FullInverseDesignWorkspace::setOperatingSpecification`; it does not alter the
 Cp design distribution. The selection is a separate workspace setting, not
 part of the Cp draft: it is available while a Cp draft is active, keeps the
 draft and its user nodes, and is not reverted by `Cancel` of that draft. The
-same setting remains available in the Expert Q target dialog.
+same setting remains available in the Expert target dialog.
 
 In the primary `Current / Target Cp` plot:
 
@@ -2756,9 +2800,10 @@ difference plot rescales its value axis to the current difference extrema on
 node changes while preserving the x zoom/pan. While editing (or after a
 successful apply) the difference plot shows
 `Cp_edited - Cp_baseline` with the axis label
-`Edited Cp - baseline Cp` or `Applied Cp - baseline Cp`, not
-`Cp_target - Cp_current`. Status and validation messages use the widget's
-existing bottom status label, not a separate label above the Cp plot.
+`ΔCp` or `ΔCp`, not
+`Cp_target - Cp_current`. The widget has no separate in-frame status row;
+routine progress is reported through the host status bar, while validation
+warnings and errors are emitted via `errorOccurred` for a modal host popup.
 
 `Control points…` opens the numeric Upper/Lower table alternative:
 fixed LE/TE/stagnation rows are read-only, user rows are editable, Type is
@@ -2779,7 +2824,7 @@ target becomes effective, and the baseline/applied comparison and read-only
 nodes remain visible. A subsequent `Edit Cp Target` starts a new round with
 the applied target as baseline, empty user nodes and ΔCp = 0. `Cancel`
 before apply discards every node and live curve, restores the normal
-`Target Cp - Current Cp` difference and leaves the workspace, dirty state and
+`ΔCp` difference and leaves the workspace, dirty state and
 result unchanged except for a separately applied `Alpha / CL` operating point.
 Apply errors such as `inverseCp.stagnationMismatch`,
 `inverseCp.cpOutOfRange` or `inverseCp.invalidMach` keep the draft editable and
@@ -2791,7 +2836,8 @@ transfers remain outside this slice.
 
 The `Selected cp-Region`/Mixed `Cp Design` page exposes `Select Cp Region`,
 `Set Cp Region…`, `Control points…`, `Apply Cp Region`, `Cancel` and
-`Reset target to current Q`. Outside a draft only the selection/setup/reset
+`Reset target and release side`. Outside a draft only the
+selection/setup/reset
 actions are visible; while the local draft is active the edit/apply/cancel
 actions replace them, with the reset action still available.
 
@@ -2829,7 +2875,7 @@ both resolved boundaries (C1); fixed boundary anchors remain at zero. The main
 Cp plot shows current Cp, the dashed baseline target, the solid edited target,
 the existing segment zone and the new draft region as two distinguishable
 zones, plus fixed/user markers. The difference plot shows
-`Edited Cp - baseline Cp` live and rescales its value axis to the current
+`ΔCp` live and rescales its value axis to the current
 extremes while preserving x zoom/pan.
 
 `Apply Cp Region` converts the local draft to a full owning `InverseCpTarget`
@@ -2840,21 +2886,21 @@ the old target outside the new region. It never executes, transfers geometry,
 reads a file or changes the working geometry. On success the workspace target
 and segment are updated, the result/diagnostics/restore checkpoint are
 invalidated, the workspace becomes dirty, the applied comparison
-`Applied Cp - baseline Cp` and read-only nodes remain visible, and no automatic
+`ΔCp` and read-only nodes remain visible, and no automatic
 execute occurs. Apply errors leave the workspace, target and segment unchanged
 and keep the draft editable. `Cancel` discards only the local draft/selection
-and restores the normal `Target Cp - Current Cp` view; it starts no worker job.
+and restores the normal `ΔCp` view; it starts no worker job.
 
 After a successful apply, the segment's side remains locked for further
 cumulative edits. A new round on the same side uses the applied workspace
 target as its new baseline, clears user nodes and starts ΔCp at zero while the
 existing union remains visible. A different surface is rejected with a message
-to reset the target. `Reset target to current Q` uses the explicit
+to reset the target. `Reset target and release side` uses the explicit
 `resetCpTargetToCurrentDistribution` operation: target becomes current,
 segment and side lock are removed, result/restore are invalidated, the draft is
 discarded and either surface can be edited again. A successful Mixed-Inverse
 execute retains target and segment and therefore does not release the lock;
-the user must reset explicitly. Expert Q remains available and after apply shows
+the user must reset explicitly. Expert remains available and after apply shows
 the updated target Q/segment without automatic tab switching or execute.
 
 #### Full Inverse operations (INV-5)
@@ -2919,6 +2965,84 @@ or restore checkpoint.
 
 No host transfer, analysis start, file I/O, READ/DUMP export, MainWindow tab,
 general undo/redo or packaging is part of the Mixed operation surface.
+
+#### Host workflow integration (INV-7)
+
+The application host exposes four productive tabs in this order: `Analysis`,
+`Geometry Design`, `Camber Design`, `Inverse Design`. Analysis remains the
+initial tab. `MainWindow` owns exactly one inverse widget and uses the
+contextual transfer bar; no transfer starts on a tab change.
+
+Incoming transfers use the Analysis geometry, the current Analysis
+`PanelingOptions` and, for Analysis, the explicitly selected active operating
+point alpha and `AnalysisConfig::machNumber`. The Analysis alpha and the
+selected point's Cp seed the Full Inverse operating state: the transferred Cp
+is validated against the workspace stagnation anchor, and the workspace's own
+initialized source Qspec becomes the initial design target. Both Current and
+Target therefore show the same Analysis-point Cp with a clean checkpoint and no
+Execute, and an unchanged Cp reproduces the source geometry exactly (also for
+CL ≤ 0). This reflects the uniqueness of a geometry's Cp at that operating
+point rather than a second design guess. Geometry Design and Camber Design additionally use a modal host
+setup dialog with separate Mixed alpha and Cp-conversion Mach fields, locale/C
+parsing, an empty first use and no invented default. Successful dialog values
+are remembered instance-locally only. The Analysis surface is never converted
+to Qspec; Analysis results, hinge metadata, staging and reports are not
+transferred. A dirty Inverse destination is confirmed as
+`Full cp-Distribution`, `Selected cp-Region` or `both modes` before any setup;
+busy sources and destinations are rejected atomically.
+
+Analysis-to-Inverse requires an active selected operating point that owns a
+`SurfaceDistribution`; without a selected point the transfer action is
+unavailable, and a selected point without a surface fails with
+`The selected Analysis operating point has no pressure distribution.` No
+workspace mutation occurs on failure. Hosts call
+`applySetupWithAnalysisCp(const InverseDesignWorkflowSetup&,
+const SurfaceDistribution&)` for this path; `applySetup()` remains for Geometry
+Design and Camber Design.
+
+The Inverse Cp Design modes also expose `Create Cp from different operating
+point…`. The host lists every enabled Analysis result that owns a
+`SurfaceDistribution` through `XFoilAnalysisWidget::operatingPoints()`, labels
+each by alpha and CL (plus unconverged/viscous hints) and preselects the last
+point chosen from this picker (falling back to the current Analysis selection
+when it is no longer present). Choosing a point re-adopts both Inverse
+workspaces with that
+point's alpha and seeds the Full initial target from the workspace's own
+initialized source Qspec after validating the converted Cp, so an unchanged
+target reproduces the source (Current == Target, clean checkpoint, no Execute).
+This is the same `applySetupWithAnalysisCp()` path as the Analysis transfer.
+Checks run in this order: busy/data availability, nonconvergence, viscous choice,
+geometry mismatch, local Cp draft or dirty design work, then Mach/context. For a
+viscous point the three choices are cancel, continue with the current inviscid
+inverse Cp/Q (`Use Current Inviscid Cp`), or use the original viscous Cp as the
+target (`Use Viscous Cp`); the latter sets
+`InverseFullInitialTarget::transferredCp`. Cancel or a
+failed check leaves both workspaces untouched; no operating point at all fails
+before the picker. The local draft APIs
+(`openFullCpDraftFromExternalTarget()`, `setSelectedCpEditingBasis()`,
+`clearExternalCpDrafts()`) remain available for hosts that explicitly want a
+non-destructive draft, but the application button uses the reseed path. For a
+viscous transfer with `Use Viscous Cp`, the transferred Cp is also installed as
+the Selected-region editing basis and shown there as the thin target curve
+(legend draws solid `Current Q` and dashed `Viscous Cp` swatches); an existing
+workspace target segment still takes precedence. The seed
+canonicalizes the panel-based Cp to the workspace's own leading-edge stagnation
+anchor with the pure `inverseCpTargetWithStagnationAnchor(const InverseCpTarget&,
+const InverseCpStagnationAnchor&)` helper; all other Cp values are preserved.
+Hosts that already own an `InverseCpTarget` and want the draft behavior call
+`openAnalysisCpTarget(const SurfaceDistribution&, double)`.
+Outgoing transfers use only a real execute result of the active Inverse mode
+through `activeExecuteResult()`; source/working geometry is never a fallback.
+`markActiveModeTransferredClean()` marks only the active mode after a
+successful host adoption. A not-converged result requires an explicit host
+warning before use. Inverse-to-Analysis checks the 596-point limit before
+mutation, uses the current Analysis paneling options and preserves Comparison
+Polars. Geometry Design and Camber Design receive only the owning result
+geometry, with their existing dirty confirmations and no automatic operations.
+
+No automatic transfer, automatic analysis start, Analysis-Cp-to-Qspec
+conversion, MDES/QDES target transfer, file I/O, packaging or manual update is
+part of this host integration.
 
 ## Minimal example
 

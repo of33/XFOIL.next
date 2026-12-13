@@ -48,6 +48,7 @@ class QCustomPlot;
 class QEvent;
 class QLabel;
 class QMouseEvent;
+class QResizeEvent;
 class QString;
 class QShowEvent;
 
@@ -139,6 +140,12 @@ class InverseCpPlotView : public QWidget {
       std::optional<std::pair<double, double>> existingSegment = std::nullopt,
       std::optional<std::pair<double, double>> draftRegion = std::nullopt);
   void setEditingEnabled(bool enabled);
+  // Emphasize the current Q curve and thin the dashed target so a transferred
+  // viscous Cp is visually distinct; normal target styling is restored when
+  // disabled.
+  void setThinViscousTarget(bool enabled);
+  // Small in-plot legend for a transferred viscous Cp target.
+  void setViscousTargetLegend(bool enabled);
   void setDifferenceLabel(const QString& label);
   void setAddNodeCallback(AddNodeCallback callback);
   void setDeleteNodeCallback(DeleteNodeCallback callback);
@@ -164,9 +171,13 @@ class InverseCpPlotView : public QWidget {
   void fitVisibleData();
   void fitYVisibleData();
   void setXRange(double lower, double upper);
+  void setYRange(double lower, double upper);
 
   [[nodiscard]]
   bool dataXBounds(double& lower, double& upper) const noexcept;
+
+  [[nodiscard]]
+  bool dataYBounds(double& lower, double& upper) const noexcept;
 
   [[nodiscard]]
   bool hasData() const noexcept {
@@ -219,6 +230,7 @@ class InverseCpPlotView : public QWidget {
 
   void setXRangeChangedCallback(XRangeCallback callback);
   void setFitCallback(FitCallback callback);
+  void setFirstShowFitEnabled(bool enabled);
   void setSampleMarkersEnabled(bool enabled);
   [[nodiscard]]
   bool sampleMarkersEnabled() const noexcept {
@@ -227,6 +239,7 @@ class InverseCpPlotView : public QWidget {
 
  protected:
   void showEvent(QShowEvent* event) override;
+  void resizeEvent(QResizeEvent* event) override;
   bool eventFilter(QObject* watched, QEvent* event) override;
 
  private:
@@ -256,12 +269,14 @@ class InverseCpPlotView : public QWidget {
   void applyDraftZone(bool valid, double lower, double upper);
   void updateRegionPickPreview();
   void updateEmptyHint();
+  void positionViscousLegend();
   bool computeDifference(const InverseCpTarget& current,
                          const InverseCpTarget& target);
 
   Kind kind_{Kind::distribution};
   QCustomPlot* plot_{};
   QLabel* emptyHint_{};
+  QWidget* viscousLegend_{};
   QCPGraph* currentUpper_{};
   QCPGraph* currentLower_{};
   QCPGraph* targetUpper_{};
@@ -300,6 +315,7 @@ class InverseCpPlotView : public QWidget {
   std::size_t currentPointCount_{0};
   std::size_t targetPointCount_{0};
   bool editingEnabled_{false};
+  bool thinViscousTarget_{false};
   bool dragging_{false};
   bool regionPickEnabled_{false};
   bool regionPickPressed_{false};
@@ -326,6 +342,7 @@ class InverseCpPlotView : public QWidget {
   FixedAnchorDragCallback fixedAnchorDragCallback_;
   FixedAnchorDragCancelCallback fixedAnchorDragCancelCallback_;
   bool firstShow_{true};
+  bool firstShowFitEnabled_{true};
 };
 
 }  // namespace xfoil::gui

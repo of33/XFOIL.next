@@ -28,6 +28,8 @@
 
 #include "xfoil/gui/XFoilInverseDesignWidget.h"
 
+#include "xfoil/InverseCpConversion.h"
+
 #include <algorithm>
 #include <cmath>
 #include <type_traits>
@@ -39,6 +41,7 @@
 #include <QCheckBox>
 #include <QColor>
 #include <QComboBox>
+#include <QEvent>
 #include <QFont>
 #include <QFrame>
 #include <QGridLayout>
@@ -222,6 +225,15 @@ QFrame* makePanel(const QString& objectName, const QString& title,
 
 }  // namespace
 
+namespace {
+
+Result<InverseCpTarget> withExternalStagnationAnchor(
+    const InverseCpTarget& target,
+    const InverseCpStagnationAnchor& anchor) {
+  return inverseCpTargetWithStagnationAnchor(target, anchor);
+}
+}  // namespace
+
 class XFoilInverseDesignWidget::Impl {
  public:
   explicit Impl(XFoilInverseDesignWidget* owner) : owner_(owner) {}
@@ -230,6 +242,7 @@ class XFoilInverseDesignWidget::Impl {
   struct ModePage {
     QWidget* page{};
     QFrame* workspaceBar{};
+    QFrame* transferHost{};
     QLabel* airfoilLabel{};
     QLabel* pointsLabel{};
     QLabel* stateLabel{};
@@ -242,15 +255,18 @@ class XFoilInverseDesignWidget::Impl {
     InversePlotView* differenceView{};
     InverseCpPlotView* cpView{};
     InverseCpPlotView* cpDifferenceView{};
+    QLabel* cpLegend{};
     QLabel* cpNotice{};
     QLabel* expertInputState{};
     QTabWidget* resultTabs{};
     QWidget* cpDesignPage{};
     QSplitter* cpDesignSplitter{};
     QSplitter* resultSplitter{};
+    QSplitter* operationsPlotSplitter{};
     QSplitter* distributionsSplitter{};
     std::unique_ptr<InversePlotAxisLink> axisLink{};
     std::unique_ptr<InverseCpPlotAxisLink> cpAxisLink{};
+    bool layoutNormalized{false};
   };
 
   struct FullControls {
@@ -260,6 +276,7 @@ class XFoilInverseDesignWidget::Impl {
     QPushButton* applyCpTarget{};
     QPushButton* cancelCpEditing{};
     QPushButton* operatingSpec{};
+    QPushButton* createCpFromAnalysis{};
     QFrame* targetPanel{};
     QFrame* mappingPanel{};
     QFrame* refinementPanel{};
@@ -281,8 +298,9 @@ class XFoilInverseDesignWidget::Impl {
     QPushButton* spectrum{};
     QPushButton* cancel{};
     QLabel* diagnostics{};
-    QLabel* iterationNote{};
-    QLabel* status{};
+    QFrame* executePanel{};
+    QWidget* executeSpacer{};
+    QGridLayout* grid{};
   };
 
   struct MixedControls {
@@ -298,6 +316,7 @@ class XFoilInverseDesignWidget::Impl {
     QPushButton* applyCpRegion{};
     QPushButton* cancelCpRegion{};
     QPushButton* resetCpTarget{};
+    QPushButton* createCpFromAnalysis{};
     QPushButton* markSegment{};
     QPushButton* setSegment{};
     QPushButton* clearSegment{};
@@ -309,7 +328,9 @@ class XFoilInverseDesignWidget::Impl {
     QPushButton* restore{};
     QPushButton* cancel{};
     QLabel* diagnostics{};
-    QLabel* status{};
+    QFrame* executePanel{};
+    QWidget* executeSpacer{};
+    QGridLayout* grid{};
   };
 
   enum class JobKind { none, execute, perturb, mixedExecute };
@@ -322,13 +343,28 @@ class XFoilInverseDesignWidget::Impl {
   void startWorker();
   void shutdown();
 
-  Result<void> applySetup(InverseDesignWorkflowSetup setup);
+  Result<void> applySetup(
+      InverseDesignWorkflowSetup setup,
+      const std::optional<InverseCpTarget>& fullInitialCpTarget =
+          std::nullopt,
+      const std::optional<InverseCpTarget>& selectedCpBasis = std::nullopt,
+      bool analysisCpIsViscous = false);
   Result<void> resetMode(InverseDesignMode mode);
   void refreshAll(bool fit);
   void refreshFull(bool fit);
   void refreshMixed(bool fit);
+  void alignModePlotRanges();
   void updateControls();
   void updateExpertPanelVisibility();
+  void normalizeModePage(ModePage& page);
+  void prepareModePageForShow(ModePage& page);
+  [[nodiscard]] ModePage* modePageForWidget(QWidget* widget);
+  [[nodiscard]] QWidget* transferActionHost() const {
+    return mode_ == InverseDesignMode::fullInverse
+               ? fullPage_.transferHost
+               : mixedPage_.transferHost;
+  }
+  void updateCpLegend(ModePage& page, bool viscousTarget);
   void updateFullMappingDefaults();
   void startSelectedRegionPicking();
   void cancelSelectedRegionPicking();
@@ -360,6 +396,7 @@ class XFoilInverseDesignWidget::Impl {
   void handleSelectedRegionDragCancel();
   bool handleSelectedRegionUndoLastDrag();
   void clearSelectedRegionState();
+  void clearExternalCpDraftState();
   Result<MixedInverseCpRegionMapping> resolveMixedCpRegion(
       const InverseCpRegion& region);
   Result<void> checkSelectedRegionSide(
@@ -379,6 +416,7 @@ class XFoilInverseDesignWidget::Impl {
   bool handleCpUndoLastDrag();
   void setStatus(const QString& text, const QString& tooltip = {});
   void reportError(const Error& error);
+  void reportWarning(const QString& message);
   void setMixedStatus(const QString& text,
                       const QString& tooltip = {});
   void reportMixedError(const Error& error);
@@ -447,7 +485,7 @@ class XFoilInverseDesignWidget::Impl {
       return Result<void>::fail(result->error());
     }
     snapshot_ = std::move(result->value());
-    refreshAll(false);
+    refreshAll(true);
     return Result<void>::ok();
   }
 
@@ -495,6 +533,8 @@ class XFoilInverseDesignWidget::Impl {
   InverseDesignMode mode_{InverseDesignMode::fullInverse};
   bool showSource_{true};
   bool firstShow_{true};
+  bool syncingOperationsSplit_{false};
+  bool geometryRangesInitialized_{false};
   bool symmetryState_{false};
   bool slopeMatchingState_{false};
   InversePerturbRequest lastPerturb_{};
@@ -529,6 +569,11 @@ class XFoilInverseDesignWidget::Impl {
     SelectedRegionCpNode node{};
   };
   std::optional<CpRegionDragUndo> cpRegionUndo_;
+  std::optional<InverseCpTarget> externalSelectedCpBasis_;
+  QString externalSelectedCpBasisHint_;
+  bool externalSelectedCpBasisViscous_{false};
+  bool fullTargetFromViscousCp_{false};
+  bool cpDraftFromExternal_{false};
 };
 
 void XFoilInverseDesignWidget::Impl::startWorker() {
@@ -598,6 +643,22 @@ void XFoilInverseDesignWidget::Impl::build() {
             QStringLiteral("Current / Target Q"),
             InverseDesignMode::mixedInverse);
 
+  const auto syncSplitter = [this](QSplitter* source, QSplitter* target) {
+    QObject::connect(source, &QSplitter::splitterMoved, owner_,
+                     [this, source, target](int, int) {
+                       if (syncingOperationsSplit_ || target == nullptr) {
+                         return;
+                       }
+                       syncingOperationsSplit_ = true;
+                       target->setSizes(source->sizes());
+                       syncingOperationsSplit_ = false;
+                     });
+  };
+  syncSplitter(fullPage_.operationsPlotSplitter,
+               mixedPage_.operationsPlotSplitter);
+  syncSplitter(mixedPage_.operationsPlotSplitter,
+               fullPage_.operationsPlotSplitter);
+
   modeTabs_->addTab(fullPage_.page,
                     QStringLiteral("Full cp-Distribution"));
   modeTabs_->addTab(mixedPage_.page,
@@ -616,7 +677,12 @@ void XFoilInverseDesignWidget::Impl::build() {
                        cancelSelectedRegionPicking();
                      }
                      mode_ = index == 1 ? InverseDesignMode::mixedInverse
-                                        : InverseDesignMode::fullInverse;
+                                         : InverseDesignMode::fullInverse;
+                     alignModePlotRanges();
+                     Q_EMIT owner_->headerHostChanged();
+                     normalizeModePage(mode_ == InverseDesignMode::mixedInverse
+                                           ? mixedPage_
+                                           : fullPage_);
                    });
   updateControls();
   updateExpertPanelVisibility();
@@ -630,7 +696,13 @@ void XFoilInverseDesignWidget::Impl::buildPage(
   pageLayout->setContentsMargins(4, 4, 4, 4);
   pageLayout->setSpacing(4);
 
-  page.workspaceBar = new QFrame(page.page);
+  auto* headerRow = new QWidget(page.page);
+  headerRow->setObjectName(prefix + QStringLiteral("WorkspaceHeaderRow"));
+  auto* headerLayout = new QHBoxLayout(headerRow);
+  headerLayout->setContentsMargins(0, 0, 0, 0);
+  headerLayout->setSpacing(4);
+
+  page.workspaceBar = new QFrame(headerRow);
   const QString barName = prefix + QStringLiteral("WorkspaceBar");
   page.workspaceBar->setObjectName(barName);
   page.workspaceBar->setFrameShape(QFrame::StyledPanel);
@@ -638,7 +710,7 @@ void XFoilInverseDesignWidget::Impl::buildPage(
       QStringLiteral("QFrame#%1 { background-color: #f4f4f4; "
                      "border: 1px solid #b8b8b8; }")
           .arg(barName));
-  page.workspaceBar->setMaximumHeight(44);
+  page.workspaceBar->setFixedHeight(36);
   auto* barLayout = new QHBoxLayout(page.workspaceBar);
   barLayout->setContentsMargins(6, 4, 6, 4);
   barLayout->setSpacing(10);
@@ -715,8 +787,27 @@ void XFoilInverseDesignWidget::Impl::buildPage(
       QStringLiteral("Y-axis view: keep X and Y proportional, or maximize "
                      "the Y range for detail."));
   barLayout->addWidget(page.scaleModeCombo);
+  headerLayout->addWidget(page.workspaceBar, 1);
 
-  pageLayout->addWidget(page.workspaceBar);
+  page.transferHost = new QFrame(headerRow);
+  page.transferHost->setObjectName(prefix + QStringLiteral("TransferHost"));
+  page.transferHost->setFrameShape(QFrame::StyledPanel);
+  page.transferHost->setStyleSheet(
+      QStringLiteral("QFrame#%1 { background-color: #f4f4f4; "
+                     "border: 1px solid #b8b8b8; }")
+          .arg(prefix + QStringLiteral("TransferHost")));
+  page.transferHost->setFixedHeight(36);
+  auto* transferLayout = new QHBoxLayout(page.transferHost);
+  transferLayout->setContentsMargins(2, 0, 2, 0);
+  transferLayout->setSpacing(2);
+  headerLayout->addWidget(page.transferHost);
+
+  pageLayout->addWidget(headerRow);
+
+  page.operationsPlotSplitter = new QSplitter(Qt::Vertical, page.page);
+  page.operationsPlotSplitter->setObjectName(
+      prefix + QStringLiteral("OperationsPlotSplitter"));
+  page.operationsPlotSplitter->setChildrenCollapsible(false);
 
   if (mode == InverseDesignMode::fullInverse) {
     buildFullControls(pageLayout);
@@ -731,6 +822,7 @@ void XFoilInverseDesignWidget::Impl::buildPage(
 
   page.geometryView = new GeometryDesignPlotView(page.resultSplitter);
   page.geometryView->setObjectName(prefix + QStringLiteral("GeometryView"));
+  page.geometryView->setFirstShowFitEnabled(false);
   QHBoxLayout* geometryHeader = nullptr;
   QWidget* geometryPanel = makePanel(
       prefix + QStringLiteral("GeometryPanel"), QStringLiteral("Geometry"),
@@ -799,10 +891,19 @@ void XFoilInverseDesignWidget::Impl::buildPage(
         QStringLiteral(
             "Set the design alpha or lift coefficient without leaving "
             "Cp Design."));
+    fullControls_.createCpFromAnalysis = new QPushButton(
+        QStringLiteral("Create Cp from different operating point…"),
+        cpEditBar);
+    fullControls_.createCpFromAnalysis->setObjectName(
+        QStringLiteral("fullInverseCreateCpFromAnalysisButton"));
+    fullControls_.createCpFromAnalysis->setToolTip(
+        QStringLiteral("Load the selected Analysis Cp from a different "
+                       "operating point as this draft's baseline."));
     cpEditLayout->addWidget(fullControls_.editCpTarget);
     cpEditLayout->addWidget(fullControls_.editCpControlPoints);
     cpEditLayout->addWidget(fullControls_.applyCpTarget);
     cpEditLayout->addWidget(fullControls_.cancelCpEditing);
+    cpEditLayout->addWidget(fullControls_.createCpFromAnalysis);
     cpEditLayout->addStretch(1);
     cpEditLayout->addWidget(fullControls_.operatingSpec);
     cpDesignLayout->addWidget(cpEditBar);
@@ -821,6 +922,10 @@ void XFoilInverseDesignWidget::Impl::buildPage(
     QObject::connect(fullControls_.operatingSpec,
                      &QPushButton::clicked, owner_,
                      [this]() { openFullOperatingDialog(); });
+    QObject::connect(fullControls_.createCpFromAnalysis,
+                     &QPushButton::clicked, owner_, [this]() {
+                       Q_EMIT owner_->createCpTargetFromAnalysisRequested();
+                     });
   } else if (mode == InverseDesignMode::mixedInverse) {
     auto* cpEditBar = new QWidget(page.cpDesignPage);
     auto* cpEditLayout = new QHBoxLayout(cpEditBar);
@@ -850,14 +955,26 @@ void XFoilInverseDesignWidget::Impl::buildPage(
     mixedControls_.cancelCpRegion->setObjectName(
         QStringLiteral("mixedInverseCancelCpRegionButton"));
     mixedControls_.resetCpTarget = new QPushButton(
-        QStringLiteral("Reset target to current Q"), cpEditBar);
+        QStringLiteral("Reset target and release side"), cpEditBar);
     mixedControls_.resetCpTarget->setObjectName(
         QStringLiteral("mixedInverseResetCpTargetButton"));
+    mixedControls_.resetCpTarget->setToolTip(
+        QStringLiteral("Set the target to the current Cp, remove the applied "
+                       "region and unlock the other side."));
+    mixedControls_.createCpFromAnalysis = new QPushButton(
+        QStringLiteral("Create Cp from different operating point…"),
+        cpEditBar);
+    mixedControls_.createCpFromAnalysis->setObjectName(
+        QStringLiteral("mixedInverseCreateCpFromAnalysisButton"));
+    mixedControls_.createCpFromAnalysis->setToolTip(
+        QStringLiteral("Load the selected Analysis Cp from a different "
+                       "operating point as the local region editing basis."));
     cpEditLayout->addWidget(mixedControls_.selectCpRegion);
     cpEditLayout->addWidget(mixedControls_.setCpRegion);
     cpEditLayout->addWidget(mixedControls_.editCpRegionPoints);
     cpEditLayout->addWidget(mixedControls_.applyCpRegion);
     cpEditLayout->addWidget(mixedControls_.cancelCpRegion);
+    cpEditLayout->addWidget(mixedControls_.createCpFromAnalysis);
     cpEditLayout->addStretch(1);
     cpEditLayout->addWidget(mixedControls_.resetCpTarget);
     cpDesignLayout->addWidget(cpEditBar);
@@ -880,6 +997,10 @@ void XFoilInverseDesignWidget::Impl::buildPage(
     QObject::connect(mixedControls_.resetCpTarget,
                      &QPushButton::clicked, owner_,
                      [this]() { resetMixedTarget(); });
+    QObject::connect(mixedControls_.createCpFromAnalysis,
+                     &QPushButton::clicked, owner_, [this]() {
+                       Q_EMIT owner_->createCpTargetFromAnalysisRequested();
+                     });
   }
 
   page.cpDesignSplitter = new QSplitter(Qt::Vertical, page.cpDesignPage);
@@ -890,6 +1011,7 @@ void XFoilInverseDesignWidget::Impl::buildPage(
   page.cpView = new InverseCpPlotView(
       InverseCpPlotView::Kind::distribution, page.cpDesignSplitter);
   page.cpView->setObjectName(prefix + QStringLiteral("CpView"));
+  page.cpView->setFirstShowFitEnabled(false);
   if (mode == InverseDesignMode::fullInverse) {
     page.cpView->setAddNodeCallback(
         [this](InverseCpSide side, double x) { handleCpAddNode(side, x); });
@@ -957,20 +1079,22 @@ void XFoilInverseDesignWidget::Impl::buildPage(
       page.cpDesignSplitter, &cpHeader);
   auto* cpLegend = new QLabel(
       QStringLiteral(
-          "<span style='color:#1c548c'>\u25a0</span> Upper"
+          "<span style='color:#c0392b'>\u25a0</span> Upper"
           "&nbsp;&nbsp;"
-          "<span style='color:#c65d1b'>\u25a0</span> Lower"
+          "<span style='color:#1c548c'>\u25a0</span> Lower"
           "&nbsp;&nbsp; solid = Current&nbsp; dashed = Target"),
       cpPanel);
   cpLegend->setObjectName(prefix + QStringLiteral("CpLegend"));
   cpLegend->setTextFormat(Qt::RichText);
-  cpLegend->setStyleSheet(QStringLiteral("color: #4b4b4b; border: 0;"));
+  page.cpLegend = cpLegend;
   cpHeader->addWidget(cpLegend);
+  updateCpLegend(page, false);
 
   page.cpDifferenceView = new InverseCpPlotView(
       InverseCpPlotView::Kind::difference, page.cpDesignSplitter);
   page.cpDifferenceView->setObjectName(
       prefix + QStringLiteral("CpDifferenceView"));
+  page.cpDifferenceView->setFirstShowFitEnabled(false);
   QWidget* cpDifferencePanel = makePanel(
       prefix + QStringLiteral("CpDifferencePanel"),
       QStringLiteral("Cp Difference (Target - Current)"),
@@ -1006,6 +1130,7 @@ void XFoilInverseDesignWidget::Impl::buildPage(
       InversePlotView::Kind::distribution, page.distributionsSplitter);
   page.distributionView->setObjectName(prefix +
                                        QStringLiteral("DistributionView"));
+  page.distributionView->setFirstShowFitEnabled(false);
   QHBoxLayout* distributionHeader = nullptr;
   QWidget* distributionPanel = makePanel(
       prefix + QStringLiteral("DistributionPanel"), distributionTitle,
@@ -1026,6 +1151,7 @@ void XFoilInverseDesignWidget::Impl::buildPage(
       InversePlotView::Kind::difference, page.distributionsSplitter);
   page.differenceView->setObjectName(prefix +
                                      QStringLiteral("DifferenceView"));
+  page.differenceView->setFirstShowFitEnabled(false);
   QWidget* differencePanel = makePanel(
       prefix + QStringLiteral("DifferencePanel"),
       QStringLiteral("Target Q - Current Q"),
@@ -1037,17 +1163,20 @@ void XFoilInverseDesignWidget::Impl::buildPage(
   page.distributionsSplitter->setStretchFactor(1, 2);
   page.distributionsSplitter->setSizes({260, 180});
   expertLayout->addWidget(page.distributionsSplitter, 1);
-  page.resultTabs->addTab(expertPage, QStringLiteral("Expert Q"));
+  page.resultTabs->addTab(expertPage, QStringLiteral("Expert"));
   page.resultTabs->setCurrentIndex(0);
   QObject::connect(page.resultTabs, &QTabWidget::currentChanged, owner_,
                    [this](int) { updateExpertPanelVisibility(); });
 
   page.resultSplitter->addWidget(page.resultTabs);
-  page.resultSplitter->setStretchFactor(0, 46);
-  page.resultSplitter->setStretchFactor(1, 54);
-  page.resultSplitter->setSizes({460, 540});
+  page.resultSplitter->setStretchFactor(0, 40);
+  page.resultSplitter->setStretchFactor(1, 60);
+  page.resultSplitter->setSizes({400, 600});
 
-  pageLayout->addWidget(page.resultSplitter, 1);
+  page.operationsPlotSplitter->addWidget(page.resultSplitter);
+  page.operationsPlotSplitter->setStretchFactor(0, 0);
+  page.operationsPlotSplitter->setStretchFactor(1, 1);
+  pageLayout->addWidget(page.operationsPlotSplitter, 1);
 
   page.cpAxisLink = std::make_unique<InverseCpPlotAxisLink>(
       page.cpView, page.cpDifferenceView);
@@ -1079,6 +1208,12 @@ void XFoilInverseDesignWidget::Impl::buildPage(
                    });
   QObject::connect(page.resetButton, &QPushButton::clicked, owner_,
                    [this, mode]() { (void)resetMode(mode); });
+
+  // QTabWidget shows and paints a page before it emits currentChanged.
+  // The Show event is the last point to prepare the page before that
+  // first paint, so the header host and the result split are already
+  // laid out when the page appears.
+  page.page->installEventFilter(owner_);
 }
 
 void XFoilInverseDesignWidget::Impl::buildFullControls(
@@ -1091,6 +1226,7 @@ void XFoilInverseDesignWidget::Impl::buildFullControls(
   grid->setVerticalSpacing(4);
   grid->setColumnStretch(0, 1);
   grid->setColumnStretch(1, 1);
+  fullControls_.grid = grid;
 
   auto* targetContent = new QWidget(controls);
   auto* targetLayout = new QHBoxLayout(targetContent);
@@ -1227,32 +1363,27 @@ void XFoilInverseDesignWidget::Impl::buildFullControls(
       QStringLiteral("fullInverseDiagnosticsLabel"));
   fullControls_.diagnostics->setStyleSheet(
       QStringLiteral("color: #4b4b4b;"));
-  fullControls_.iterationNote = new QLabel(
-      QStringLiteral("Iteration limit: fixed (MAPGEN)"), executeContent);
-  fullControls_.iterationNote->setObjectName(
-      QStringLiteral("fullInverseIterationNote"));
-  fullControls_.iterationNote->setStyleSheet(
-      QStringLiteral("color: #666666;"));
   execute->addWidget(fullControls_.execute, 0, 0);
   execute->addWidget(fullControls_.perturb, 0, 1);
   execute->addWidget(fullControls_.spectrum, 0, 2);
   execute->addWidget(fullControls_.cancel, 1, 0);
   execute->addWidget(fullControls_.diagnostics, 1, 1, 1, 2);
-  execute->addWidget(fullControls_.iterationNote, 2, 0, 1, 3);
-  grid->addWidget(makePanel(QStringLiteral("fullInverseExecutePanel"),
-                            QStringLiteral("Execute"),
-                            executeContent, controls),
-                  1, 1);
+  fullControls_.executePanel =
+      makePanel(QStringLiteral("fullInverseExecutePanel"),
+                QStringLiteral("Execute"), executeContent, controls);
+  fullControls_.executeSpacer = new QWidget(controls);
+  fullControls_.executeSpacer->setObjectName(
+      QStringLiteral("fullInverseExecuteSpacer"));
+  fullControls_.executeSpacer->setSizePolicy(QSizePolicy::Expanding,
+                                             QSizePolicy::Preferred);
+  fullControls_.executeSpacer->hide();
+  grid->addWidget(fullControls_.executeSpacer, 0, 1);
+  grid->addWidget(fullControls_.executePanel, 1, 1);
 
-  fullControls_.status = new QLabel(controls);
-  fullControls_.status->setObjectName(
-      QStringLiteral("fullInverseStatusLabel"));
-  fullControls_.status->setWordWrap(true);
-  fullControls_.status->setStyleSheet(
-      QStringLiteral("color: #4b4b4b;"));
-  grid->addWidget(fullControls_.status, 2, 0, 1, 2);
-
-  pageLayout->addWidget(controls);
+  (void)pageLayout;
+  fullPage_.operationsPlotSplitter->addWidget(controls);
+  fullPage_.operationsPlotSplitter->setStretchFactor(0, 0);
+  fullPage_.operationsPlotSplitter->setStretchFactor(1, 1);
 
   QObject::connect(fullControls_.editTarget, &QPushButton::clicked,
                    owner_, [this]() { openTargetDialog(); });
@@ -1348,6 +1479,7 @@ void XFoilInverseDesignWidget::Impl::buildMixedControls(
   grid->setVerticalSpacing(4);
   grid->setColumnStretch(0, 1);
   grid->setColumnStretch(1, 1);
+  mixedControls_.grid = grid;
 
   auto* targetContent = new QWidget(controls);
   auto* targetLayout = new QHBoxLayout(targetContent);
@@ -1468,23 +1600,30 @@ void XFoilInverseDesignWidget::Impl::buildMixedControls(
   mixedControls_.diagnostics->setStyleSheet(
       QStringLiteral("color: #4b4b4b;"));
   execute->addWidget(mixedControls_.execute, 0, 2);
+  execute->addItem(new QSpacerItem(0, 0, QSizePolicy::Expanding,
+                                  QSizePolicy::Minimum),
+                   0, 3);
+  execute->setColumnStretch(3, 1);
   execute->addWidget(mixedControls_.restore, 1, 0, 1, 2);
   execute->addWidget(mixedControls_.cancel, 1, 2);
   QHBoxLayout* executeHeader = nullptr;
-  QWidget* executePanel = makePanel(
+  mixedControls_.executePanel = makePanel(
       QStringLiteral("mixedInverseExecutePanel"), QStringLiteral("Execute"),
       executeContent, controls, &executeHeader);
   executeHeader->addWidget(mixedControls_.diagnostics);
-  grid->addWidget(executePanel, 1, 1);
+  mixedControls_.executeSpacer = new QWidget(controls);
+  mixedControls_.executeSpacer->setObjectName(
+      QStringLiteral("mixedInverseExecuteSpacer"));
+  mixedControls_.executeSpacer->setSizePolicy(QSizePolicy::Expanding,
+                                              QSizePolicy::Preferred);
+  mixedControls_.executeSpacer->hide();
+  grid->addWidget(mixedControls_.executeSpacer, 0, 1);
+  grid->addWidget(mixedControls_.executePanel, 1, 1);
 
-  mixedControls_.status = new QLabel(controls);
-  mixedControls_.status->setObjectName(
-      QStringLiteral("mixedInverseStatusLabel"));
-  mixedControls_.status->setWordWrap(true);
-  mixedControls_.status->setStyleSheet(
-      QStringLiteral("color: #4b4b4b;"));
-  grid->addWidget(mixedControls_.status, 2, 0, 1, 2);
-  pageLayout->addWidget(controls);
+  (void)pageLayout;
+  mixedPage_.operationsPlotSplitter->addWidget(controls);
+  mixedPage_.operationsPlotSplitter->setStretchFactor(0, 0);
+  mixedPage_.operationsPlotSplitter->setStretchFactor(1, 1);
 
   QObject::connect(mixedControls_.editTarget, &QPushButton::clicked,
                    owner_, [this]() { openMixedTargetDialog(); });
@@ -1562,7 +1701,10 @@ void XFoilInverseDesignWidget::Impl::updateFullMappingDefaults() {
 }
 
 Result<void> XFoilInverseDesignWidget::Impl::applySetup(
-    InverseDesignWorkflowSetup setup) {
+    InverseDesignWorkflowSetup setup,
+    const std::optional<InverseCpTarget>& fullInitialCpTarget,
+    const std::optional<InverseCpTarget>& selectedCpBasis,
+    bool analysisCpIsViscous) {
   if (QThread::currentThread() != owner_->thread()) {
     return Result<void>::fail(wrongThreadError());
   }
@@ -1572,13 +1714,22 @@ Result<void> XFoilInverseDesignWidget::Impl::applySetup(
   if (cpEditing_) {
     return Result<void>::fail(cpDraftActiveError());
   }
+  const bool transferredTarget =
+      fullInitialCpTarget.has_value() &&
+      setup.fullInitialTarget == InverseFullInitialTarget::transferredCp;
   stopMixedMark();
   auto result = invokeWorker(
-      [this, setup = std::move(setup)]() mutable {
+      [this, setup = std::move(setup), fullInitialCpTarget]() mutable {
         return worker_->adoptSetup(
             InverseWorkerSetup{std::move(setup.geometry),
                                setup.paneling,
                                setup.mixedInverseAlphaDegrees,
+                               setup.fullInverseOperatingAlphaDegrees,
+                               fullInitialCpTarget,
+                               setup.fullInitialTarget ==
+                                       InverseFullInitialTarget::transferredCp
+                                   ? FullInverseInitialTarget::transferredCp
+                                   : FullInverseInitialTarget::currentQspec,
                                setup.cpConversionMachNumber});
       });
   if (!result.has_value()) {
@@ -1593,9 +1744,22 @@ Result<void> XFoilInverseDesignWidget::Impl::applySetup(
   cpComparison_ = false;
   cpActiveNode_.reset();
   cpUndoDrag_.reset();
+  clearExternalCpDraftState();
   clearSelectedRegionState();
+  fullTargetFromViscousCp_ = analysisCpIsViscous && transferredTarget;
+  if (selectedCpBasis.has_value() && snapshot_->mixedCpSnapshot.has_value()) {
+    const Result<InverseCpTarget> normalized = withExternalStagnationAnchor(
+        *selectedCpBasis, snapshot_->mixedCpSnapshot->stagnation);
+    if (normalized.isOk()) {
+      externalSelectedCpBasis_ = normalized.value();
+      externalSelectedCpBasisHint_ =
+          QStringLiteral("Analysis Cp loaded as Selected-region basis");
+      externalSelectedCpBasisViscous_ = analysisCpIsViscous;
+    }
+  }
   fullPage_.cpView->setEditingEnabled(false);
   updateFullMappingDefaults();
+  geometryRangesInitialized_ = false;
   refreshAll(true);
   setStatus(QStringLiteral("Geometry adopted"));
   return Result<void>::ok();
@@ -1625,6 +1789,7 @@ Result<void> XFoilInverseDesignWidget::Impl::resetMode(
     return Result<void>::fail(result->error());
   }
   snapshot_ = std::move(result->value());
+  clearExternalCpDraftState();
   clearSelectedRegionState();
   if (mode == InverseDesignMode::fullInverse) {
     cpDraft_.reset();
@@ -1632,6 +1797,7 @@ Result<void> XFoilInverseDesignWidget::Impl::resetMode(
     cpComparison_ = false;
     cpActiveNode_.reset();
     cpUndoDrag_.reset();
+    fullTargetFromViscousCp_ = false;
     fullPage_.cpView->setEditingEnabled(false);
     updateFullMappingDefaults();
   }
@@ -1647,6 +1813,15 @@ void XFoilInverseDesignWidget::Impl::refreshAll(bool fit) {
   }
   refreshFull(fit);
   refreshMixed(fit);
+  alignModePlotRanges();
+  if (snapshot_.has_value() && snapshot_->hasGeometry) {
+    const double aspect = fullPage_.geometryView->isVisible()
+                              ? fullPage_.geometryView->axisAspectRatio()
+                              : mixedPage_.geometryView->axisAspectRatio();
+    if (aspect > 0.0) {
+      geometryRangesInitialized_ = true;
+    }
+  }
   updateControls();
 }
 
@@ -1684,6 +1859,8 @@ void XFoilInverseDesignWidget::Impl::refreshFull(bool fit) {
   const bool superseded =
       snapshot.fullInputState ==
       FullInverseDesignInputState::supersededByCompiledState;
+  fullPage_.cpView->setThinViscousTarget(fullTargetFromViscousCp_);
+  fullPage_.cpView->setViscousTargetLegend(fullTargetFromViscousCp_);
   const bool draftDisplay = cpDraft_ && (cpEditing_ || cpComparison_);
   if (draftDisplay) {
     refreshFullCpDraft(fit);
@@ -1695,15 +1872,16 @@ void XFoilInverseDesignWidget::Impl::refreshFull(bool fit) {
     fullPage_.cpDifferenceView->setSnapshot(cp.current, cp.effectiveTarget,
                                             false, 0.0, 0.0, fit);
     fullPage_.cpDifferenceView->setDifferenceLabel(
-        QStringLiteral("Target Cp - Current Cp"));
+        QStringLiteral("\u0394Cp"));
     fullPage_.cpNotice->setVisible(superseded);
   } else {
     fullPage_.cpView->clear();
     fullPage_.cpDifferenceView->clear();
     fullPage_.cpDifferenceView->setDifferenceLabel(
-        QStringLiteral("Target Cp - Current Cp"));
+        QStringLiteral("\u0394Cp"));
     fullPage_.cpNotice->setVisible(false);
   }
+  updateCpLegend(fullPage_, fullTargetFromViscousCp_);
   if (fullPage_.expertInputState != nullptr) {
     fullPage_.expertInputState->setText(
         superseded ? QStringLiteral(
@@ -1723,6 +1901,7 @@ void XFoilInverseDesignWidget::Impl::refreshFull(bool fit) {
                   snapshot.fullDiagnostics.maxCoefficientIncrement)));
     }
   }
+  alignModePlotRanges();
 }
 
 void XFoilInverseDesignWidget::Impl::refreshMixed(bool fit) {
@@ -1737,8 +1916,11 @@ void XFoilInverseDesignWidget::Impl::refreshMixed(bool fit) {
   mixedPage_.stateLabel->setStyleSheet(
       QStringLiteral("border: 0; color: %1;")
           .arg(mixedStateColor(snapshot).name()));
+  const geometry::AirfoilGeometry mixedWorking =
+      snapshot.mixedHasResult ? snapshot.mixedResult
+                              : geometry::AirfoilGeometry{};
   mixedPage_.geometryView->setGeometryData(
-      snapshot.mixedSource, snapshot.mixedWorking, std::nullopt, fit);
+      snapshot.mixedSource, mixedWorking, std::nullopt, fit);
   mixedPage_.geometryView->setShowSourceAirfoil(showSource_);
 
   InverseDistributionSnapshot distribution;
@@ -1769,23 +1951,40 @@ void XFoilInverseDesignWidget::Impl::refreshMixed(bool fit) {
                       std::isfinite(segmentUpperX);
       }
     }
+    const bool showExternalBasis =
+        externalSelectedCpBasis_.has_value() &&
+        !cp.targetSegment.has_value();
+    const InverseCpTarget& displayTarget =
+        showExternalBasis ? *externalSelectedCpBasis_ : cp.target;
+    mixedPage_.cpView->setThinViscousTarget(
+        showExternalBasis && externalSelectedCpBasisViscous_);
+    mixedPage_.cpView->setViscousTargetLegend(
+        showExternalBasis && externalSelectedCpBasisViscous_);
     if (cpRegionDraft_ != nullptr &&
         (cpRegionEditing_ || cpRegionComparison_)) {
       refreshSelectedRegionDraft(fit, hasSegmentX, segmentLowerX,
                                  segmentUpperX);
+      updateCpLegend(
+          mixedPage_,
+          showExternalBasis && externalSelectedCpBasisViscous_);
     } else {
-      mixedPage_.cpView->setSnapshot(cp.current, cp.target, hasSegmentX,
+      mixedPage_.cpView->setSnapshot(cp.current, displayTarget, hasSegmentX,
                                      segmentLowerX, segmentUpperX, fit);
       mixedPage_.cpDifferenceView->setSnapshot(
-          cp.current, cp.target, hasSegmentX, segmentLowerX, segmentUpperX,
+          cp.current, displayTarget, hasSegmentX, segmentLowerX, segmentUpperX,
           fit);
       mixedPage_.cpDifferenceView->setDifferenceLabel(
-          QStringLiteral("Target Cp - Current Cp"));
+          QStringLiteral("\u0394Cp"));
       mixedPage_.cpDifferenceView->fitYVisibleData();
+      updateCpLegend(
+          mixedPage_,
+          showExternalBasis && externalSelectedCpBasisViscous_);
     }
   } else {
     mixedPage_.cpView->clear();
     mixedPage_.cpDifferenceView->clear();
+    mixedPage_.cpView->setViscousTargetLegend(false);
+    updateCpLegend(mixedPage_, false);
   }
   mixedPage_.cpNotice->setVisible(false);
   if (mixedPage_.expertInputState != nullptr) {
@@ -1813,6 +2012,7 @@ void XFoilInverseDesignWidget::Impl::refreshMixed(bool fit) {
     mixedControls_.endpointCurvature->setChecked(
         snapshot.mixedEndpointCurvature);
   }
+  alignModePlotRanges();
 }
 
 
@@ -1825,15 +2025,17 @@ void XFoilInverseDesignWidget::Impl::startFullCpEditing() {
   auto draft = std::make_unique<FullCpDraft>();
   std::string error;
   if (!draft->begin(cp.effectiveTarget, cp.stagnation, error)) {
-    setStatus(QStringLiteral("Cannot start Cp editing"),
-              QString::fromStdString(error));
+    reportWarning(QStringLiteral("Cannot start Cp editing: %1")
+                      .arg(QString::fromStdString(error)));
     return;
   }
   cpDraft_ = std::move(draft);
+  cpDraftFromExternal_ = false;
   cpEditing_ = true;
   cpComparison_ = false;
   cpActiveNode_.reset();
   cpUndoDrag_.reset();
+  fullTargetFromViscousCp_ = false;
   fullPage_.cpView->setEditingEnabled(true);
   refreshFull(false);
   updateControls();
@@ -1864,7 +2066,7 @@ void XFoilInverseDesignWidget::Impl::applyFullCpTarget() {
   }
   std::string error;
   if (!cpDraft_->reevaluate(error)) {
-    setStatus(QString::fromStdString(error));
+    reportWarning(QString::fromStdString(error));
     return;
   }
   const InverseCpTarget target = cpDraft_->editedTarget();
@@ -1872,19 +2074,17 @@ void XFoilInverseDesignWidget::Impl::applyFullCpTarget() {
     return worker_->setFullCpDesignTarget(target);
   });
   if (!result.has_value()) {
-    setStatus(
-        QStringLiteral("The inverse worker is not available."));
+    reportWarning(QStringLiteral("The inverse worker is not available."));
     return;
   }
   if (result->isErr()) {
-    setStatus(
-        QString::fromStdString(result->error().message));
     reportError(result->error());
     return;
   }
   snapshot_ = std::move(result->value());
   cpEditing_ = false;
   cpComparison_ = true;
+  cpDraftFromExternal_ = false;
   cpActiveNode_.reset();
   cpDragActive_ = false;
   cpUndoDrag_.reset();
@@ -1906,7 +2106,7 @@ void XFoilInverseDesignWidget::Impl::openFullCpControlPointDialog() {
   std::string error;
   if (!cpDraft_->setUserNodes(dialog.upperNodes(), dialog.lowerNodes(),
                               error)) {
-    setStatus(QString::fromStdString(error));
+    reportWarning(QString::fromStdString(error));
     return;
   }
   cpActiveNode_.reset();
@@ -1927,7 +2127,7 @@ void XFoilInverseDesignWidget::Impl::openFullOperatingDialog() {
   const Result<InverseOperatingSpecification> specification =
       dialog.specification();
   if (specification.isErr()) {
-    setStatus(QString::fromStdString(specification.error().message));
+    reportWarning(QString::fromStdString(specification.error().message));
     return;
   }
   const InverseOperatingSpecification operating = specification.value();
@@ -1936,7 +2136,7 @@ void XFoilInverseDesignWidget::Impl::openFullOperatingDialog() {
         operating.kind, operating.values);
   });
   if (!result.has_value()) {
-    setStatus(QStringLiteral("The inverse worker is not available."));
+    reportWarning(QStringLiteral("The inverse worker is not available."));
     return;
   }
   if (result->isErr()) {
@@ -1977,8 +2177,7 @@ void XFoilInverseDesignWidget::Impl::refreshFullCpDraft(bool fit) {
       cpDraft_->baselineOnGrid(), cpDraft_->editedTarget(), false, 0.0,
       0.0, fit);
   fullPage_.cpDifferenceView->setDifferenceLabel(
-      cpEditing_ ? QStringLiteral("Edited Cp - baseline Cp")
-                 : QStringLiteral("Applied Cp - baseline Cp"));
+      QStringLiteral("\u0394Cp"));
   // Node edits can move the difference curve outside the current y range.
   // Keep the x zoom/pan and rescale only the value axis.
   fullPage_.cpDifferenceView->fitYVisibleData();
@@ -1991,7 +2190,7 @@ void XFoilInverseDesignWidget::Impl::handleCpAddNode(
   }
   std::string error;
   if (!cpDraft_->addNode(side, xOverChord, error)) {
-    setStatus(QString::fromStdString(error));
+    reportWarning(QString::fromStdString(error));
     return;
   }
   cpActiveNode_.reset();
@@ -2007,7 +2206,7 @@ void XFoilInverseDesignWidget::Impl::handleCpDeleteNode(
     return;
   }
   if (!cpDraft_->removeNode(side, index)) {
-    setStatus(
+    reportWarning(
         QStringLiteral("The control point could not be removed."));
     return;
   }
@@ -2052,7 +2251,7 @@ void XFoilInverseDesignWidget::Impl::handleCpDragMove(
   std::string error;
   if (!cpDraft_->moveNode(cpDragSide_, cpDragIndex_, x,
                           pressureCoefficient - baseline, error)) {
-    setStatus(QString::fromStdString(error));
+    reportWarning(QString::fromStdString(error));
   }
   refreshFull(false);
 }
@@ -2078,7 +2277,7 @@ bool XFoilInverseDesignWidget::Impl::handleCpUndoLastDrag() {
   std::string error;
   if (!cpDraft_->moveNode(undo.side, undo.index, undo.node.xOverChord,
                           undo.node.deltaCp, error)) {
-    setStatus(QString::fromStdString(error));
+    reportWarning(QString::fromStdString(error));
     return false;
   }
   cpDragActive_ = false;
@@ -2193,6 +2392,9 @@ void XFoilInverseDesignWidget::Impl::cancelSelectedRegionPicking() {
     mixedPage_.cpView->setRegionPickEnabled(false);
     mixedPage_.cpView->setRegionPickAnchor(std::nullopt);
   }
+  // Re-evaluate the action buttons: Set Cp Region is disabled while picking,
+  // so leaving picking via Esc / the toggle / a mode switch must re-enable it.
+  updateControls();
 }
 
 void XFoilInverseDesignWidget::Impl::handleSelectedRegionPick(
@@ -2214,7 +2416,7 @@ void XFoilInverseDesignWidget::Impl::handleSelectedRegionPick(
   }
   if (side != cpRegionPickSide_) {
     cancelSelectedRegionPicking();
-    setMixedStatus(
+    reportWarning(
         QStringLiteral("The second boundary must lie on the same surface."));
     return;
   }
@@ -2337,12 +2539,16 @@ void XFoilInverseDesignWidget::Impl::startSelectedRegionDraft(
   }
   const MixedInverseCpSnapshot& cp = *snapshot_->mixedCpSnapshot;
   const InverseCpTarget& baseline =
-      cp.targetSegment.has_value() ? cp.target : cp.current;
+      cp.targetSegment.has_value()
+          ? cp.target
+          : (externalSelectedCpBasis_.has_value()
+                 ? *externalSelectedCpBasis_
+                 : cp.current);
   auto draft = std::make_unique<SelectedRegionCpDraft>();
   std::string error;
   if (!draft->begin(baseline, requestedRegion, mapping, error)) {
-    setMixedStatus(QStringLiteral("Cannot start Selected Cp editing"),
-                   QString::fromStdString(error));
+    reportWarning(QStringLiteral("Cannot start Selected Cp editing: %1")
+                      .arg(QString::fromStdString(error)));
     return;
   }
   cpRegionDraft_ = std::move(draft);
@@ -2365,6 +2571,18 @@ void XFoilInverseDesignWidget::Impl::startSelectedRegionDraft(
   refreshMixed(false);
   updateControls();
   setMixedStatus(QStringLiteral("Selected Cp region draft active"));
+}
+
+void XFoilInverseDesignWidget::Impl::clearExternalCpDraftState() {
+  externalSelectedCpBasis_.reset();
+  externalSelectedCpBasisHint_.clear();
+  externalSelectedCpBasisViscous_ = false;
+  if (cpDraftFromExternal_) {
+    cpDraftFromExternal_ = false;
+    if (cpEditing_ || cpComparison_) {
+      cancelFullCpEditing();
+    }
+  }
 }
 
 void XFoilInverseDesignWidget::Impl::clearSelectedRegionState() {
@@ -2395,7 +2613,7 @@ void XFoilInverseDesignWidget::Impl::applySelectedRegionDraft() {
   }
   std::string error;
   if (!cpRegionDraft_->reevaluate(error)) {
-    setMixedStatus(QString::fromStdString(error));
+    reportWarning(QString::fromStdString(error));
     return;
   }
   const InverseCpTarget target = cpRegionDraft_->editedTarget();
@@ -2408,7 +2626,7 @@ void XFoilInverseDesignWidget::Impl::applySelectedRegionDraft() {
                       : worker_->setMixedCpTargetRegion(target, region);
   });
   if (!result.has_value()) {
-    setMixedStatus(QStringLiteral("The inverse worker is not available."));
+    reportWarning(QStringLiteral("The inverse worker is not available."));
     return;
   }
   if (result->isErr()) {
@@ -2439,7 +2657,7 @@ void XFoilInverseDesignWidget::Impl::openSelectedRegionControlPointDialog() {
   }
   std::string error;
   if (!cpRegionDraft_->setUserNodes(dialog.userNodes(), error)) {
-    setMixedStatus(QString::fromStdString(error));
+    reportWarning(QString::fromStdString(error));
     return;
   }
   cpRegionDragActive_ = false;
@@ -2456,7 +2674,7 @@ void XFoilInverseDesignWidget::Impl::handleSelectedRegionAddNode(
   }
   std::string error;
   if (!cpRegionDraft_->addNode(xOverChord, error)) {
-    setMixedStatus(QString::fromStdString(error));
+    reportWarning(QString::fromStdString(error));
     return;
   }
   cpRegionUndo_.reset();
@@ -2509,7 +2727,7 @@ void XFoilInverseDesignWidget::Impl::handleSelectedRegionDragMove(
   std::string error;
   if (!cpRegionDraft_->moveNode(cpRegionDragIndex_, x,
                                 pressureCoefficient - baseline, error)) {
-    setMixedStatus(QString::fromStdString(error));
+    reportWarning(QString::fromStdString(error));
   }
   refreshMixed(false);
 }
@@ -2535,7 +2753,7 @@ bool XFoilInverseDesignWidget::Impl::handleSelectedRegionUndoLastDrag() {
   std::string error;
   if (!cpRegionDraft_->moveNode(undo.index, undo.node.xOverChord,
                                 undo.node.deltaCp, error)) {
-    setMixedStatus(QString::fromStdString(error));
+    reportWarning(QString::fromStdString(error));
     return false;
   }
   cpRegionDragActive_ = false;
@@ -2595,9 +2813,98 @@ void XFoilInverseDesignWidget::Impl::refreshSelectedRegionDraft(
       cpRegionDraft_->baselineOnGrid(), cpRegionDraft_->editedTarget(),
       false, 0.0, 0.0, fit);
   mixedPage_.cpDifferenceView->setDifferenceLabel(
-      cpRegionEditing_ ? QStringLiteral("Edited Cp - baseline Cp")
-                       : QStringLiteral("Applied Cp - baseline Cp"));
+      QStringLiteral("\u0394Cp"));
   mixedPage_.cpDifferenceView->fitYVisibleData();
+}
+
+void XFoilInverseDesignWidget::Impl::alignModePlotRanges() {
+  const auto align = [](auto* first, auto* second) {
+    if (first == nullptr || second == nullptr) {
+      return;
+    }
+    double firstLower = 0.0;
+    double firstUpper = 0.0;
+    double secondLower = 0.0;
+    double secondUpper = 0.0;
+    if (!first->dataYBounds(firstLower, firstUpper) ||
+        !second->dataYBounds(secondLower, secondUpper)) {
+      return;
+    }
+    double lower = std::min(firstLower, secondLower);
+    double upper = std::max(firstUpper, secondUpper);
+    double span = upper - lower;
+    if (span < 1.0e-9) {
+      span = 0.05;
+    }
+    const double padding = std::max(0.005, 0.08 * span);
+    lower -= padding;
+    upper += padding;
+    first->setYRange(lower, upper);
+    second->setYRange(lower, upper);
+  };
+  align(fullPage_.cpView, mixedPage_.cpView);
+  align(fullPage_.cpDifferenceView, mixedPage_.cpDifferenceView);
+  align(fullPage_.distributionView, mixedPage_.distributionView);
+  align(fullPage_.differenceView, mixedPage_.differenceView);
+
+  const auto alignGeometry = [this](GeometryDesignPlotView* first,
+                                    GeometryDesignPlotView* second) {
+    if (geometryRangesInitialized_ ||
+        first == nullptr || second == nullptr ||
+        first->scaleMode() != second->scaleMode()) {
+      return;
+    }
+    double firstXLower = 0.0;
+    double firstXUpper = 0.0;
+    double firstYLower = 0.0;
+    double firstYUpper = 0.0;
+    double secondXLower = 0.0;
+    double secondXUpper = 0.0;
+    double secondYLower = 0.0;
+    double secondYUpper = 0.0;
+    if (!first->dataBounds(firstXLower, firstXUpper,
+                           firstYLower, firstYUpper) ||
+        !second->dataBounds(secondXLower, secondXUpper,
+                            secondYLower, secondYUpper)) {
+      return;
+    }
+    const double xLower = std::min(firstXLower, secondXLower);
+    const double xUpper = std::max(firstXUpper, secondXUpper);
+    const double yLower = std::min(firstYLower, secondYLower);
+    const double yUpper = std::max(firstYUpper, secondYUpper);
+    const double xSpan = xUpper - xLower;
+    const double ySpan = yUpper - yLower;
+    const double xPad = std::max(0.01, 0.03 * xSpan);
+    const double yPad = std::max(0.01, 0.03 * ySpan);
+    const bool insideUnitX = xLower >= 0.0 && xUpper <= 1.0;
+    double xMinimum = insideUnitX ? 0.0 : xLower - xPad;
+    double xMaximum = insideUnitX ? 1.0 : xUpper + xPad;
+    double yMinimum = yLower - yPad;
+    double yMaximum = yUpper + yPad;
+    const double aspect = first->isVisible()
+                              ? first->axisAspectRatio()
+                              : second->axisAspectRatio();
+    if (first->scaleMode() ==
+            GeometryDesignPlotView::ScaleMode::proportional &&
+        aspect > 0.0) {
+      const double xCenter = 0.5 * (xMinimum + xMaximum);
+      const double yCenter = 0.5 * (yMinimum + yMaximum);
+      double xSpan = xMaximum - xMinimum;
+      double ySpan = yMaximum - yMinimum;
+      if (xSpan / ySpan < aspect) {
+        xSpan = ySpan * aspect;
+        xMinimum = xCenter - 0.5 * xSpan;
+        xMaximum = xCenter + 0.5 * xSpan;
+      } else {
+        ySpan = xSpan / aspect;
+        yMinimum = yCenter - 0.5 * ySpan;
+        yMaximum = yCenter + 0.5 * ySpan;
+      }
+    }
+    first->setAxisRanges(xMinimum, xMaximum, yMinimum, yMaximum);
+    second->setAxisRanges(xMinimum, xMaximum, yMinimum, yMaximum);
+  };
+  alignGeometry(fullPage_.geometryView, mixedPage_.geometryView);
 }
 
 void XFoilInverseDesignWidget::Impl::updateExpertPanelVisibility() {
@@ -2619,6 +2926,122 @@ void XFoilInverseDesignWidget::Impl::updateExpertPanelVisibility() {
       panel->setVisible(mixedExpert);
     }
   }
+  const auto placeExecutePanel = [](QFrame* panel, QWidget* spacer,
+                                    QGridLayout* grid, bool expert) {
+    if (panel == nullptr || grid == nullptr) {
+      return;
+    }
+    if (spacer != nullptr) {
+      spacer->setVisible(!expert);
+    }
+    grid->addWidget(panel, expert ? 1 : 0, expert ? 1 : 0,
+                    expert ? 1 : 1, expert ? 1 : 1);
+  };
+  placeExecutePanel(fullControls_.executePanel,
+                    fullControls_.executeSpacer, fullControls_.grid,
+                    fullExpert);
+  placeExecutePanel(mixedControls_.executePanel,
+                    mixedControls_.executeSpacer, mixedControls_.grid,
+                    mixedExpert);
+}
+
+XFoilInverseDesignWidget::Impl::ModePage*
+XFoilInverseDesignWidget::Impl::modePageForWidget(QWidget* widget) {
+  if (widget == fullPage_.page) {
+    return &fullPage_;
+  }
+  if (widget == mixedPage_.page) {
+    return &mixedPage_;
+  }
+  return nullptr;
+}
+
+void XFoilInverseDesignWidget::Impl::prepareModePageForShow(ModePage& page) {
+  const InverseDesignMode pageMode =
+      &page == &mixedPage_ ? InverseDesignMode::mixedInverse
+                           : InverseDesignMode::fullInverse;
+  mode_ = pageMode;
+  // Move the shared transfer bar into this page's header before the page
+  // children are shown and painted; the host handler is idempotent.
+  Q_EMIT owner_->headerHostChanged();
+  normalizeModePage(page);
+}
+
+void XFoilInverseDesignWidget::Impl::normalizeModePage(ModePage& page) {
+  if (page.layoutNormalized || page.page == nullptr) {
+    return;
+  }
+  owner_->ensurePolished();
+  // Style-sheet-driven margins and size hints only exist after polish. The
+  // deferred polish of a first-shown page would otherwise re-layout after
+  // this normalization, so polish the whole subtree first.
+  page.page->ensurePolished();
+  const QList<QWidget*> descendants = page.page->findChildren<QWidget*>();
+  for (QWidget* descendant : descendants) {
+    descendant->ensurePolished();
+  }
+  if (owner_->layout() != nullptr) {
+    owner_->layout()->activate();
+  }
+  if (modeTabs_->layout() != nullptr) {
+    modeTabs_->layout()->activate();
+  }
+  QWidget* stack = page.page->parentWidget();
+  page.page->resize(stack != nullptr ? stack->size() : modeTabs_->size());
+  if (page.page->layout() != nullptr) {
+    page.page->layout()->activate();
+  }
+  const int pageWidth = std::max(page.page->width(), modeTabs_->width());
+  if (pageWidth <= 0) {
+    return;
+  }
+  const int left = pageWidth * 40 / 100;
+  if (page.resultSplitter != nullptr) {
+    page.resultSplitter->setSizes({left, pageWidth - left});
+  }
+  if (page.cpDesignSplitter != nullptr) {
+    page.cpDesignSplitter->setSizes({660, 330});
+  }
+  if (page.distributionsSplitter != nullptr) {
+    page.distributionsSplitter->setSizes({260, 180});
+  }
+  const auto controlsHeight = [](QSplitter* splitter) {
+    if (splitter == nullptr || splitter->count() == 0) {
+      return 0;
+    }
+    return splitter->widget(0)->minimumSizeHint().height();
+  };
+  const int commonControlsHeight = std::max(
+      {controlsHeight(fullPage_.operationsPlotSplitter),
+       controlsHeight(mixedPage_.operationsPlotSplitter)});
+  if (page.operationsPlotSplitter != nullptr) {
+    int total = page.operationsPlotSplitter->height();
+    if (total <= 0) {
+      total = std::max(1, page.page->height() - 160);
+    }
+    const int top =
+        std::min(commonControlsHeight, std::max(1, total - 1));
+    page.operationsPlotSplitter->setSizes(
+        {top, std::max(1, total - top)});
+  }
+  page.layoutNormalized = true;
+}
+
+void XFoilInverseDesignWidget::Impl::updateCpLegend(
+    ModePage& page, bool viscousTarget) {
+  if (page.cpLegend == nullptr) {
+    return;
+  }
+  // The header only identifies the upper/lower colours. Line style and the
+  // current-vs-viscous distinction live in the in-plot legend so the two can
+  // never disagree.
+  Q_UNUSED(viscousTarget);
+  page.cpLegend->setText(QStringLiteral(
+      "<span style='color:#c0392b'>\u25a0</span> Upper&nbsp; "
+      "<span style='color:#1c548c'>\u25a0</span> Lower"));
+  page.cpLegend->setStyleSheet(
+      QStringLiteral("color: #333333; border: 1px solid #c8c8c8; "
+                     "background: #ffffff; padding: 1px 4px;"));
 }
 
 void XFoilInverseDesignWidget::Impl::updateControls() {
@@ -2662,6 +3085,7 @@ void XFoilInverseDesignWidget::Impl::updateControls() {
   setEnabled(fullControls_.perturb, idle && !cpDraft);
   setEnabled(fullControls_.spectrum, idle);
   setEnabled(fullControls_.operatingSpec, idle);
+  setEnabled(fullControls_.createCpFromAnalysis, idle);
   const bool fullJob =
       busy_ && (activeJobKind_ == JobKind::execute ||
                 activeJobKind_ == JobKind::perturb);
@@ -2694,6 +3118,7 @@ void XFoilInverseDesignWidget::Impl::updateControls() {
   setEnabled(mixedControls_.applyCpRegion, idle && cpRegionDraft);
   setEnabled(mixedControls_.cancelCpRegion, idle && cpRegionDraft);
   setEnabled(mixedControls_.resetCpTarget, idle);
+  setEnabled(mixedControls_.createCpFromAnalysis, idle);
   setEnabled(mixedControls_.editTarget, idle && !cpRegionDraft);
   setEnabled(mixedControls_.resetTarget, idle);
   setEnabled(mixedControls_.markSegment,
@@ -2756,31 +3181,29 @@ void XFoilInverseDesignWidget::Impl::updateControls() {
 
 void XFoilInverseDesignWidget::Impl::setStatus(const QString& text,
                                                const QString& tooltip) {
-  if (fullControls_.status == nullptr) {
-    return;
-  }
-  fullControls_.status->setText(text);
-  fullControls_.status->setToolTip(tooltip.isEmpty() ? text : tooltip);
+  (void)tooltip;
+  Q_EMIT owner_->statusMessageChanged(text);
 }
 
 void XFoilInverseDesignWidget::Impl::reportError(const Error& error) {
-  setStatus(QString::fromStdString(error.message),
-            QString::fromStdString(error.code));
+  const QString message = QString::fromStdString(error.message);
+  Q_EMIT owner_->errorOccurred(message);
+}
+
+void XFoilInverseDesignWidget::Impl::reportWarning(const QString& message) {
+  Q_EMIT owner_->errorOccurred(message);
 }
 
 void XFoilInverseDesignWidget::Impl::setMixedStatus(
     const QString& text, const QString& tooltip) {
-  if (mixedControls_.status == nullptr) {
-    return;
-  }
-  mixedControls_.status->setText(text);
-  mixedControls_.status->setToolTip(tooltip.isEmpty() ? text : tooltip);
+  (void)tooltip;
+  Q_EMIT owner_->statusMessageChanged(text);
 }
 
 void XFoilInverseDesignWidget::Impl::reportMixedError(
     const Error& error) {
-  setMixedStatus(QString::fromStdString(error.message),
-                 QString::fromStdString(error.code));
+  const QString message = QString::fromStdString(error.message);
+  Q_EMIT owner_->errorOccurred(message);
 }
 
 bool XFoilInverseDesignWidget::Impl::mixedIterationLimitValid() const {
@@ -2829,6 +3252,9 @@ void XFoilInverseDesignWidget::Impl::openMixedTargetDialog() {
 
 void XFoilInverseDesignWidget::Impl::resetMixedTarget() {
   clearSelectedRegionState();
+  externalSelectedCpBasis_.reset();
+  externalSelectedCpBasisHint_.clear();
+  externalSelectedCpBasisViscous_ = false;
   (void)runMixedSync(
       [this]() { return worker_->resetMixedCpTargetToCurrent(); },
       QStringLiteral("Target reset to current Q; segment cleared"));
@@ -2954,7 +3380,7 @@ void XFoilInverseDesignWidget::Impl::startMixedExecute() {
     return;
   }
   if (!mixedIterationLimitValid()) {
-    setMixedStatus(
+    reportWarning(
         QStringLiteral("Enter a positive maximum iteration count."));
     return;
   }
@@ -2964,6 +3390,7 @@ void XFoilInverseDesignWidget::Impl::startMixedExecute() {
   cancelling_ = false;
   activeJobKind_ = JobKind::mixedExecute;
   activeJobId_ = ++lastJobId_;
+  Q_EMIT owner_->busyChanged(true);
   setMixedStatus(QStringLiteral("Executing Mixed Inverse\u2026"));
   updateControls();
   const qulonglong jobId = activeJobId_;
@@ -2977,6 +3404,7 @@ void XFoilInverseDesignWidget::Impl::startMixedExecute() {
   if (!invoked) {
     busy_ = false;
     activeJobKind_ = JobKind::none;
+    Q_EMIT owner_->busyChanged(false);
     reportMixedError(workerFailureError());
     updateControls();
   }
@@ -3076,7 +3504,7 @@ void XFoilInverseDesignWidget::Impl::applyGap() {
   double dy = 0.0;
   if (!parseNumber(fullControls_.gapX->text(), dx) ||
       !parseNumber(fullControls_.gapY->text(), dy)) {
-    setStatus(QStringLiteral("TE gap values must be finite numbers."));
+    reportWarning(QStringLiteral("TE gap values must be finite numbers."));
     return;
   }
   (void)runSync(
@@ -3089,7 +3517,7 @@ void XFoilInverseDesignWidget::Impl::applyGap() {
 void XFoilInverseDesignWidget::Impl::applyAngle() {
   double degrees = 0.0;
   if (!parseNumber(fullControls_.teAngle->text(), degrees)) {
-    setStatus(QStringLiteral("TE angle must be a finite number."));
+    reportWarning(QStringLiteral("TE angle must be a finite number."));
     return;
   }
   (void)runSync(
@@ -3108,6 +3536,7 @@ void XFoilInverseDesignWidget::Impl::startExecute() {
   cancelling_ = false;
   activeJobKind_ = JobKind::execute;
   activeJobId_ = ++lastJobId_;
+  Q_EMIT owner_->busyChanged(true);
   setStatus(QStringLiteral("Executing\u2026"));
   updateControls();
   const qulonglong jobId = activeJobId_;
@@ -3117,6 +3546,7 @@ void XFoilInverseDesignWidget::Impl::startExecute() {
   if (!invoked) {
     busy_ = false;
     activeJobKind_ = JobKind::none;
+    Q_EMIT owner_->busyChanged(false);
     reportError(workerFailureError());
     updateControls();
   }
@@ -3132,6 +3562,7 @@ void XFoilInverseDesignWidget::Impl::startPerturb(
   cancelling_ = false;
   activeJobKind_ = JobKind::perturb;
   activeJobId_ = ++lastJobId_;
+  Q_EMIT owner_->busyChanged(true);
   setStatus(QStringLiteral("Executing\u2026"));
   updateControls();
   const qulonglong jobId = activeJobId_;
@@ -3148,6 +3579,7 @@ void XFoilInverseDesignWidget::Impl::startPerturb(
   if (!invoked) {
     busy_ = false;
     activeJobKind_ = JobKind::none;
+    Q_EMIT owner_->busyChanged(false);
     reportError(workerFailureError());
     updateControls();
   }
@@ -3210,8 +3642,7 @@ void XFoilInverseDesignWidget::Impl::onJobFinished(
         setMixedStatus(QStringLiteral("Mixed Inverse completed"));
       } else if (snapshot_->mixedDiagnostics.status ==
                  InverseConvergenceStatus::notConverged) {
-        setMixedStatus(
-            QStringLiteral("Mixed Inverse did not converge"));
+        reportWarning(QStringLiteral("Mixed Inverse did not converge"));
       } else {
         setMixedStatus(QStringLiteral("Mixed Inverse completed"));
       }
@@ -3227,7 +3658,7 @@ void XFoilInverseDesignWidget::Impl::onJobFinished(
       setStatus(QStringLiteral("Full inverse completed"));
     } else if (snapshot_->fullDiagnostics.status ==
                InverseConvergenceStatus::notConverged) {
-      setStatus(QStringLiteral("Full inverse did not converge"));
+      reportWarning(QStringLiteral("Full inverse did not converge"));
     } else {
       setStatus(QStringLiteral("Full inverse completed"));
     }
@@ -3238,6 +3669,7 @@ void XFoilInverseDesignWidget::Impl::onJobFinished(
     reportError(error);
   }
   updateControls();
+  Q_EMIT owner_->busyChanged(false);
 }
 
 XFoilInverseDesignWidget::XFoilInverseDesignWidget(QWidget* parent)
@@ -3254,12 +3686,70 @@ Result<void> XFoilInverseDesignWidget::applySetup(
   return impl_->applySetup(std::move(setup));
 }
 
+Result<void> XFoilInverseDesignWidget::applySetupWithAnalysisCp(
+    InverseDesignWorkflowSetup setup,
+    const SurfaceDistribution& distribution) {
+  if (QThread::currentThread() != thread()) {
+    return Result<void>::fail(wrongThreadError());
+  }
+  if (impl_->busy_) {
+    return Result<void>::fail(busyError());
+  }
+  const double mach = setup.cpConversionMachNumber;
+  const Result<InverseCpTarget> converted =
+      inverseCpTargetFromSurfaceDistribution(distribution);
+  if (converted.isErr()) {
+    return Result<void>::fail(converted.error());
+  }
+  InverseCpConversionContext context;
+  context.machNumber = mach;
+  const Result<void> range =
+      validateInverseCpTarget(converted.value(), context);
+  if (range.isErr()) {
+    return Result<void>::fail(range.error());
+  }
+  const bool viscous =
+      distribution.kind == SurfaceDistributionKind::viscous;
+  std::optional<InverseCpTarget> selectedBasis;
+  if (!viscous ||
+      setup.fullInitialTarget == InverseFullInitialTarget::transferredCp) {
+    selectedBasis = converted.value();
+  }
+  return impl_->applySetup(std::move(setup), converted.value(),
+                           selectedBasis, viscous);
+}
+
 bool XFoilInverseDesignWidget::hasGeometry() const noexcept {
   return impl_->snapshot_.has_value() && impl_->snapshot_->hasGeometry;
 }
 
+std::optional<geometry::AirfoilGeometry>
+XFoilInverseDesignWidget::sourceGeometry() const {
+  if (!impl_->snapshot_.has_value() || !impl_->snapshot_->hasGeometry) {
+    return std::nullopt;
+  }
+  return impl_->snapshot_->fullSource;
+}
+
+std::optional<double> XFoilInverseDesignWidget::cpMachNumber() const {
+  if (!impl_->snapshot_.has_value()) {
+    return std::nullopt;
+  }
+  return impl_->snapshot_->cpMachNumber;
+}
+
+bool XFoilInverseDesignWidget::hasLocalCpDraft() const noexcept {
+  return impl_->cpEditing_ || impl_->cpComparison_ ||
+         impl_->cpRegionEditing_ || impl_->cpRegionPicking_ ||
+         impl_->cpRegionDraft_ != nullptr;
+}
+
 InverseDesignMode XFoilInverseDesignWidget::currentMode() const noexcept {
   return impl_->mode_;
+}
+
+QWidget* XFoilInverseDesignWidget::transferActionHost() const {
+  return impl_ != nullptr ? impl_->transferActionHost() : nullptr;
 }
 
 void XFoilInverseDesignWidget::setCurrentMode(InverseDesignMode mode) {
@@ -3318,19 +3808,301 @@ bool XFoilInverseDesignWidget::showSourceAirfoil() const {
   return impl_->showSource_;
 }
 
+bool XFoilInverseDesignWidget::isBusy() const noexcept {
+  return impl_->busy_;
+}
+
+bool XFoilInverseDesignWidget::activeModeHasResult() const noexcept {
+  if (!impl_->snapshot_.has_value()) {
+    return false;
+  }
+  return impl_->mode_ == InverseDesignMode::fullInverse
+             ? impl_->snapshot_->fullHasResult
+             : impl_->snapshot_->mixedHasResult;
+}
+
+std::optional<InverseWorkflowResultSnapshot>
+XFoilInverseDesignWidget::activeExecuteResult() const {
+  if (!impl_->snapshot_.has_value()) {
+    return std::nullopt;
+  }
+  const InverseWorkerSnapshot& snapshot = *impl_->snapshot_;
+  InverseWorkflowResultSnapshot result;
+  if (impl_->mode_ == InverseDesignMode::fullInverse) {
+    if (!snapshot.fullHasResult) {
+      return std::nullopt;
+    }
+    result.mode = InverseDesignMode::fullInverse;
+    result.geometry = snapshot.fullResult;
+    result.status =
+        snapshot.fullDiagnostics.status ==
+                InverseConvergenceStatus::converged
+            ? InverseWorkflowResultStatus::converged
+            : (snapshot.fullDiagnostics.status ==
+                       InverseConvergenceStatus::notConverged
+                   ? InverseWorkflowResultStatus::notConverged
+                   : InverseWorkflowResultStatus::notRun);
+    result.iterations = snapshot.fullDiagnostics.iterations;
+    return result;
+  }
+  if (!snapshot.mixedHasResult) {
+    return std::nullopt;
+  }
+  result.mode = InverseDesignMode::mixedInverse;
+  result.geometry = snapshot.mixedResult;
+  result.status =
+      snapshot.mixedDiagnostics.status ==
+              InverseConvergenceStatus::converged
+          ? InverseWorkflowResultStatus::converged
+          : (snapshot.mixedDiagnostics.status ==
+                     InverseConvergenceStatus::notConverged
+                 ? InverseWorkflowResultStatus::notConverged
+                 : InverseWorkflowResultStatus::notRun);
+  result.iterations = snapshot.mixedDiagnostics.iterations;
+  return result;
+}
+
+Result<void>
+XFoilInverseDesignWidget::markActiveModeTransferredClean() {
+  if (QThread::currentThread() != thread()) {
+    return Result<void>::fail(wrongThreadError());
+  }
+  if (impl_->busy_) {
+    return Result<void>::fail(busyError());
+  }
+  auto result = impl_->invokeWorker([this]() {
+    return impl_->worker_->markCleanMode(
+        impl_->mode_ == InverseDesignMode::fullInverse ? 0 : 1);
+  });
+  if (!result.has_value()) {
+    return Result<void>::fail(workerFailureError());
+  }
+  if (result->isErr()) {
+    return Result<void>::fail(result->error());
+  }
+  impl_->snapshot_ = std::move(result->value());
+  impl_->refreshAll(false);
+  return Result<void>::ok();
+}
+
+Result<void> XFoilInverseDesignWidget::openFullCpDraftFromExternalTarget(
+    const InverseCpTarget& target,
+    const InverseCpConversionContext& context,
+    const QString& originHint) {
+  if (QThread::currentThread() != thread()) {
+    return Result<void>::fail(wrongThreadError());
+  }
+  if (impl_->busy_) {
+    return Result<void>::fail(busyError());
+  }
+  if (impl_->mode_ != InverseDesignMode::fullInverse) {
+    return Result<void>::fail(Error::make(
+        ErrorCategory::invalidState, "gui.wrongInverseMode",
+        "The Full cp draft requires Full cp-Distribution mode.",
+        "inverse.cpDraft"));
+  }
+  if (!impl_->snapshot_.has_value() || !impl_->snapshot_->hasGeometry ||
+      !impl_->snapshot_->fullCpSnapshot.has_value()) {
+    return Result<void>::fail(Error::make(
+        ErrorCategory::invalidState, "gui.cpDraftUnavailable",
+        "No inverse geometry is available for a Full cp draft.",
+        "inverse.cpDraft"));
+  }
+  if (!std::isfinite(context.machNumber) || context.machNumber < 0.0 ||
+      context.machNumber >= 1.0 ||
+      std::abs(context.machNumber - impl_->snapshot_->cpMachNumber) >
+          1.0e-12) {
+    return Result<void>::fail(Error::make(
+        ErrorCategory::invalidArgument, "gui.cpMachMismatch",
+        "The Cp conversion Mach number does not match the Inverse setup.",
+        "inverse.cpDraft"));
+  }
+  const FullInverseCpSnapshot& cp = *impl_->snapshot_->fullCpSnapshot;
+  const Result<InverseCpTarget> normalized =
+      withExternalStagnationAnchor(target, cp.stagnation);
+  if (normalized.isErr()) {
+    return Result<void>::fail(normalized.error());
+  }
+  const Result<void> range =
+      validateInverseCpTarget(normalized.value(), context);
+  if (range.isErr()) {
+    return Result<void>::fail(range.error());
+  }
+  auto draft = std::make_unique<FullCpDraft>();
+  std::string error;
+  if (!draft->begin(normalized.value(), cp.stagnation, error)) {
+    return Result<void>::fail(Error::make(
+        ErrorCategory::invalidArgument, "gui.invalidExternalCpTarget",
+        error.c_str(), "inverse.cpDraft"));
+  }
+  if (impl_->cpEditing_ || impl_->cpComparison_) {
+    impl_->cancelFullCpEditing();
+  }
+  impl_->cpDraftFromExternal_ = false;
+  impl_->cpDraft_ = std::move(draft);
+  impl_->cpDraftFromExternal_ = true;
+  impl_->cpEditing_ = true;
+  impl_->cpComparison_ = false;
+  impl_->cpActiveNode_.reset();
+  impl_->cpUndoDrag_.reset();
+  impl_->fullPage_.cpView->setEditingEnabled(true);
+  impl_->refreshFull(false);
+  impl_->updateControls();
+  impl_->setStatus(originHint.isEmpty()
+                       ? QStringLiteral("External Cp target opened")
+                       : originHint);
+  return Result<void>::ok();
+}
+
+Result<void> XFoilInverseDesignWidget::setSelectedCpEditingBasis(
+    const InverseCpTarget& target,
+    const InverseCpConversionContext& context,
+    const QString& originHint) {
+  if (QThread::currentThread() != thread()) {
+    return Result<void>::fail(wrongThreadError());
+  }
+  if (impl_->busy_) {
+    return Result<void>::fail(busyError());
+  }
+  if (impl_->mode_ != InverseDesignMode::mixedInverse) {
+    return Result<void>::fail(Error::make(
+        ErrorCategory::invalidState, "gui.wrongInverseMode",
+        "The Selected cp basis requires Selected cp-Region mode.",
+        "inverse.cpDraft"));
+  }
+  if (!impl_->snapshot_.has_value() || !impl_->snapshot_->hasGeometry ||
+      !impl_->snapshot_->mixedCpSnapshot.has_value()) {
+    return Result<void>::fail(Error::make(
+        ErrorCategory::invalidState, "gui.cpDraftUnavailable",
+        "No inverse geometry is available for a Selected cp basis.",
+        "inverse.cpDraft"));
+  }
+  if (!std::isfinite(context.machNumber) || context.machNumber < 0.0 ||
+      context.machNumber >= 1.0 ||
+      std::abs(context.machNumber - impl_->snapshot_->cpMachNumber) >
+          1.0e-12) {
+    return Result<void>::fail(Error::make(
+        ErrorCategory::invalidArgument, "gui.cpMachMismatch",
+        "The Cp conversion Mach number does not match the Inverse setup.",
+        "inverse.cpDraft"));
+  }
+  const Result<void> structure =
+      validateInverseCpTargetStructure(target);
+  if (structure.isErr()) {
+    return Result<void>::fail(structure.error());
+  }
+  const Result<InverseCpTarget> normalized =
+      withExternalStagnationAnchor(
+          target,
+          impl_->snapshot_->fullCpSnapshot.has_value()
+              ? impl_->snapshot_->fullCpSnapshot->stagnation
+              : impl_->snapshot_->mixedCpSnapshot->stagnation);
+  if (normalized.isErr()) {
+    return Result<void>::fail(normalized.error());
+  }
+  const Result<void> range =
+      validateInverseCpTarget(normalized.value(), context);
+  if (range.isErr()) {
+    return Result<void>::fail(range.error());
+  }
+  if (impl_->cpRegionEditing_ || impl_->cpRegionPicking_ ||
+      impl_->cpRegionDraft_ != nullptr) {
+    impl_->clearSelectedRegionState();
+  }
+  impl_->externalSelectedCpBasis_ = normalized.value();
+  impl_->externalSelectedCpBasisHint_ = originHint;
+  impl_->externalSelectedCpBasisViscous_ = false;
+  impl_->refreshMixed(false);
+  impl_->updateControls();
+  const bool hasSegment =
+      impl_->snapshot_->mixedCpSnapshot->targetSegment.has_value();
+  impl_->setMixedStatus(
+      hasSegment
+          ? QStringLiteral("Analysis Cp loaded; the existing workspace "
+                           "target takes precedence")
+          : QStringLiteral("Analysis Cp loaded as region-editing basis"));
+  return Result<void>::ok();
+}
+
+Result<void> XFoilInverseDesignWidget::openAnalysisCpTarget(
+    const SurfaceDistribution& distribution,
+    double machNumber) {
+  if (QThread::currentThread() != thread()) {
+    return Result<void>::fail(wrongThreadError());
+  }
+  if (impl_->busy_) {
+    return Result<void>::fail(busyError());
+  }
+  const Result<InverseCpTarget> converted =
+      inverseCpTargetFromSurfaceDistribution(distribution);
+  if (converted.isErr()) {
+    return Result<void>::fail(converted.error());
+  }
+  InverseCpConversionContext context;
+  context.machNumber = machNumber;
+  if (impl_->mode_ == InverseDesignMode::fullInverse) {
+    return openFullCpDraftFromExternalTarget(
+        converted.value(), context,
+        QStringLiteral("Analysis Cp opened as Full cp target"));
+  }
+  const Result<void> loaded = setSelectedCpEditingBasis(
+      converted.value(), context,
+      QStringLiteral("Analysis Cp loaded as Selected-region basis"));
+  if (loaded.isOk()) {
+    impl_->externalSelectedCpBasisViscous_ =
+        distribution.kind == SurfaceDistributionKind::viscous;
+    impl_->refreshMixed(false);
+  }
+  return loaded;
+}
+
+void XFoilInverseDesignWidget::clearExternalCpDrafts() {
+  if (QThread::currentThread() != thread() || impl_->busy_) {
+    return;
+  }
+  impl_->clearExternalCpDraftState();
+  impl_->externalSelectedCpBasis_.reset();
+  impl_->externalSelectedCpBasisHint_.clear();
+  impl_->refreshMixed(false);
+  impl_->updateControls();
+}
+
+void XFoilInverseDesignWidget::cancelLocalCpDrafts() {
+  if (QThread::currentThread() != thread() || impl_->busy_) {
+    return;
+  }
+  if (impl_->cpEditing_ || impl_->cpComparison_) {
+    impl_->cancelFullCpEditing();
+  }
+  impl_->clearSelectedRegionState();
+  impl_->clearExternalCpDraftState();
+  impl_->externalSelectedCpBasis_.reset();
+  impl_->externalSelectedCpBasisHint_.clear();
+  impl_->refreshAll(false);
+  impl_->updateControls();
+}
+
 void XFoilInverseDesignWidget::showEvent(QShowEvent* event) {
   QWidget::showEvent(event);
   if (!impl_->firstShow_) {
     return;
   }
   impl_->firstShow_ = false;
-  impl_->fullPage_.resultSplitter->setSizes({460, 540});
-  impl_->mixedPage_.resultSplitter->setSizes({460, 540});
-  impl_->fullPage_.cpDesignSplitter->setSizes({660, 330});
-  impl_->mixedPage_.cpDesignSplitter->setSizes({660, 330});
-  impl_->fullPage_.distributionsSplitter->setSizes({260, 180});
-  impl_->mixedPage_.distributionsSplitter->setSizes({260, 180});
+  impl_->normalizeModePage(impl_->mode_ == InverseDesignMode::mixedInverse
+                               ? impl_->mixedPage_
+                               : impl_->fullPage_);
   impl_->refreshAll(true);
+}
+
+bool XFoilInverseDesignWidget::eventFilter(QObject* watched, QEvent* event) {
+  if (event->type() == QEvent::Show && impl_ != nullptr) {
+    Impl::ModePage* page = impl_->modePageForWidget(
+        qobject_cast<QWidget*>(watched));
+    if (page != nullptr) {
+      impl_->prepareModePageForShow(*page);
+    }
+  }
+  return QWidget::eventFilter(watched, event);
 }
 
 }  // namespace xfoil::gui

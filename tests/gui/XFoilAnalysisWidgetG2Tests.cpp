@@ -151,7 +151,23 @@ class XFoilAnalysisWidgetG2Tests : public QObject {
     QCOMPARE(widget.findChild<QGroupBox*>("panelingGroup")->title(),
              QStringLiteral("Paneling: no panel"));
     QCOMPARE(widget.findChild<QGroupBox*>("geometryGroup")->title(),
-             QStringLiteral("Airfoil: none"));
+             QStringLiteral("Geometry"));
+    auto* definitionsFrame =
+        widget.findChild<QWidget*>(QStringLiteral("definitionsFrame"));
+    QVERIFY(definitionsFrame != nullptr);
+    QCOMPARE(definitionsFrame->palette().color(QPalette::Window),
+             QColor(QStringLiteral("#ececec")));
+    for (const QString& name :
+         {QStringLiteral("geometryGroup"),
+          QStringLiteral("panelingGroup"),
+          QStringLiteral("operatingGroup"),
+          QStringLiteral("targetGroup")}) {
+      auto* group = widget.findChild<QGroupBox*>(name);
+      QVERIFY2(group != nullptr, qPrintable(name));
+      QVERIFY(group->autoFillBackground());
+      QCOMPARE(group->palette().color(QPalette::Window),
+               QColor(QStringLiteral("#fbfbfb")));
+    }
     QVERIFY(widget.findChild<QLabel*>("definitionsPlaceholder") == nullptr);
     QVERIFY(widget.findChild<QLabel*>("geometryPlaceholder") == nullptr);
     QCOMPARE(widget.findChild<QLabel*>("cdValue")->text(),
@@ -189,8 +205,10 @@ class XFoilAnalysisWidgetG2Tests : public QObject {
     QVERIFY(child<QRadioButton>(widget, "geometryNacaRadio")->isChecked());
     QCOMPARE(child<QLineEdit>(widget, "nacaDesignationEdit")->text(),
              QStringLiteral("2412"));
-    QVERIFY(widget.findChild<QGroupBox*>("geometryGroup")
-                ->title()
+    QCOMPARE(widget.findChild<QGroupBox*>("geometryGroup")->title(),
+             QStringLiteral("Geometry"));
+    QVERIFY(child<QLabel>(widget, "analysisHeaderAirfoilName")
+                ->text()
                 .contains(QStringLiteral("2412")));
     QVERIFY(widget.findChild<QGroupBox*>("panelingGroup")
                 ->title()
@@ -372,7 +390,9 @@ class XFoilAnalysisWidgetG2Tests : public QObject {
     QVERIFY(widget.state() == XFoilGuiState::geometry);
     QVERIFY(child<QRadioButton>(widget, "geometryImportRadio")->isChecked());
     QCOMPARE(child<QGroupBox>(widget, "geometryGroup")->title(),
-             QStringLiteral("Airfoil: diamond"));
+             QStringLiteral("Geometry"));
+    QCOMPARE(child<QLabel>(widget, "analysisHeaderAirfoilName")->text(),
+             QStringLiteral("diamond"));
     QVERIFY(!child<QPushButton>(widget, "applyGeometryButton")->isEnabled());
   }
 
@@ -456,8 +476,7 @@ class XFoilAnalysisWidgetG2Tests : public QObject {
     QCoreApplication::processEvents();
 
     auto* geometryGroup = child<QGroupBox>(widget, "geometryGroup");
-    QCOMPARE(geometryGroup->title(),
-             QStringLiteral("Airfoil: none"));
+    QCOMPARE(geometryGroup->title(), QStringLiteral("Geometry"));
     QCOMPARE(geometryGroup->style()->objectName(),
              QStringLiteral("boldGeometryTitleStyle"));
     QVERIFY(widget.findChild<QLabel*>("geometryTitleLabel") == nullptr);
@@ -510,9 +529,16 @@ class XFoilAnalysisWidgetG2Tests : public QObject {
     QVERIFY(!create->isEnabled());
 
     QVERIFY(widget.setNaca("0012").isOk());
-    QCOMPARE(geometryGroup->title(),
-             QStringLiteral("Airfoil: NACA 0012"));
+    QCOMPARE(geometryGroup->title(), QStringLiteral("Geometry"));
+    QCOMPARE(child<QLabel>(widget, "analysisHeaderAirfoilName")->text(),
+             QStringLiteral("NACA 0012"));
     for (QLabel* label : widget.findChildren<QLabel*>()) {
+      if (label->objectName() ==
+              QStringLiteral("analysisHeaderAirfoilName") ||
+          label->objectName() ==
+              QStringLiteral("analysisHeaderAirfoilTitle")) {
+        continue;
+      }
       QVERIFY(!label->text().contains(QStringLiteral("Airfoil:")));
     }
   }
@@ -524,7 +550,9 @@ class XFoilAnalysisWidgetG2Tests : public QObject {
     QCoreApplication::processEvents();
     QVERIFY(widget.setNaca("0012").isOk());
     auto* group = child<QGroupBox>(widget, "geometryGroup");
-    QCOMPARE(group->title(), QStringLiteral("Airfoil: NACA 0012"));
+    QCOMPARE(group->title(), QStringLiteral("Geometry"));
+    QCOMPARE(child<QLabel>(widget, "analysisHeaderAirfoilName")->text(),
+             QStringLiteral("NACA 0012"));
 
     QStyleOptionGroupBox option;
     option.initFrom(group);
@@ -551,7 +579,9 @@ class XFoilAnalysisWidgetG2Tests : public QObject {
     QVERIFY(renameDialogSeen);
     QCOMPARE(QString::fromStdString(std::string(widget.geometry()->name())),
              QStringLiteral("My Wing"));
-    QCOMPARE(group->title(), QStringLiteral("Airfoil: My Wing"));
+    QCOMPARE(group->title(), QStringLiteral("Geometry"));
+    QCOMPARE(child<QLabel>(widget, "analysisHeaderAirfoilName")->text(),
+             QStringLiteral("My Wing"));
 
     bool cancelDialogSeen = false;
     QTimer::singleShot(0, [&cancelDialogSeen]() {
@@ -569,12 +599,16 @@ class XFoilAnalysisWidgetG2Tests : public QObject {
     QVERIFY(cancelDialogSeen);
     QCOMPARE(QString::fromStdString(std::string(widget.geometry()->name())),
              QStringLiteral("My Wing"));
-    QCOMPARE(group->title(), QStringLiteral("Airfoil: My Wing"));
+    QCOMPARE(group->title(), QStringLiteral("Geometry"));
+    QCOMPARE(child<QLabel>(widget, "analysisHeaderAirfoilName")->text(),
+             QStringLiteral("My Wing"));
 
     AirfoilGeometry renamed = *widget.geometry();
     renamed.setName("Programmatic");
     QVERIFY(widget.applyImportedGeometry(renamed, false).isOk());
-    QCOMPARE(group->title(), QStringLiteral("Airfoil: Programmatic"));
+    QCOMPARE(group->title(), QStringLiteral("Geometry"));
+    QCOMPARE(child<QLabel>(widget, "analysisHeaderAirfoilName")->text(),
+             QStringLiteral("Programmatic"));
   }
 
   void twoWidgetsRemainIndependent() {

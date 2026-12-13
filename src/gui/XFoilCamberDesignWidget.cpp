@@ -316,16 +316,27 @@ class XFoilCamberDesignWidget::Impl {
 
     resultSplitter_->addWidget(geometryPanel_);
     resultSplitter_->addWidget(distributionsSplitter_);
-    resultSplitter_->setStretchFactor(0, 55);
-    resultSplitter_->setStretchFactor(1, 45);
-    resultSplitter_->setSizes({550, 450});
+    resultSplitter_->setStretchFactor(0, 40);
+    resultSplitter_->setStretchFactor(1, 60);
+    resultSplitter_->setSizes({400, 600});
   }
 
   void buildHeader(QVBoxLayout* workspaceLayout) {
-    auto* header = new QWidget(workspacePanel_);
+    auto* headerRow = new QWidget(workspacePanel_);
+    headerRow->setObjectName(QStringLiteral("camberWorkspaceHeaderRow"));
+    auto* headerLayout = new QHBoxLayout(headerRow);
+    headerLayout->setContentsMargins(0, 0, 0, 0);
+    headerLayout->setSpacing(4);
+
+    auto* header = new QFrame(headerRow);
     header->setObjectName(QStringLiteral("camberHeader"));
+    header->setFrameShape(QFrame::StyledPanel);
+    header->setStyleSheet(
+        QStringLiteral("QFrame#camberHeader { background-color: #f4f4f4; "
+                       "border: 1px solid #b8b8b8; }"));
+    header->setFixedHeight(36);
     auto* row = new QHBoxLayout(header);
-    row->setContentsMargins(0, 0, 0, 0);
+    row->setContentsMargins(4, 2, 4, 2);
     row->setSpacing(6);
 
     auto* airfoilTitle = new QLabel(QStringLiteral("Airfoil:"), header);
@@ -389,12 +400,40 @@ class XFoilCamberDesignWidget::Impl {
         QStringLiteral("Y-axis view: keep X and Y proportional, or maximize "
                        "the Y range for detail."));
     row->addWidget(scaleModeCombo_);
+    headerLayout->addWidget(header, 1);
 
-    workspaceLayout->addWidget(header);
+    transferHost_ = new QFrame(headerRow);
+    transferHost_->setObjectName(QStringLiteral("camberTransferHost"));
+    transferHost_->setFrameShape(QFrame::StyledPanel);
+    transferHost_->setStyleSheet(
+        QStringLiteral("QFrame#camberTransferHost { "
+                       "background-color: #f4f4f4; "
+                       "border: 1px solid #b8b8b8; }"));
+    transferHost_->setFixedHeight(36);
+    auto* hostLayout = new QHBoxLayout(transferHost_);
+    hostLayout->setContentsMargins(2, 0, 2, 0);
+    hostLayout->setSpacing(2);
+    headerLayout->addWidget(transferHost_);
+
+    workspaceLayout->addWidget(headerRow);
   }
 
   void buildOperations(QVBoxLayout* workspaceLayout) {
-    operationsRow_ = new QWidget(workspacePanel_);
+    operationsPanel_ = new QFrame(workspacePanel_);
+    operationsPanel_->setObjectName(QStringLiteral("camberOperationsPanel"));
+    operationsPanel_->setFrameShape(QFrame::StyledPanel);
+    QPalette operationsPalette = operationsPanel_->palette();
+    operationsPalette.setColor(QPalette::Window,
+                               QColor(QStringLiteral("#f4f4f4")));
+    operationsPanel_->setPalette(operationsPalette);
+    operationsPanel_->setAutoFillBackground(true);
+    operationsPanel_->setStyleSheet(QStringLiteral(
+        "QFrame#camberOperationsPanel { background-color: #f4f4f4; "
+        "border: 1px solid #b8b8b8; }"));
+    auto* operationsPanelLayout = new QVBoxLayout(operationsPanel_);
+    operationsPanelLayout->setContentsMargins(3, 3, 3, 3);
+    operationsPanelLayout->setSpacing(0);
+    operationsRow_ = new QWidget(operationsPanel_);
     operationsRow_->setObjectName(QStringLiteral("camberOperationsRow"));
     operationsRow_->setSizePolicy(QSizePolicy::Expanding,
                                   QSizePolicy::Maximum);
@@ -459,7 +498,8 @@ class XFoilCamberDesignWidget::Impl {
     row->addWidget(addedLoadingGroup_, 1);
     row->addWidget(geometryGroup_, 1);
     row->addWidget(stagingGroup_, 1);
-    workspaceLayout->addWidget(operationsRow_);
+    operationsPanelLayout->addWidget(operationsRow_);
+    workspaceLayout->addWidget(operationsPanel_);
   }
 
   void buildGeometryGroup() {
@@ -601,6 +641,11 @@ class XFoilCamberDesignWidget::Impl {
     auto* group = new QGroupBox(title, parent);
     group->setObjectName(objectName);
     group->setMinimumWidth(170);
+    QPalette groupPalette = group->palette();
+    groupPalette.setColor(QPalette::Window,
+                          QColor(QStringLiteral("#fbfbfb")));
+    group->setPalette(groupPalette);
+    group->setAutoFillBackground(true);
     group->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
     return group;
   }
@@ -1257,7 +1302,7 @@ class XFoilCamberDesignWidget::Impl {
     mainSplitter_->setSizes({upper, lower});
 
     const int width = std::max(owner_->width(), 960);
-    const int geometryWidth = (width * 55) / 100;
+    const int geometryWidth = (width * 40) / 100;
     resultSplitter_->setSizes(
         {geometryWidth, std::max(1, width - geometryWidth)});
 
@@ -1275,6 +1320,8 @@ class XFoilCamberDesignWidget::Impl {
   QSplitter* distributionsSplitter_{};
   QSplitter* stagedSplitter_{};
   QFrame* workspacePanel_{};
+  QFrame* operationsPanel_{};
+  QFrame* transferHost_{nullptr};
   QFrame* geometryPanel_{};
   QFrame* thicknessCamberPanel_{};
   QFrame* addedCamberPanel_{};
@@ -1346,6 +1393,10 @@ Result<void> XFoilCamberDesignWidget::setGeometry(
 
 bool XFoilCamberDesignWidget::hasGeometry() const noexcept {
   return impl_ != nullptr && impl_->snapshot_.hasGeometry;
+}
+
+QWidget* XFoilCamberDesignWidget::transferActionHost() const {
+  return impl_ != nullptr ? impl_->transferHost_ : nullptr;
 }
 
 std::optional<geometry::AirfoilGeometry>

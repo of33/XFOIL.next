@@ -136,6 +136,14 @@ class XFOIL_GUI_API XFoilAnalysisWidget : public QWidget {
   // point. No selection or a disabled point returns std::nullopt.
   [[nodiscard]]
   std::optional<xfoil::OperatingPointData> selectedOperatingPoint() const;
+  // Owning detail of every enabled result point that carries a usable surface
+  // distribution, in result order. Used by the Inverse Cp operating-point
+  // picker; no fallback to a disabled or surface-less point.
+  [[nodiscard]]
+  std::vector<xfoil::OperatingPointData> operatingPoints() const;
+
+  // Host-owned transfer action container in the compact workspace header.
+  [[nodiscard]] QWidget* transferActionHost() const;
   [[nodiscard]]
   bool hasCurrentCp() const noexcept;
   [[nodiscard]]

@@ -49,6 +49,12 @@ struct InverseWorkerSetup {
   geometry::AirfoilGeometry geometry;
   PanelingOptions paneling;
   double mixedInverseAlphaDegrees{};
+  std::optional<double> fullInverseOperatingAlphaDegrees;
+  // Optional owning Analysis Cp used to seed the Full current and initial
+  // target atomically during adoption.
+  std::optional<InverseCpTarget> fullInitialCpTarget;
+  FullInverseInitialTarget fullInitialTargetMode{
+      FullInverseInitialTarget::currentQspec};
   double cpConversionMachNumber{};
 };
 
@@ -108,7 +114,8 @@ class GuiInverseDesignWorker : public QObject {
   Result<InverseWorkerSnapshot> snapshot();
   [[nodiscard]]
   Result<InverseWorkerSnapshot> resetMode(int mode);
-
+  [[nodiscard]]
+  Result<InverseWorkerSnapshot> markCleanMode(int mode);
   [[nodiscard]]
   Result<InverseWorkerSnapshot> setFullDesignDefinition(
       const FullInverseDesignDefinition& definition);

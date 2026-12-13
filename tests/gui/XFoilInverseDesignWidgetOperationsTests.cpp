@@ -38,6 +38,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QSignalSpy>
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QThread>
@@ -239,6 +240,15 @@ class XFoilInverseDesignWidgetOperationsTests : public QObject {
     applyGap->click();
     QVERIFY(widget.isDirty());
 
+    QSignalSpy errors(&widget,
+                      &XFoilInverseDesignWidget::errorOccurred);
+    gapX->setText(QStringLiteral("not-a-number"));
+    applyGap->click();
+    QCOMPARE(errors.count(), 1);
+    QVERIFY(errors.last().at(0).toString().contains(
+        QStringLiteral("TE gap values")));
+    gapX->setText(QStringLiteral("0.01"));
+
     QLineEdit* angle = child<QLineEdit>(widget, "fullInverseTeAngleEdit");
     QPushButton* applyAngle =
         child<QPushButton>(widget, "fullInverseApplyAngleButton");
@@ -291,9 +301,8 @@ class XFoilInverseDesignWidgetOperationsTests : public QObject {
     QVERIFY(child<QLabel>(widget, "fullInverseDiagnosticsLabel")
                 ->text()
                 .contains(QStringLiteral("Iterations")));
-    QVERIFY(child<QLabel>(widget, "fullInverseStatusLabel")
-                ->text()
-                .contains(QStringLiteral("Full inverse")));
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("fullInverseStatusLabel")) == nullptr);
     const QString state =
         child<QLabel>(widget, "fullInverseStateLabel")->text();
     QVERIFY(state == QStringLiteral("Converged") ||
@@ -312,10 +321,8 @@ class XFoilInverseDesignWidgetOperationsTests : public QObject {
     execute->click();
     cancel->click();
     QTRY_VERIFY_WITH_TIMEOUT(execute->isEnabled(), 120000);
-    QVERIFY(child<QLabel>(widget, "fullInverseStatusLabel")
-                ->text()
-                .contains(QStringLiteral("cancelled"),
-                          Qt::CaseInsensitive));
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("fullInverseStatusLabel")) == nullptr);
     QVERIFY(!child<QLabel>(widget, "fullInverseGeometryHint")->isHidden());
   }
 

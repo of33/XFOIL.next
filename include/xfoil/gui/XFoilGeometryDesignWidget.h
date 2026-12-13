@@ -70,6 +70,9 @@ class XFOIL_GUI_API XFoilGeometryDesignWidget : public QWidget {
   [[nodiscard]]
   bool hasGeometry() const noexcept;
 
+  // Host-owned transfer action container in the compact workspace header.
+  [[nodiscard]] QWidget* transferActionHost() const;
+
   [[nodiscard]]
   std::optional<geometry::AirfoilGeometry> geometry() const;
 

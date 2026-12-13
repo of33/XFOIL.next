@@ -159,8 +159,7 @@ class CamberPlotViewTests : public QObject {
 
     QCustomPlot* plot = plotOf(view, "camberThicknessPlot");
     QCOMPARE(plot->xAxis->label(), QStringLiteral("x/c"));
-    QCOMPARE(plot->yAxis->label(),
-             QStringLiteral("Half thickness / Camber"));
+    QCOMPARE(plot->yAxis->label(), QStringLiteral("y/c"));
     QVERIFY(!plot->legend->visible());
 
     QCPGraph* half =
@@ -246,14 +245,14 @@ class CamberPlotViewTests : public QObject {
     QCOMPARE(loading.findChild<QCustomPlot*>(
                      QStringLiteral("addedLoadingPlot"))
                  ->yAxis->label(),
-             QStringLiteral("\u0394Cp = Cp_lower - Cp_upper"));
+             QStringLiteral("\u0394Cp"));
 
     camber.setReport(loadingReport(), true);
     QCOMPARE(camber.pointCount(), std::size_t{3});
     QCOMPARE(camber.findChild<QCustomPlot*>(
                      QStringLiteral("addedCamberPlot"))
                  ->yAxis->label(),
-             QStringLiteral("Added camber y/c"));
+             QStringLiteral("y/c"));
 
     loading.clear();
     QVERIFY(!loading.hasData());

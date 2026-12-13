@@ -145,7 +145,8 @@ Result<InverseWorkerSnapshot> GuiInverseDesignWorker::adoptSetup(
 
   FullInverseDesignWorkspace fullCandidate;
   const Result<void> fullAdopted = fullCandidate.adopt(
-      FullInverseDesignSetup{setup.geometry, setup.paneling});
+      FullInverseDesignSetup{setup.geometry, setup.paneling,
+                             setup.fullInverseOperatingAlphaDegrees});
   if (fullAdopted.isErr()) {
     return Result<InverseWorkerSnapshot>::fail(fullAdopted.error());
   }
@@ -156,6 +157,14 @@ Result<InverseWorkerSnapshot> GuiInverseDesignWorker::adoptSetup(
                               setup.mixedInverseAlphaDegrees});
   if (mixedAdopted.isErr()) {
     return Result<InverseWorkerSnapshot>::fail(mixedAdopted.error());
+  }
+
+  if (setup.fullInitialCpTarget.has_value()) {
+    const Result<void> seeded = fullCandidate.seedInitialCpTarget(
+        *setup.fullInitialCpTarget, context, setup.fullInitialTargetMode);
+    if (seeded.isErr()) {
+      return Result<InverseWorkerSnapshot>::fail(seeded.error());
+    }
   }
 
   full_ = std::move(fullCandidate);
@@ -385,6 +394,19 @@ GuiInverseDesignWorker::resetMixedCpTargetToCurrent() {
   }
   const Result<void> result =
       mixed_.resetCpTargetToCurrentDistribution();
+  if (result.isErr()) {
+    return Result<InverseWorkerSnapshot>::fail(result.error());
+  }
+  return snapshot();
+}
+
+Result<InverseWorkerSnapshot>
+GuiInverseDesignWorker::markCleanMode(int mode) {
+  if (jobActive()) {
+    return Result<InverseWorkerSnapshot>::fail(busyError());
+  }
+  const Result<void> result =
+      mode == 0 ? full_.markClean() : mixed_.markClean();
   if (result.isErr()) {
     return Result<InverseWorkerSnapshot>::fail(result.error());
   }

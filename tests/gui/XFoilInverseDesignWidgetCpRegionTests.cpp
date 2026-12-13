@@ -154,6 +154,9 @@ class XFoilInverseDesignWidgetCpRegionTests : public QObject {
     QVERIFY(select->isVisible());
     QVERIFY(set->isVisible());
     QVERIFY(reset->isVisible());
+    QCOMPARE(reset->text(), QStringLiteral("Reset target and release side"));
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("mixedInverseStatusLabel")) == nullptr);
     QVERIFY(!child<QPushButton>(
                  widget, "mixedInverseEditCpRegionPointsButton")->isVisible());
     QVERIFY(!child<QPushButton>(
@@ -175,8 +178,88 @@ class XFoilInverseDesignWidgetCpRegionTests : public QObject {
     QCoreApplication::processEvents();
     QVERIFY(!select->isChecked());
     QCOMPARE(select->text(), QStringLiteral("Select Cp Region"));
+    QVERIFY(child<QPushButton>(
+                widget, "mixedInverseSetCpRegionButton")->isEnabled());
     QVERIFY(!child<QPushButton>(
                  widget, "mixedInverseEditCpRegionPointsButton")->isVisible());
+  }
+
+  void escapeCancellingRegionPickReenablesSetButton() {
+    XFoilInverseDesignWidget widget;
+    beginMixed(widget);
+    QPushButton* select = child<QPushButton>(
+        widget, "mixedInverseSelectCpRegionButton");
+    QPushButton* set = child<QPushButton>(
+        widget, "mixedInverseSetCpRegionButton");
+    QVERIFY(select != nullptr);
+    QVERIFY(set != nullptr);
+    select->click();
+    QCoreApplication::processEvents();
+    QVERIFY(select->isChecked());
+    QVERIFY(!set->isEnabled());
+    QCustomPlot* plot = cpPlot(widget);
+    QVERIFY(plot != nullptr);
+    plot->setFocus();
+    QTest::keyClick(plot, Qt::Key_Escape);
+    QCoreApplication::processEvents();
+    QVERIFY(!select->isChecked());
+    QCOMPARE(select->text(), QStringLiteral("Select Cp Region"));
+    QVERIFY(set->isEnabled());
+    QVERIFY(set->isVisible());
+  }
+
+  void externalSelectedBasisStaysLocalAndFeedsNextRegion() {
+    XFoilInverseDesignWidget widget;
+    beginMixed(widget);
+    xfoil::InverseCpTarget target;
+    target.upper = {{0.0, 1.0}, {0.25, -2.0}, {0.5, -2.0}, {0.75, -2.0},
+                    {1.0, -2.0}};
+    target.lower = {{0.0, 1.0}, {0.25, 0.5}, {0.5, 0.5}, {0.75, 0.5},
+                    {1.0, 0.5}};
+    xfoil::InverseCpConversionContext context;
+    context.machNumber = 0.0;
+    QVERIFY(widget.setSelectedCpEditingBasis(
+                target, context, QStringLiteral("from Analysis"))
+                .isOk());
+    QVERIFY(!widget.isDirty());
+    QVERIFY(!widget.hasLocalCpDraft());
+
+    QPushButton* set = child<QPushButton>(
+        widget, "mixedInverseSetCpRegionButton");
+    QVERIFY(set != nullptr);
+    bool applied = false;
+    QTimer::singleShot(0, [&applied]() {
+      QWidget* modal = QApplication::activeModalWidget();
+      auto* dialog = dynamic_cast<InverseCpRegionDialog*>(modal);
+      if (dialog == nullptr) {
+        return;
+      }
+      dialog->startEdit()->setText(QStringLiteral("0.25"));
+      dialog->endEdit()->setText(QStringLiteral("0.55"));
+      dialog->applyButton()->click();
+      applied = true;
+    });
+    set->click();
+    QCoreApplication::processEvents();
+    QVERIFY(applied);
+    child<QPushButton>(widget, "mixedInverseApplyCpRegionButton")->click();
+    QCoreApplication::processEvents();
+    QVERIFY(widget.mixedInverseDirty());
+
+    QCustomPlot* plot = cpPlot(widget);
+    QVERIFY(plot != nullptr);
+    QCPGraph* appliedTarget = graphOf(plot, "inverseCpTargetUpperGraph");
+    QVERIFY(appliedTarget != nullptr);
+    bool found = false;
+    const auto data = appliedTarget->data();
+    for (int index = 0; index < appliedTarget->dataCount(); ++index) {
+      if (std::abs(data->at(index)->key - 0.5) < 0.03) {
+        QVERIFY(std::abs(data->at(index)->value - 2.0) < 0.05);
+        found = true;
+        break;
+      }
+    }
+    QVERIFY(found);
   }
 
   void numericRegionStartsDraftAndApplyCreatesSegment() {
@@ -412,9 +495,8 @@ class XFoilInverseDesignWidgetCpRegionTests : public QObject {
     QCoreApplication::processEvents();
     QVERIFY(fixed->dataCount() >= 2);
     QVERIFY(std::abs(fixed->data()->at(0)->key - before) > 1.0e-9);
-    QLabel* status = child<QLabel>(widget, "mixedInverseStatusLabel");
-    QVERIFY(status != nullptr);
-    QVERIFY(status->text().contains(QStringLiteral("boundary updated")));
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("mixedInverseStatusLabel")) == nullptr);
   }
 
   void cumulativeSecondRegionApplies() {
@@ -435,8 +517,22 @@ class XFoilInverseDesignWidgetCpRegionTests : public QObject {
     child<QPushButton>(widget, "mixedInverseSetCpRegionButton")->click();
     QCoreApplication::processEvents();
     QVERIFY(first);
+    auto* geometryView =
+        child<QWidget>(widget, "mixedInverseGeometryView");
+    QVERIFY(geometryView != nullptr);
+    auto* geometryPlot = geometryView->findChild<QCustomPlot*>(
+        QStringLiteral("geometryDesignPlot"));
+    QVERIFY(geometryPlot != nullptr);
+    auto* source = geometryPlot->findChild<QCPCurve*>(
+        QStringLiteral("sourceGeometryContour"));
+    QVERIFY(source != nullptr);
+    const int sourceCountBefore = source->dataCount();
+    const double sourceKeyBefore = source->data()->constBegin()->key;
     child<QPushButton>(widget, "mixedInverseApplyCpRegionButton")->click();
     QCoreApplication::processEvents();
+    QVERIFY(source->visible());
+    QCOMPARE(source->dataCount(), sourceCountBefore);
+    QCOMPARE(source->data()->constBegin()->key, sourceKeyBefore);
 
     bool second = false;
     QTimer::singleShot(0, [&second]() {
@@ -455,9 +551,8 @@ class XFoilInverseDesignWidgetCpRegionTests : public QObject {
     QVERIFY(second);
     child<QPushButton>(widget, "mixedInverseApplyCpRegionButton")->click();
     QCoreApplication::processEvents();
-    QLabel* status = child<QLabel>(widget, "mixedInverseStatusLabel");
-    QVERIFY(status != nullptr);
-    QVERIFY(status->text().contains(QStringLiteral("Cp region applied")));
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("mixedInverseStatusLabel")) == nullptr);
     QVERIFY(widget.mixedInverseDirty());
     QVERIFY(child<QPushButton>(
                 widget, "mixedInverseSelectCpRegionButton")->isVisible());
@@ -568,9 +663,8 @@ class XFoilInverseDesignWidgetCpRegionTests : public QObject {
                 widget, "mixedInverseEditCpRegionPointsButton")->isVisible());
     child<QPushButton>(widget, "mixedInverseApplyCpRegionButton")->click();
     QCoreApplication::processEvents();
-    QLabel* status = child<QLabel>(widget, "mixedInverseStatusLabel");
-    QVERIFY(status != nullptr);
-    QVERIFY(status->text().contains(QStringLiteral("Cp region applied")));
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("mixedInverseStatusLabel")) == nullptr);
     QVERIFY(widget.mixedInverseDirty());
   }
 };

@@ -41,6 +41,7 @@
 #include <span>
 #include <vector>
 
+#include "xfoil/AnalysisData.h"
 #include "xfoil/Export.h"
 #include "xfoil/InverseDesignData.h"
 #include "xfoil/Result.h"
@@ -70,6 +71,17 @@ struct InverseCpTarget {
   std::vector<InverseCpPoint> upper;
   std::vector<InverseCpPoint> lower;
 };
+
+// Pure conversion of an owning Analysis surface distribution (TE-upper ->
+// LE -> TE-lower contour order) to an owning upper/lower Cp target with
+// ascending x/c on both sides. The leading-edge x/c is canonicalized to 0;
+// Cp values are otherwise copied unchanged; no Mach conversion, stagnation
+// correction, workspace application, GUI or file state is involved. The
+// upper and lower TE points remain explicit; no interpolation or other point
+// creation is performed.
+[[nodiscard]]
+XFOIL_API Result<InverseCpTarget> inverseCpTargetFromSurfaceDistribution(
+    const SurfaceDistribution& distribution);
 
 // One selected upper or lower x/c region of a Cp target. Exactly one side;
 // both endpoints are finite and in [0,1]. The caller may give the endpoints
@@ -117,6 +129,16 @@ struct InverseCpStagnationAnchor {
   InverseCpSide side{InverseCpSide::upper};
   double stagnationPressureCoefficient{};
 };
+
+// Returns an owning copy of target with the stagnation anchor inserted or
+// replaced on the anchor side and the anchor-side leading-edge point set to
+// the anchor stagnation Cp. All other Cp values are unchanged. Used to make a
+// panel-based external Cp distribution compatible with the inverse sampling
+// stagnation station; no workspace, GUI, file or Mach conversion is involved.
+[[nodiscard]]
+XFOIL_API Result<InverseCpTarget> inverseCpTargetWithStagnationAnchor(
+    const InverseCpTarget& target,
+    const InverseCpStagnationAnchor& anchor);
 
 // Canonical SPLINE/SPLIND point boundary (Fortran NMAX = 2500). A Cp target
 // side with at most this many points is interpolated with the neutral

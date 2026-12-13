@@ -37,6 +37,7 @@
 #include <QCoreApplication>
 #include <QFrame>
 #include <QGuiApplication>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
@@ -50,6 +51,9 @@
 #include "xfoil/geometry/AirfoilGeometry.h"
 #include "xfoil/gui/XFoilInverseDesignWidget.h"
 #include "plots/GeometryDesignPlotView.h"
+#include "qcustomplot.h"
+#include "plots/InverseCpPlotView.h"
+#include "plots/InversePlotView.h"
 
 namespace {
 
@@ -164,6 +168,25 @@ class XFoilInverseDesignWidgetTests : public QObject {
     QVERIFY(resultHint != nullptr);
     QVERIFY(!resultHint->isHidden());
     QCOMPARE(resultHint->text(), QStringLiteral("No inverse result"));
+
+    const auto* fullCp = dynamic_cast<const xfoil::gui::InverseCpPlotView*>(
+        widget.findChild<QWidget*>(QStringLiteral("fullInverseCpView")));
+    const auto* mixedCp = dynamic_cast<const xfoil::gui::InverseCpPlotView*>(
+        widget.findChild<QWidget*>(QStringLiteral("mixedInverseCpView")));
+    QVERIFY(fullCp != nullptr);
+    QVERIFY(mixedCp != nullptr);
+    QCOMPARE(fullCp->yRangeLower(), mixedCp->yRangeLower());
+    QCOMPARE(fullCp->yRangeUpper(), mixedCp->yRangeUpper());
+    const auto* fullQ = dynamic_cast<const xfoil::gui::InversePlotView*>(
+        widget.findChild<QWidget*>(
+            QStringLiteral("fullInverseDistributionView")));
+    const auto* mixedQ = dynamic_cast<const xfoil::gui::InversePlotView*>(
+        widget.findChild<QWidget*>(
+            QStringLiteral("mixedInverseDistributionView")));
+    QVERIFY(fullQ != nullptr);
+    QVERIFY(mixedQ != nullptr);
+    QCOMPARE(fullQ->yRangeLower(), mixedQ->yRangeLower());
+    QCOMPARE(fullQ->yRangeUpper(), mixedQ->yRangeUpper());
   }
 
   void applySetupIsAtomic() {
@@ -256,6 +279,32 @@ class XFoilInverseDesignWidgetTests : public QObject {
     QCoreApplication::processEvents();
     QCOMPARE(geometry->scaleMode(),
              xfoil::gui::GeometryDesignPlotView::ScaleMode::proportional);
+
+    widget.resize(1280, 792);
+    widget.show();
+    QCoreApplication::processEvents();
+    auto* mixedScaleMode = widget.findChild<QComboBox*>(
+        QStringLiteral("mixedInverseScaleModeCombo"));
+    auto* mixedGeometry = dynamic_cast<xfoil::gui::GeometryDesignPlotView*>(
+        widget.findChild<QWidget*>(
+            QStringLiteral("mixedInverseGeometryView")));
+    QVERIFY(mixedScaleMode != nullptr);
+    QVERIFY(mixedGeometry != nullptr);
+    mixedScaleMode->setCurrentIndex(1);
+    QCoreApplication::processEvents();
+    QCOMPARE(mixedGeometry->scaleMode(),
+             xfoil::gui::GeometryDesignPlotView::ScaleMode::maximizeY);
+    const double mixedSpan = mixedGeometry->yRangeUpper() -
+                             mixedGeometry->yRangeLower();
+    widget.setCurrentMode(InverseDesignMode::mixedInverse);
+    QCoreApplication::processEvents();
+    widget.setCurrentMode(InverseDesignMode::fullInverse);
+    QCoreApplication::processEvents();
+    QCOMPARE(mixedScaleMode->currentIndex(), 1);
+    QCOMPARE(mixedGeometry->scaleMode(),
+             xfoil::gui::GeometryDesignPlotView::ScaleMode::maximizeY);
+    QCOMPARE(mixedGeometry->yRangeUpper() - mixedGeometry->yRangeLower(),
+             mixedSpan);
   }
 
   void resetActiveModeOnlyOnCleanStateIsNoOp() {
@@ -293,7 +342,7 @@ class XFoilInverseDesignWidgetTests : public QObject {
   void layoutKeepsWorkspaceCompactAndSplitsResult() {
     XFoilInverseDesignWidget widget;
     QVERIFY(widget.applySetup(setupFor(makeNaca(2412))).isOk());
-    widget.resize(900, 700);
+    widget.resize(1280, 792);
     widget.show();
     QCoreApplication::processEvents();
 
@@ -302,6 +351,62 @@ class XFoilInverseDesignWidgetTests : public QObject {
     QVERIFY(tabs != nullptr);
     QWidget* page = tabs->widget(0);
     QVERIFY(page != nullptr);
+    const auto* visibleFullCp =
+        dynamic_cast<const xfoil::gui::InverseCpPlotView*>(
+            page->findChild<QWidget*>(
+                QStringLiteral("fullInverseCpView")));
+    const auto* visibleMixedCp =
+        dynamic_cast<const xfoil::gui::InverseCpPlotView*>(
+            tabs->widget(1)->findChild<QWidget*>(
+                QStringLiteral("mixedInverseCpView")));
+    QVERIFY(visibleFullCp != nullptr);
+    QVERIFY(visibleMixedCp != nullptr);
+    QCOMPARE(visibleFullCp->yRangeLower(), visibleMixedCp->yRangeLower());
+    QCOMPARE(visibleFullCp->yRangeUpper(), visibleMixedCp->yRangeUpper());
+    const auto* visibleFullQ =
+        dynamic_cast<const xfoil::gui::InversePlotView*>(
+            page->findChild<QWidget*>(
+                QStringLiteral("fullInverseDistributionView")));
+    const auto* visibleMixedQ =
+        dynamic_cast<const xfoil::gui::InversePlotView*>(
+            tabs->widget(1)->findChild<QWidget*>(
+                QStringLiteral("mixedInverseDistributionView")));
+    QVERIFY(visibleFullQ != nullptr);
+    QVERIFY(visibleMixedQ != nullptr);
+    QCOMPARE(visibleFullQ->yRangeLower(), visibleMixedQ->yRangeLower());
+    QCOMPARE(visibleFullQ->yRangeUpper(), visibleMixedQ->yRangeUpper());
+    const auto* visibleFullGeometry =
+        dynamic_cast<const xfoil::gui::GeometryDesignPlotView*>(
+            page->findChild<QWidget*>(
+                QStringLiteral("fullInverseGeometryView")));
+    const auto* visibleMixedGeometry =
+        dynamic_cast<const xfoil::gui::GeometryDesignPlotView*>(
+            tabs->widget(1)->findChild<QWidget*>(
+                QStringLiteral("mixedInverseGeometryView")));
+    QVERIFY(visibleFullGeometry != nullptr);
+    QVERIFY(visibleMixedGeometry != nullptr);
+    QCOMPARE(visibleFullGeometry->xRangeLower(),
+             visibleMixedGeometry->xRangeLower());
+    QCOMPARE(visibleFullGeometry->xRangeUpper(),
+             visibleMixedGeometry->xRangeUpper());
+    QCOMPARE(visibleFullGeometry->yRangeLower(),
+             visibleMixedGeometry->yRangeLower());
+    QCOMPARE(visibleFullGeometry->yRangeUpper(),
+             visibleMixedGeometry->yRangeUpper());
+    auto* fullGeometryPlot = visibleFullGeometry->findChild<QCustomPlot*>(
+        QStringLiteral("geometryDesignPlot"));
+    QVERIFY(fullGeometryPlot != nullptr);
+    const QRect axisRect = fullGeometryPlot->axisRect()->rect();
+    QVERIFY(axisRect.width() > 0);
+    QVERIFY(axisRect.height() > 0);
+    const double pixelAspect = static_cast<double>(axisRect.width()) /
+                               static_cast<double>(axisRect.height());
+    const double dataAspect =
+        (visibleFullGeometry->xRangeUpper() -
+         visibleFullGeometry->xRangeLower()) /
+        (visibleFullGeometry->yRangeUpper() -
+         visibleFullGeometry->yRangeLower());
+    QVERIFY(std::abs(dataAspect - pixelAspect) < 0.02);
 
     QFrame* bar = page->findChild<QFrame*>(
         QStringLiteral("fullInverseWorkspaceBar"));
@@ -315,8 +420,33 @@ class XFoilInverseDesignWidgetTests : public QObject {
     QCOMPARE(resultSizes.size(), 2);
     const double resultRatio = static_cast<double>(resultSizes.at(0)) /
                                (resultSizes.at(0) + resultSizes.at(1));
-    QVERIFY(resultRatio > 0.45);
-    QVERIFY(resultRatio < 0.65);
+    QVERIFY(resultRatio > 0.35);
+    QVERIFY(resultRatio < 0.45);
+
+    widget.setCurrentMode(InverseDesignMode::mixedInverse);
+    QCoreApplication::processEvents();
+    QWidget* mixedPage = tabs->widget(1);
+    QVERIFY(mixedPage != nullptr);
+    auto* mixedResult = mixedPage->findChild<QSplitter*>(
+        QStringLiteral("mixedInverseResultSplitter"));
+    QVERIFY(mixedResult != nullptr);
+    const QList<int> mixedSizes = mixedResult->sizes();
+    QCOMPARE(mixedSizes.size(), 2);
+    const double mixedRatio =
+        static_cast<double>(mixedSizes.at(0)) /
+        (mixedSizes.at(0) + mixedSizes.at(1));
+    QVERIFY(mixedRatio > 0.35);
+    QVERIFY(mixedRatio < 0.45);
+    widget.setCurrentMode(InverseDesignMode::fullInverse);
+    QCoreApplication::processEvents();
+
+    auto* fullOperations = page->findChild<QSplitter*>(
+        QStringLiteral("fullInverseOperationsPlotSplitter"));
+    auto* mixedOperations = mixedPage->findChild<QSplitter*>(
+        QStringLiteral("mixedInverseOperationsPlotSplitter"));
+    QVERIFY(fullOperations != nullptr);
+    QVERIFY(mixedOperations != nullptr);
+    QCOMPARE(fullOperations->sizes(), mixedOperations->sizes());
 
     QSplitter* cpSplitter = page->findChild<QSplitter*>(
         QStringLiteral("fullInverseCpDesignSplitter"));
@@ -332,9 +462,10 @@ class XFoilInverseDesignWidgetTests : public QObject {
         QStringLiteral("fullInverseResultTabs"));
     QVERIFY(resultTabs != nullptr);
     QCOMPARE(resultTabs->tabText(0), QStringLiteral("Cp Design"));
-    QCOMPARE(resultTabs->tabText(1), QStringLiteral("Expert Q"));
+    QCOMPARE(resultTabs->tabText(1), QStringLiteral("Expert"));
     QCOMPARE(resultTabs->currentIndex(), 0);
     resultTabs->setCurrentIndex(1);
+    QCoreApplication::processEvents();
     QCoreApplication::processEvents();
 
     QSplitter* distributions = page->findChild<QSplitter*>(
@@ -347,6 +478,86 @@ class XFoilInverseDesignWidgetTests : public QObject {
         (distributionSizes.at(0) + distributionSizes.at(1));
     QVERIFY(distributionRatio > 0.5);
     QVERIFY(distributionRatio < 0.7);
+  }
+
+  void executePanelMovesToLeftTopInCpMode() {
+    XFoilInverseDesignWidget widget;
+    QVERIFY(widget.applySetup(setupFor(makeNaca(2412))).isOk());
+    widget.resize(1280, 792);
+    widget.show();
+    QCoreApplication::processEvents();
+
+    auto* modeTabs =
+        widget.findChild<QTabWidget*>(QStringLiteral("inverseModeTabs"));
+    QVERIFY(modeTabs != nullptr);
+    auto* page = modeTabs->widget(0);
+    auto* panel = page->findChild<QFrame*>(
+        QStringLiteral("fullInverseExecutePanel"));
+    QVERIFY(panel != nullptr);
+    auto* grid = qobject_cast<QGridLayout*>(
+        panel->parentWidget()->layout());
+    QVERIFY(grid != nullptr);
+    const auto expectPosition =
+        [grid, panel](int row, int column, int rowSpan, int columnSpan) {
+          const int index = grid->indexOf(panel);
+          QVERIFY(index >= 0);
+          int actualRow = -1;
+          int actualColumn = -1;
+          int actualRowSpan = -1;
+          int actualColumnSpan = -1;
+          grid->getItemPosition(index, &actualRow, &actualColumn,
+                                &actualRowSpan, &actualColumnSpan);
+          QCOMPARE(actualRow, row);
+          QCOMPARE(actualColumn, column);
+          QCOMPARE(actualRowSpan, rowSpan);
+          QCOMPARE(actualColumnSpan, columnSpan);
+        };
+    auto* spacer = page->findChild<QWidget*>(
+        QStringLiteral("fullInverseExecuteSpacer"));
+    QVERIFY(spacer != nullptr);
+    expectPosition(0, 0, 1, 1);
+    QVERIFY(spacer->isVisible());
+    QVERIFY(panel->width() <= page->width() / 2 + 2);
+
+    auto* resultTabs = page->findChild<QTabWidget*>(
+        QStringLiteral("fullInverseResultTabs"));
+    QVERIFY(resultTabs != nullptr);
+    resultTabs->setCurrentIndex(1);
+    QCoreApplication::processEvents();
+    expectPosition(1, 1, 1, 1);
+    QVERIFY(spacer->isHidden());
+    resultTabs->setCurrentIndex(0);
+    QCoreApplication::processEvents();
+    expectPosition(0, 0, 1, 1);
+    QVERIFY(spacer->isVisible());
+
+    modeTabs->setCurrentIndex(1);
+    QCoreApplication::processEvents();
+    auto* mixedPage = modeTabs->widget(1);
+    QVERIFY(mixedPage != nullptr);
+    auto* mixedPanel = mixedPage->findChild<QFrame*>(
+        QStringLiteral("mixedInverseExecutePanel"));
+    QVERIFY(mixedPanel != nullptr);
+    auto* mixedGrid = qobject_cast<QGridLayout*>(
+        mixedPanel->parentWidget()->layout());
+    QVERIFY(mixedGrid != nullptr);
+    auto* mixedSpacer = mixedPage->findChild<QWidget*>(
+        QStringLiteral("mixedInverseExecuteSpacer"));
+    QVERIFY(mixedSpacer != nullptr);
+    const int mixedIndex = mixedGrid->indexOf(mixedPanel);
+    QVERIFY(mixedIndex >= 0);
+    int mixedRow = -1;
+    int mixedColumn = -1;
+    int mixedRowSpan = -1;
+    int mixedColumnSpan = -1;
+    mixedGrid->getItemPosition(mixedIndex, &mixedRow, &mixedColumn,
+                               &mixedRowSpan, &mixedColumnSpan);
+    QCOMPARE(mixedRow, 0);
+    QCOMPARE(mixedColumn, 0);
+    QCOMPARE(mixedRowSpan, 1);
+    QCOMPARE(mixedColumnSpan, 1);
+    QVERIFY(mixedSpacer->isVisible());
+    QVERIFY(mixedPanel->width() <= mixedPage->width() / 2 + 2);
   }
 };
 

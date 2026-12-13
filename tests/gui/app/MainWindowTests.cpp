@@ -30,6 +30,8 @@
 #include <QApplication>
 #include <QByteArray>
 #include <QColor>
+#include <QComboBox>
+#include <QDialogButtonBox>
 #include <QDialog>
 #include <QDir>
 #include <QFile>
@@ -37,6 +39,7 @@
 #include <QIcon>
 #include <QImage>
 #include <QLabel>
+#include <QList>
 #include <QListWidget>
 #include <QPushButton>
 #include <QRadioButton>
@@ -54,23 +57,29 @@
 #include <QtTest/QTest>
 
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include "app/AppIcon.h"
 #include "app/MainWindow.h"
 #include "app/ProductInfo.h"
 #include "qcustomplot.h"
+#include "xfoil/AnalysisData.h"
 #include "xfoil/gui/XFoilAnalysisWidget.h"
 #include "xfoil/gui/XFoilCamberDesignWidget.h"
 #include "xfoil/gui/XFoilGeometryDesignWidget.h"
+#include "xfoil/gui/XFoilInverseDesignWidget.h"
 #include "xfoil/geometry/AirfoilGeometry.h"
 #include "xfoil/PolarData.h"
 
 namespace {
 
+
+
 using xfoil::gui::XFoilAnalysisWidget;
 using xfoil::gui::XFoilCamberDesignWidget;
 using xfoil::gui::XFoilGeometryDesignWidget;
+using xfoil::gui::XFoilInverseDesignWidget;
 using xfoil::gui::app::MainWindow;
 using xfoil::geometry::AirfoilGeometry;
 
@@ -123,9 +132,20 @@ struct Harness {
   QString infoTitle;
   QString infoText;
   QString lastSuggested;
+  QString askTextAnswer{QStringLiteral("name")};
+  std::optional<std::pair<double, double>> askInverseSetupAnswer{
+      std::make_pair(4.0, 0.2)};
+  QString inverseSetupAlphaInitial;
+  QString inverseSetupMachInitial;
+  int inverseSetupCalls{};
   int chooseCalls{};
   int confirmCalls{};
   bool confirmAnswer{false};
+  QStringList confirmNames;
+  QList<bool> confirmAnswers;
+  MainWindow::ViscousCpTransferChoice viscousChoice{
+      MainWindow::ViscousCpTransferChoice::currentQspec};
+  QStringList viscousDialogNames;
 
   MainWindow::Dependencies dependencies() {
     MainWindow::Dependencies dependencies;
@@ -147,15 +167,38 @@ struct Harness {
       return savePath;
     };
     dependencies.askText =
-        [](const QString&, const QString&, const QString&)
-        -> std::optional<QString> { return QStringLiteral("name"); };
+        [this](const QString&, const QString&, const QString&)
+        -> std::optional<QString> { return askTextAnswer; };
     dependencies.askInt =
         [](const QString&, const QString&, int, int, int)
         -> std::optional<int> { return 1; };
+    dependencies.askInverseSetup =
+        [this](const QString&, const QString& alphaInitial,
+               const QString& machInitial)
+        -> std::optional<std::pair<double, double>> {
+      ++inverseSetupCalls;
+      inverseSetupAlphaInitial = alphaInitial;
+      inverseSetupMachInitial = machInitial;
+      return askInverseSetupAnswer;
+    };
     dependencies.confirm = [this](const QString&, const QString&) {
       ++confirmCalls;
       return confirmAnswer;
     };
+    dependencies.chooseViscousCpTransfer =
+        [this](const QString&, const QString&, const QString& objectName) {
+          viscousDialogNames.append(objectName);
+          return viscousChoice;
+        };
+    dependencies.confirmNamed =
+        [this](const QString&, const QString&, const QString& objectName) {
+          ++confirmCalls;
+          confirmNames.append(objectName);
+          if (!confirmAnswers.isEmpty()) {
+            return confirmAnswers.takeFirst();
+          }
+          return confirmAnswer;
+        };
     dependencies.showError = [this](const QString& title,
                                     const QString& text) {
       errors.append(title + QStringLiteral(": ") + text);
@@ -170,6 +213,43 @@ struct Harness {
   }
 
   QString settingsFile;
+};
+
+// Records the observable layout state at the first paint event of a widget,
+// which is the frame the user actually sees first.
+class FirstPaintRecorder : public QObject {
+ public:
+  explicit FirstPaintRecorder(QWidget* watched) : watched_(watched) {}
+
+  QSplitter* splitter{nullptr};
+  QWidget* transferBar{nullptr};
+  bool painted{false};
+  int watchedWidth{-1};
+  int watchedHeight{-1};
+  QList<int> resultSizes;
+  int barWidth{-1};
+  bool barVisible{false};
+
+ protected:
+  bool eventFilter(QObject* eventTarget, QEvent* event) override {
+    if (eventTarget == watched_ && event->type() == QEvent::Paint &&
+        !painted) {
+      painted = true;
+      watchedWidth = watched_->width();
+      watchedHeight = watched_->height();
+      if (splitter != nullptr) {
+        resultSizes = splitter->sizes();
+      }
+      if (transferBar != nullptr) {
+        barWidth = transferBar->width();
+        barVisible = transferBar->isVisible();
+      }
+    }
+    return false;
+  }
+
+ private:
+  QWidget* watched_{};
 };
 
 bool writeText(const QString& path, const char* text) {
@@ -202,6 +282,16 @@ QString writeDiamond(const QTemporaryDir& directory, const char* name) {
   return path;
 }
 
+void configurePoint(XFoilAnalysisWidget& widget) {
+  QVERIFY(widget.setNaca("2412").isOk());
+  QVERIFY(widget.generatePanel(xfoil::PanelingOptions{}).isOk());
+  widget.setTarget(xfoil::AlphaTarget{xfoil::Degrees{2.0}});
+  widget.analyzeAction()->trigger();
+  QTRY_VERIFY_WITH_TIMEOUT(!widget.isRunning(), 30000);
+  QTRY_VERIFY_WITH_TIMEOUT(widget.currentOperatingPoint().has_value(),
+                           30000);
+}
+
 void configureLongRun(XFoilAnalysisWidget& widget) {
   QVERIFY(widget.setNaca("0012").isOk());
   xfoil::PanelingOptions paneling;
@@ -210,6 +300,39 @@ void configureLongRun(XFoilAnalysisWidget& widget) {
   widget.setSequence(
       xfoil::AlphaSequence{xfoil::Degrees{0.0}, xfoil::Degrees{40.0},
                            xfoil::Degrees{0.1}});
+}
+
+// Accepts the modal Analysis operating-point picker at the given index.
+// Runs on the nested event loop started by QDialog::exec().
+void acceptOperatingPointPicker(int index, int* observed = nullptr) {
+  QTimer::singleShot(0, [index, observed]() {
+    QWidget* modal = QApplication::activeModalWidget();
+    auto* combo = modal == nullptr
+                      ? nullptr
+                      : modal->findChild<QComboBox*>(
+                            QStringLiteral("inverseCpOperatingPointCombo"));
+    auto* buttons = modal == nullptr
+                        ? nullptr
+                        : modal->findChild<QDialogButtonBox*>();
+    if (observed != nullptr) {
+      *observed = combo == nullptr ? -1 : combo->currentIndex();
+    }
+    if (combo != nullptr) {
+      combo->setCurrentIndex(index);
+    }
+    if (buttons != nullptr) {
+      if (QPushButton* ok = buttons->button(QDialogButtonBox::Ok)) {
+        ok->click();
+      }
+    }
+  });
+}
+
+XFoilInverseDesignWidget* inverseDesignWidget(MainWindow& window) {
+  QTabWidget* tabs = workflowTabs(window);
+  return tabs == nullptr ? nullptr
+                         : qobject_cast<XFoilInverseDesignWidget*>(
+                               tabs->widget(3));
 }
 
 }  // namespace
@@ -228,30 +351,37 @@ class MainWindowTests : public QObject {
     auto* tabs = workflowTabs(window);
     QVERIFY(tabs != nullptr);
     QCOMPARE(tabs->objectName(), QStringLiteral("workflowTabs"));
-    QCOMPARE(tabs->count(), 3);
+    QCOMPARE(tabs->count(), 4);
     QCOMPARE(tabs->currentIndex(), 0);
     QCOMPARE(tabs->tabText(0), QStringLiteral("Analysis"));
     QCOMPARE(tabs->tabText(1), QStringLiteral("Geometry Design"));
     QCOMPARE(tabs->tabText(2), QStringLiteral("Camber Design"));
+    QCOMPARE(tabs->tabText(3), QStringLiteral("Inverse Design"));
     QVERIFY(tabs->isTabVisible(0));
     QVERIFY(tabs->isTabVisible(1));
     QVERIFY(tabs->isTabVisible(2));
+    QVERIFY(tabs->isTabVisible(3));
     QVERIFY(!tabs->tabsClosable());
     auto* widget = analysisWidget(window);
     auto* design = geometryDesignWidget(window);
     auto* camber = camberDesignWidget(window);
+    auto* inverse = inverseDesignWidget(window);
     QVERIFY(widget != nullptr);
     QVERIFY(design != nullptr);
     QVERIFY(camber != nullptr);
+    QVERIFY(inverse != nullptr);
     QCOMPARE(tabs->widget(0), widget);
     QCOMPARE(tabs->widget(1), design);
     QCOMPARE(tabs->widget(2), camber);
+    QCOMPARE(tabs->widget(3), inverse);
     QVERIFY(tabs->isAncestorOf(widget));
     QVERIFY(tabs->isAncestorOf(design));
     QVERIFY(tabs->isAncestorOf(camber));
+    QVERIFY(tabs->isAncestorOf(inverse));
     QCOMPARE(window.findChildren<XFoilAnalysisWidget*>().size(), 1);
     QCOMPARE(window.findChildren<XFoilGeometryDesignWidget*>().size(), 1);
     QCOMPARE(window.findChildren<XFoilCamberDesignWidget*>().size(), 1);
+    QCOMPARE(window.findChildren<XFoilInverseDesignWidget*>().size(), 1);
     const QIcon productIcon = xfoil::gui::app::applicationIcon();
     QVERIFY(!productIcon.isNull());
     QVERIFY(!window.windowIcon().isNull());
@@ -329,9 +459,9 @@ class MainWindowTests : public QObject {
     QVERIFY(window.findChild<QMenu*>("analysisMenu") == nullptr);
     QVERIFY(window.findChild<QMenu*>("helpMenu") != nullptr);
     QVERIFY(window.findChild<QToolBar*>("mainToolBar") == nullptr);
-    QCOMPARE(window.minimumSize(), QSize(1280, 720));
+    QCOMPARE(window.minimumSize(), QSize(1280, 792));
     QVERIFY(window.size().width() >= 1280);
-    QVERIFY(window.size().height() >= 720);
+    QVERIFY(window.size().height() >= 792);
 
     QVERIFY(!window.findChild<QAction*>("saveAirfoilAction")->isEnabled());
     QVERIFY(!window.findChild<QAction*>("exportDxfAction")->isEnabled());
@@ -352,6 +482,143 @@ class MainWindowTests : public QObject {
     QVERIFY(window.close());
   }
 
+  void transferButtonsLiveInPageHeaderFrames() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Harness harness;
+    harness.settingsFile = directory.filePath(QStringLiteral("settings.ini"));
+    MainWindow window(harness.dependencies());
+    window.show();
+    QCoreApplication::processEvents();
+    auto* tabs = workflowTabs(window);
+    auto* analysis = analysisWidget(window);
+    auto* geometry = geometryDesignWidget(window);
+    auto* camber = camberDesignWidget(window);
+    auto* inverse = inverseDesignWidget(window);
+    auto* bar = window.findChild<QWidget*>(QStringLiteral("transferBar"));
+    QVERIFY(tabs != nullptr);
+    QVERIFY(analysis != nullptr);
+    QVERIFY(geometry != nullptr);
+    QVERIFY(camber != nullptr);
+    QVERIFY(inverse != nullptr);
+    QVERIFY(bar != nullptr);
+
+    const auto expectHost = [&](QWidget* page, const QString& hostName) {
+      auto* host = page->findChild<QWidget*>(hostName);
+      QVERIFY2(host != nullptr, qPrintable(hostName));
+      QCOMPARE(bar->parentWidget(), host);
+    };
+
+    tabs->setCurrentWidget(analysis);
+    QCoreApplication::processEvents();
+    expectHost(analysis, QStringLiteral("analysisTransferHost"));
+    tabs->setCurrentWidget(geometry);
+    QCoreApplication::processEvents();
+    expectHost(geometry, QStringLiteral("geometryTransferHost"));
+    tabs->setCurrentWidget(camber);
+    QCoreApplication::processEvents();
+    expectHost(camber, QStringLiteral("camberTransferHost"));
+    tabs->setCurrentWidget(inverse);
+    QCoreApplication::processEvents();
+    expectHost(inverse, QStringLiteral("fullInverseTransferHost"));
+    for (const QString& headerName :
+         {QStringLiteral("analysisWorkspaceHeader"),
+          QStringLiteral("airfoilNameTitle"),
+          QStringLiteral("camberHeader"),
+          QStringLiteral("fullInverseWorkspaceBar")}) {
+      auto* header = window.findChild<QWidget*>(headerName);
+      QVERIFY2(header != nullptr, qPrintable(headerName));
+      QCOMPARE(header->minimumHeight(), 36);
+      QCOMPARE(header->maximumHeight(), 36);
+    }
+    inverse->setCurrentMode(xfoil::gui::InverseDesignMode::mixedInverse);
+    QCoreApplication::processEvents();
+    expectHost(inverse, QStringLiteral("mixedInverseTransferHost"));
+    QVERIFY(window.close());
+  }
+
+  void firstTransferToSelectedRegionLaysOutBeforeFirstPaint() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Harness harness;
+    harness.settingsFile = directory.filePath(QStringLiteral("settings.ini"));
+    MainWindow window(harness.dependencies());
+    window.show();
+    QCoreApplication::processEvents();
+    auto* analysis = analysisWidget(window);
+    auto* inverse = inverseDesignWidget(window);
+    auto* tabs = workflowTabs(window);
+    QVERIFY(analysis != nullptr);
+    QVERIFY(inverse != nullptr);
+    QVERIFY(tabs != nullptr);
+    xfoil::AnalysisConfig configuration = analysis->configuration();
+    configuration.machNumber = 0.3;
+    configuration.viscous = false;
+    QVERIFY(analysis->setConfiguration(configuration).isOk());
+    configurePoint(*analysis);
+
+    QTest::mouseClick(
+        window.findChild<QPushButton*>(
+            QStringLiteral("editInInverseDesignButton")),
+        Qt::LeftButton);
+    QCOMPARE(tabs->currentWidget(), inverse);
+    QVERIFY(inverse->hasGeometry());
+    QCoreApplication::processEvents();
+
+    auto* modes = inverse->findChild<QTabWidget*>(
+        QStringLiteral("inverseModeTabs"));
+    QVERIFY(modes != nullptr);
+    QCOMPARE(modes->currentIndex(), 0);
+    auto* mixedResult = inverse->findChild<QSplitter*>(
+        QStringLiteral("mixedInverseResultSplitter"));
+    auto* mixedGeometry = inverse->findChild<QWidget*>(
+        QStringLiteral("mixedInverseGeometryView"));
+    auto* mixedTransferHost = inverse->findChild<QWidget*>(
+        QStringLiteral("mixedInverseTransferHost"));
+    auto* bar = window.findChild<QWidget*>(QStringLiteral("transferBar"));
+    QVERIFY(mixedResult != nullptr);
+    QVERIFY(mixedGeometry != nullptr);
+    QVERIFY(mixedTransferHost != nullptr);
+    QVERIFY(bar != nullptr);
+
+    FirstPaintRecorder recorder(mixedGeometry);
+    recorder.splitter = mixedResult;
+    recorder.transferBar = bar;
+    mixedGeometry->installEventFilter(&recorder);
+
+    modes->setCurrentIndex(1);
+    // The newly shown Selected cp-Region page must be laid out synchronously
+    // with the mode switch, not one event loop pass later: the first frame
+    // after the switch already shows the result split and the transferred
+    // header buttons.
+    const QList<int> sizes = mixedResult->sizes();
+    QCOMPARE(sizes.size(), 2);
+    const double ratio = static_cast<double>(sizes.at(0)) /
+                         static_cast<double>(sizes.at(0) + sizes.at(1));
+    QVERIFY2(ratio > 0.35 && ratio < 0.45, qPrintable(QString::number(ratio)));
+    QVERIFY(mixedGeometry->width() > inverse->width() / 3);
+    QVERIFY(mixedGeometry->height() > 0);
+    QCOMPARE(bar->parentWidget(), mixedTransferHost);
+    QVERIFY(mixedTransferHost->width() > 0);
+
+    QCoreApplication::processEvents();
+    QVERIFY(recorder.painted);
+    const double paintedRatio =
+        recorder.resultSizes.size() == 2
+            ? static_cast<double>(recorder.resultSizes.at(0)) /
+                  static_cast<double>(recorder.resultSizes.at(0) +
+                                      recorder.resultSizes.at(1))
+            : -1.0;
+    QVERIFY2(paintedRatio > 0.35 && paintedRatio < 0.45,
+             qPrintable(QString::number(paintedRatio)));
+    QVERIFY2(recorder.watchedWidth > inverse->width() / 3,
+             qPrintable(QString::number(recorder.watchedWidth)));
+    QVERIFY2(recorder.barVisible && recorder.barWidth > 100,
+             qPrintable(QString::number(recorder.barWidth)));
+    QCOMPARE(mixedResult->sizes(), recorder.resultSizes);
+    QVERIFY(window.close());
+  }
+
   void workflowTabsOwnAnalysisAndGeometryDesignPages() {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
@@ -365,23 +632,28 @@ class MainWindowTests : public QObject {
       auto* widget = analysisWidget(window);
       auto* design = geometryDesignWidget(window);
       auto* camber = camberDesignWidget(window);
+      auto* inverse = inverseDesignWidget(window);
       QVERIFY(tabs != nullptr);
       QVERIFY(widget != nullptr);
       QVERIFY(design != nullptr);
       QVERIFY(camber != nullptr);
+      QVERIFY(inverse != nullptr);
       QCOMPARE(tabs->parentWidget(), &window);
       QCOMPARE(tabs->widget(0), widget);
       QCOMPARE(tabs->widget(1), design);
       QCOMPARE(tabs->widget(2), camber);
+      QCOMPARE(tabs->widget(3), inverse);
       QVERIFY(tabs->isAncestorOf(widget));
       QVERIFY(tabs->isAncestorOf(design));
       QVERIFY(tabs->isAncestorOf(camber));
-      QCOMPARE(tabs->count(), 3);
+      QVERIFY(tabs->isAncestorOf(inverse));
+      QCOMPARE(tabs->count(), 4);
       QCOMPARE(tabs->currentWidget(), widget);
       QCOMPARE(window.findChildren<XFoilAnalysisWidget*>().size(), 1);
       QCOMPARE(window.findChildren<XFoilGeometryDesignWidget*>().size(), 1);
       QCOMPARE(window.findChildren<XFoilCamberDesignWidget*>().size(), 1);
-      QCOMPARE(window.minimumSize(), QSize(1280, 720));
+      QCOMPARE(window.findChildren<XFoilInverseDesignWidget*>().size(), 1);
+      QCOMPARE(window.minimumSize(), QSize(1280, 792));
       QCOMPARE(widget->minimumSize(), QSize(960, 620));
       QCOMPARE(design->minimumSize(), QSize(960, 620));
       QCOMPARE(camber->minimumSize(), QSize(960, 620));
@@ -604,6 +876,744 @@ class MainWindowTests : public QObject {
     QVERIFY(window.close());
   }
 
+  void geometryDesignToInverseAndResultBackToAnalysis() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Harness harness;
+    harness.settingsFile = directory.filePath(QStringLiteral("settings.ini"));
+    MainWindow window(harness.dependencies());
+    window.show();
+    QCoreApplication::processEvents();
+    auto* analysis = analysisWidget(window);
+    auto* design = geometryDesignWidget(window);
+    auto* inverse = inverseDesignWidget(window);
+    auto* tabs = workflowTabs(window);
+    QVERIFY(analysis != nullptr);
+    QVERIFY(design != nullptr);
+    QVERIFY(inverse != nullptr);
+    QVERIFY(tabs != nullptr);
+    QCOMPARE(tabs->count(), 4);
+    QCOMPARE(tabs->currentWidget(), analysis);
+
+    QVERIFY(design->setGeometry(ellipticalGeometry("Inverse source", 120))
+                .isOk());
+    tabs->setCurrentWidget(design);
+    QCoreApplication::processEvents();
+    auto* editInverse = window.findChild<QPushButton*>(
+        QStringLiteral("editInInverseDesignButton"));
+    QVERIFY(editInverse != nullptr);
+    QVERIFY(editInverse->isVisible());
+    QVERIFY(editInverse->isEnabled());
+    QTest::mouseClick(editInverse, Qt::LeftButton);
+    QCOMPARE(tabs->currentWidget(), inverse);
+    QVERIFY(inverse->hasGeometry());
+    QVERIFY(!inverse->isDirty());
+    QVERIFY(!inverse->activeModeHasResult());
+    QCOMPARE(harness.inverseSetupCalls, 1);
+    QVERIFY(harness.inverseSetupAlphaInitial.isEmpty());
+    QVERIFY(harness.inverseSetupMachInitial.isEmpty());
+    QVERIFY(inverse->cpMachNumber().has_value());
+    QCOMPARE(*inverse->cpMachNumber(), 0.2);
+
+    auto* useAnalysis = window.findChild<QPushButton*>(
+        QStringLiteral("useInAnalysisButton"));
+    QVERIFY(useAnalysis != nullptr);
+    QVERIFY(useAnalysis->isVisible());
+    QVERIFY(!useAnalysis->isEnabled());
+
+    auto* execute = inverse->findChild<QPushButton*>(
+        QStringLiteral("fullInverseExecuteButton"));
+    QVERIFY(execute != nullptr);
+    QVERIFY(execute->isEnabled());
+    QTest::mouseClick(execute, Qt::LeftButton);
+    QTRY_VERIFY_WITH_TIMEOUT(execute->isEnabled(), 120000);
+    QVERIFY(inverse->activeModeHasResult());
+    QVERIFY(useAnalysis->isEnabled());
+    QTest::mouseClick(useAnalysis, Qt::LeftButton);
+    QCOMPARE(tabs->currentWidget(), analysis);
+    QVERIFY(!inverse->isDirty());
+    QVERIFY(window.statusBar()->currentMessage().contains(
+        QStringLiteral("Inverse result copied to Analysis")));
+    QVERIFY(window.close());
+  }
+
+  void fullInverseLowLiftExecuteProducesFiniteNose() {
+    for (const double lift : {-0.2, -0.1, 0.0, 0.1, 0.2}) {
+      QTemporaryDir directory;
+      QVERIFY(directory.isValid());
+      Harness harness;
+      harness.settingsFile = directory.filePath(QStringLiteral("settings.ini"));
+      MainWindow window(harness.dependencies());
+      window.show();
+      QCoreApplication::processEvents();
+      auto* analysis = analysisWidget(window);
+      auto* inverse = inverseDesignWidget(window);
+      auto* tabs = workflowTabs(window);
+      QVERIFY(analysis != nullptr);
+      QVERIFY(inverse != nullptr);
+      QVERIFY(tabs != nullptr);
+      xfoil::AnalysisConfig configuration = analysis->configuration();
+      configuration.machNumber = 0.3;
+      configuration.viscous = false;
+      QVERIFY(analysis->setConfiguration(configuration).isOk());
+      QVERIFY(analysis->setNaca("2312").isOk());
+      QVERIFY(analysis->generatePanel(xfoil::PanelingOptions{}).isOk());
+      analysis->setTarget(xfoil::LiftTarget{lift});
+      analysis->analyzeAction()->trigger();
+      QTRY_VERIFY_WITH_TIMEOUT(!analysis->isRunning(), 60000);
+      QTRY_VERIFY_WITH_TIMEOUT(
+          analysis->selectedOperatingPoint().has_value() &&
+              analysis->selectedOperatingPoint()->surface.has_value(),
+          60000);
+      tabs->setCurrentWidget(analysis);
+      QCoreApplication::processEvents();
+      QTest::mouseClick(
+          window.findChild<QPushButton*>(
+              QStringLiteral("editInInverseDesignButton")),
+          Qt::LeftButton);
+      QCOMPARE(tabs->currentWidget(), inverse);
+
+      auto* execute = inverse->findChild<QPushButton*>(
+          QStringLiteral("fullInverseExecuteButton"));
+      QVERIFY(execute != nullptr);
+      QVERIFY(execute->isEnabled());
+      QTest::mouseClick(execute, Qt::LeftButton);
+      QTRY_VERIFY_WITH_TIMEOUT(execute->isEnabled(), 120000);
+      QVERIFY2(inverse->activeModeHasResult(),
+               qPrintable(QStringLiteral("CL %1")
+                              .arg(lift, 0, 'f', 2)));
+      const auto result = inverse->activeExecuteResult();
+      QVERIFY(result.has_value());
+      const auto coordinates = result->geometry.coordinates();
+      QVERIFY(!coordinates.empty());
+      double leadingX = 2.0;
+      double leadingY = 2.0;
+      for (const xfoil::Point2D& point : coordinates) {
+        QVERIFY(std::isfinite(point.x));
+        QVERIFY(std::isfinite(point.y));
+        if (point.x < leadingX) {
+          leadingX = point.x;
+          leadingY = point.y;
+        }
+      }
+      QVERIFY2(std::abs(leadingX) < 1.0e-2,
+               qPrintable(QStringLiteral("CL %1 leading x %2")
+                              .arg(lift, 0, 'f', 2)
+                              .arg(leadingX)));
+      QVERIFY2(std::abs(leadingY) < 2.0e-2,
+               qPrintable(QStringLiteral("CL %1 leading y %2")
+                              .arg(lift, 0, 'f', 2)
+                              .arg(leadingY)));
+      QVERIFY(window.close());
+    }
+  }
+
+  void inverseResultReanalysisCpConversionAcceptsChordRoundoff() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Harness harness;
+    harness.settingsFile = directory.filePath(QStringLiteral("settings.ini"));
+    MainWindow window(harness.dependencies());
+    window.show();
+    QCoreApplication::processEvents();
+    auto* analysis = analysisWidget(window);
+    auto* inverse = inverseDesignWidget(window);
+    auto* tabs = workflowTabs(window);
+    QVERIFY(analysis != nullptr);
+    QVERIFY(inverse != nullptr);
+    QVERIFY(tabs != nullptr);
+    xfoil::AnalysisConfig configuration = analysis->configuration();
+    configuration.machNumber = 0.2;
+    configuration.viscous = false;
+    QVERIFY(analysis->setConfiguration(configuration).isOk());
+    configurePoint(*analysis);
+    tabs->setCurrentWidget(analysis);
+    QCoreApplication::processEvents();
+    QTest::mouseClick(
+        window.findChild<QPushButton*>(
+            QStringLiteral("editInInverseDesignButton")),
+        Qt::LeftButton);
+    QCOMPARE(tabs->currentWidget(), inverse);
+
+    auto* execute = inverse->findChild<QPushButton*>(
+        QStringLiteral("fullInverseExecuteButton"));
+    QVERIFY(execute != nullptr);
+    QVERIFY(execute->isEnabled());
+    QTest::mouseClick(execute, Qt::LeftButton);
+    QTRY_VERIFY_WITH_TIMEOUT(execute->isEnabled(), 120000);
+    QVERIFY(inverse->activeModeHasResult());
+
+    auto* useAnalysis = window.findChild<QPushButton*>(
+        QStringLiteral("useInAnalysisButton"));
+    QVERIFY(useAnalysis != nullptr);
+    QVERIFY(useAnalysis->isEnabled());
+    harness.confirmAnswer = true;
+    QTest::mouseClick(useAnalysis, Qt::LeftButton);
+    QCOMPARE(tabs->currentWidget(), analysis);
+
+    analysis->setTarget(xfoil::AlphaTarget{xfoil::Degrees{2.0}});
+    QVERIFY(analysis->analyzeAction()->isEnabled());
+    analysis->analyzeAction()->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(!analysis->isRunning(), 60000);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        analysis->selectedOperatingPoint().has_value() &&
+            analysis->selectedOperatingPoint()->surface.has_value(),
+        60000);
+
+    harness.confirmAnswer = true;
+    tabs->setCurrentWidget(inverse);
+    QCoreApplication::processEvents();
+    auto* create = inverse->findChild<QPushButton*>(
+        QStringLiteral("fullInverseCreateCpFromAnalysisButton"));
+    QVERIFY(create != nullptr);
+    acceptOperatingPointPicker(0);
+    QTest::mouseClick(create, Qt::LeftButton);
+    QVERIFY2(harness.errors.isEmpty(),
+             qPrintable(harness.errors.join(QStringLiteral("; "))));
+    QVERIFY(!inverse->isDirty());
+    QVERIFY(window.statusBar()->currentMessage().contains(
+        QStringLiteral("new Current / Target")));
+    QVERIFY(window.close());
+  }
+
+  void analysisCpOperatingPointPickerSeedsFullCurrentAndTarget() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Harness harness;
+    harness.settingsFile = directory.filePath(QStringLiteral("settings.ini"));
+    MainWindow window(harness.dependencies());
+    window.show();
+    QCoreApplication::processEvents();
+    auto* analysis = analysisWidget(window);
+    auto* inverse = inverseDesignWidget(window);
+    auto* tabs = workflowTabs(window);
+    QVERIFY(analysis != nullptr);
+    QVERIFY(inverse != nullptr);
+    QVERIFY(tabs != nullptr);
+    xfoil::AnalysisConfig configuration = analysis->configuration();
+    configuration.machNumber = 0.2;
+    configuration.viscous = false;
+    QVERIFY(analysis->setConfiguration(configuration).isOk());
+    configurePoint(*analysis);
+    tabs->setCurrentWidget(analysis);
+    QCoreApplication::processEvents();
+    QTest::mouseClick(
+        window.findChild<QPushButton*>(
+            QStringLiteral("editInInverseDesignButton")),
+        Qt::LeftButton);
+    QCOMPARE(tabs->currentWidget(), inverse);
+
+    auto* create = inverse->findChild<QPushButton*>(
+        QStringLiteral("fullInverseCreateCpFromAnalysisButton"));
+    QVERIFY(create != nullptr);
+    acceptOperatingPointPicker(0);
+    QTest::mouseClick(create, Qt::LeftButton);
+    QVERIFY2(harness.errors.isEmpty(),
+             qPrintable(harness.errors.join(QStringLiteral("; "))));
+    QVERIFY(!inverse->hasLocalCpDraft());
+    QVERIFY(!inverse->isDirty());
+    QVERIFY(window.statusBar()->currentMessage().contains(
+        QStringLiteral("new Current / Target")));
+    QVERIFY(window.close());
+  }
+
+  void analysisCpOperatingPointPickerSelectsAmongAvailableResults() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Harness harness;
+    harness.settingsFile = directory.filePath(QStringLiteral("settings.ini"));
+    MainWindow window(harness.dependencies());
+    window.show();
+    QCoreApplication::processEvents();
+    auto* analysis = analysisWidget(window);
+    auto* inverse = inverseDesignWidget(window);
+    auto* tabs = workflowTabs(window);
+    QVERIFY(analysis != nullptr);
+    QVERIFY(inverse != nullptr);
+    QVERIFY(tabs != nullptr);
+    xfoil::AnalysisConfig configuration = analysis->configuration();
+    configuration.machNumber = 0.2;
+    configuration.viscous = false;
+    QVERIFY(analysis->setConfiguration(configuration).isOk());
+    QVERIFY(analysis->setNaca("2412").isOk());
+    QVERIFY(analysis->generatePanel(xfoil::PanelingOptions{}).isOk());
+    analysis->setSequence(xfoil::AlphaSequence{xfoil::Degrees{0.0},
+                                               xfoil::Degrees{6.0},
+                                               xfoil::Degrees{2.0}});
+    QVERIFY(analysis->analyzeAction()->isEnabled());
+    analysis->analyzeAction()->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(!analysis->isRunning(), 60000);
+    QTRY_VERIFY_WITH_TIMEOUT(analysis->operatingPoints().size() >= 2, 60000);
+    const std::vector<xfoil::OperatingPointData> points =
+        analysis->operatingPoints();
+    QVERIFY(points.size() >= 2);
+    const auto selected = analysis->selectedOperatingPoint();
+    QVERIFY(selected.has_value());
+    int chosenIndex = -1;
+    for (int index = 0; index < static_cast<int>(points.size()); ++index) {
+      if (points[static_cast<std::size_t>(index)].alpha.value !=
+          selected->alpha.value) {
+        chosenIndex = index;
+        break;
+      }
+    }
+    QVERIFY(chosenIndex >= 0);
+    const xfoil::OperatingPointData& chosen =
+        points[static_cast<std::size_t>(chosenIndex)];
+
+    auto sample = [](const xfoil::SurfaceDistribution& surface) {
+      std::size_t leadingEdge = 0;
+      for (std::size_t index = 0; index < surface.x.size(); ++index) {
+        if (surface.x[index] < surface.x[leadingEdge]) {
+          leadingEdge = index;
+        }
+      }
+      std::size_t node = 0;
+      double closest = std::numeric_limits<double>::max();
+      for (std::size_t index = 0; index <= leadingEdge; ++index) {
+        const double distance = std::abs(surface.x[index] - 0.5);
+        if (distance < closest) {
+          closest = distance;
+          node = index;
+        }
+      }
+      return std::pair<double, double>{surface.x[node], surface.cp[node]};
+    };
+    const auto [chosenX, chosenCp] = sample(*chosen.surface);
+    const auto [otherX, otherCp] = sample(*selected->surface);
+    QVERIFY(std::abs(chosenX - otherX) < 1.0e-9);
+    QVERIFY(std::abs(chosenCp - otherCp) > 0.05);
+
+    tabs->setCurrentWidget(analysis);
+    QCoreApplication::processEvents();
+    QTest::mouseClick(
+        window.findChild<QPushButton*>(
+            QStringLiteral("editInInverseDesignButton")),
+        Qt::LeftButton);
+    QCOMPARE(tabs->currentWidget(), inverse);
+
+    auto* create = inverse->findChild<QPushButton*>(
+        QStringLiteral("fullInverseCreateCpFromAnalysisButton"));
+    QVERIFY(create != nullptr);
+    acceptOperatingPointPicker(chosenIndex);
+    QTest::mouseClick(create, Qt::LeftButton);
+    QVERIFY2(harness.errors.isEmpty(),
+             qPrintable(harness.errors.join(QStringLiteral("; "))));
+    QVERIFY(!inverse->hasLocalCpDraft());
+    QVERIFY(!inverse->isDirty());
+    QVERIFY(window.statusBar()->currentMessage().contains(
+        QStringLiteral("new Current / Target")));
+    QVERIFY(window.statusBar()->currentMessage().contains(
+        QStringLiteral("alpha %1").arg(chosen.alpha.value, 0, 'f', 3)));
+
+    // Reopening the picker must preselect the last chosen point, not the
+    // still-selected Analysis point.
+    int preselected = -1;
+    acceptOperatingPointPicker(chosenIndex, &preselected);
+    QTest::mouseClick(create, Qt::LeftButton);
+    QCOMPARE(preselected, chosenIndex);
+    QVERIFY2(harness.errors.isEmpty(),
+             qPrintable(harness.errors.join(QStringLiteral("; "))));
+
+    auto* plotView =
+        inverse->findChild<QWidget*>(QStringLiteral("fullInverseCpView"));
+    QVERIFY(plotView != nullptr);
+    auto* plot = plotView->findChild<QCustomPlot*>(
+        QStringLiteral("inverseCpDistributionPlot"));
+    QVERIFY(plot != nullptr);
+    auto* current = plot->findChild<QCPGraph*>(
+        QStringLiteral("inverseCpCurrentUpperGraph"));
+    auto* target = plot->findChild<QCPGraph*>(
+        QStringLiteral("inverseCpTargetUpperGraph"));
+    QVERIFY(current != nullptr);
+    QVERIFY(target != nullptr);
+    double value = 0.0;
+    double key = 0.0;
+    double best = std::numeric_limits<double>::max();
+    const auto data = current->data();
+    for (int index = 0; index < current->dataCount(); ++index) {
+      const double distance = std::abs(data->at(index)->key - chosenX);
+      if (distance < best) {
+        best = distance;
+        key = data->at(index)->key;
+        value = data->at(index)->value;
+      }
+    }
+    QVERIFY(best < 0.01);
+    QVERIFY(std::abs(value + chosenCp) < 0.03);
+    bool targetFound = false;
+    double targetValue = 0.0;
+    const auto targetData = target->data();
+    for (int index = 0; index < target->dataCount(); ++index) {
+      if (std::abs(targetData->at(index)->key - key) < 1.0e-12) {
+        targetFound = true;
+        targetValue = targetData->at(index)->value;
+        break;
+      }
+    }
+    QVERIFY(targetFound);
+    QVERIFY(std::abs(targetValue - value) < 1.0e-9);
+    QVERIFY(window.close());
+  }
+
+  void analysisCpEditFarFromStagnationApplies() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Harness harness;
+    harness.settingsFile = directory.filePath(QStringLiteral("settings.ini"));
+    MainWindow window(harness.dependencies());
+    window.show();
+    QCoreApplication::processEvents();
+    auto* analysis = analysisWidget(window);
+    auto* inverse = inverseDesignWidget(window);
+    auto* tabs = workflowTabs(window);
+    QVERIFY(analysis != nullptr);
+    QVERIFY(inverse != nullptr);
+    QVERIFY(tabs != nullptr);
+    xfoil::AnalysisConfig configuration = analysis->configuration();
+    configuration.machNumber = 0.2;
+    configuration.viscous = false;
+    QVERIFY(analysis->setConfiguration(configuration).isOk());
+    configurePoint(*analysis);
+    tabs->setCurrentWidget(analysis);
+    QCoreApplication::processEvents();
+    QTest::mouseClick(
+        window.findChild<QPushButton*>(
+            QStringLiteral("editInInverseDesignButton")),
+        Qt::LeftButton);
+    QCOMPARE(tabs->currentWidget(), inverse);
+
+    auto* edit = inverse->findChild<QPushButton*>(
+        QStringLiteral("fullInverseEditCpTargetButton"));
+    QVERIFY(edit != nullptr);
+    QTest::mouseClick(edit, Qt::LeftButton);
+    QCoreApplication::processEvents();
+
+    auto* plotView =
+        inverse->findChild<QWidget*>(QStringLiteral("fullInverseCpView"));
+    QVERIFY(plotView != nullptr);
+    auto* plot = plotView->findChild<QCustomPlot*>(
+        QStringLiteral("inverseCpDistributionPlot"));
+    QVERIFY(plot != nullptr);
+    auto* target = plot->findChild<QCPGraph*>(
+        QStringLiteral("inverseCpTargetUpperGraph"));
+    QVERIFY(target != nullptr);
+    const auto data = target->data();
+    int index = 0;
+    double closest = std::numeric_limits<double>::max();
+    for (int candidate = 0; candidate < target->dataCount(); ++candidate) {
+      const double distance = std::abs(data->at(candidate)->key - 0.7);
+      if (distance < closest) {
+        closest = distance;
+        index = candidate;
+      }
+    }
+    QVERIFY(closest < 0.1);
+    const QPoint sample(
+        static_cast<int>(plot->xAxis->coordToPixel(data->at(index)->key)),
+        static_cast<int>(plot->yAxis->coordToPixel(data->at(index)->value)));
+    QTest::mouseClick(plot, Qt::LeftButton, Qt::ControlModifier, sample);
+    QCoreApplication::processEvents();
+    const QPoint moved(sample.x(), sample.y() - 25);
+    QTest::mousePress(plot, Qt::LeftButton, Qt::NoModifier, sample);
+    QTest::mouseMove(plot, moved, 10);
+    QTest::mouseRelease(plot, Qt::LeftButton, Qt::NoModifier, moved);
+    QCoreApplication::processEvents();
+
+    auto* apply = inverse->findChild<QPushButton*>(
+        QStringLiteral("fullInverseApplyCpTargetButton"));
+    QVERIFY(apply != nullptr);
+    QVERIFY(apply->isEnabled());
+    QTest::mouseClick(apply, Qt::LeftButton);
+    QCoreApplication::processEvents();
+    QVERIFY(inverse->findChild<QLabel*>(
+                QStringLiteral("fullInverseStatusLabel")) == nullptr);
+    QVERIFY(inverse->isDirty());
+    QVERIFY(window.close());
+  }
+
+  void analysisToInverseFullCurrentUsesTransferredAlpha() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Harness harness;
+    harness.settingsFile = directory.filePath(QStringLiteral("settings.ini"));
+    MainWindow window(harness.dependencies());
+    window.show();
+    QCoreApplication::processEvents();
+    auto* analysis = analysisWidget(window);
+    auto* inverse = inverseDesignWidget(window);
+    auto* tabs = workflowTabs(window);
+    QVERIFY(analysis != nullptr);
+    QVERIFY(inverse != nullptr);
+    QVERIFY(tabs != nullptr);
+    xfoil::AnalysisConfig configuration = analysis->configuration();
+    configuration.machNumber = 0.3;
+    configuration.viscous = false;
+    QVERIFY(analysis->setConfiguration(configuration).isOk());
+    configurePoint(*analysis);  // alpha 2
+    const auto point = analysis->selectedOperatingPoint();
+    QVERIFY(point.has_value());
+    QVERIFY(point->surface.has_value());
+    const xfoil::SurfaceDistribution& surface = *point->surface;
+    std::size_t leadingEdge = 0;
+    for (std::size_t index = 0; index < surface.x.size(); ++index) {
+      if (surface.x[index] < surface.x[leadingEdge]) {
+        leadingEdge = index;
+      }
+    }
+    std::size_t node = 0;
+    double closest = std::numeric_limits<double>::max();
+    for (std::size_t index = 0; index <= leadingEdge; ++index) {
+      const double distance = std::abs(surface.x[index] - 0.5);
+      if (distance < closest) {
+        closest = distance;
+        node = index;
+      }
+    }
+    const double nodeX = surface.x[node];
+    const double nodeCp = surface.cp[node];
+
+    QCOMPARE(tabs->currentWidget(), analysis);
+    QTest::mouseClick(
+        window.findChild<QPushButton*>(
+            QStringLiteral("editInInverseDesignButton")),
+        Qt::LeftButton);
+    QCOMPARE(tabs->currentWidget(), inverse);
+    QVERIFY(inverse->hasGeometry());
+
+    // The plain Analysis transfer must seed the Full operating state with the
+    // selected alpha, so the Full current Cp follows the Analysis point rather
+    // than the canonical default (alpha 0).
+    auto* plotView =
+        inverse->findChild<QWidget*>(QStringLiteral("fullInverseCpView"));
+    QVERIFY(plotView != nullptr);
+    auto* plot = plotView->findChild<QCustomPlot*>(
+        QStringLiteral("inverseCpDistributionPlot"));
+    QVERIFY(plot != nullptr);
+    auto* current = plot->findChild<QCPGraph*>(
+        QStringLiteral("inverseCpCurrentUpperGraph"));
+    auto* target = plot->findChild<QCPGraph*>(
+        QStringLiteral("inverseCpTargetUpperGraph"));
+    QVERIFY(current != nullptr);
+    QVERIFY(target != nullptr);
+    double value = 0.0;
+    double key = 0.0;
+    double best = std::numeric_limits<double>::max();
+    const auto data = current->data();
+    for (int index = 0; index < current->dataCount(); ++index) {
+      const double distance = std::abs(data->at(index)->key - nodeX);
+      if (distance < best) {
+        best = distance;
+        key = data->at(index)->key;
+        value = data->at(index)->value;
+      }
+    }
+    QVERIFY(best < 0.01);
+    // Visible y is -Cp. At alpha 2 this is close to the Analysis Cp; the old
+    // alpha-0 default was about 0.10 lower in magnitude.
+    QVERIFY(std::abs(value + nodeCp) < 0.03);
+    // The initial Analysis-Cp seed makes Current and the initial Target the
+    // same distribution, and the seeded state is clean.
+    bool targetFound = false;
+    double targetValue = 0.0;
+    const auto targetData = target->data();
+    for (int index = 0; index < target->dataCount(); ++index) {
+      if (std::abs(targetData->at(index)->key - key) < 1.0e-12) {
+        targetFound = true;
+        targetValue = targetData->at(index)->value;
+        break;
+      }
+    }
+    QVERIFY(targetFound);
+    QVERIFY(std::abs(targetValue - value) < 1.0e-9);
+    QVERIFY(!inverse->isDirty());
+    QVERIFY(window.close());
+  }
+
+  void analysisCpViscousTransferChoices() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Harness harness;
+    harness.settingsFile = directory.filePath(QStringLiteral("settings.ini"));
+    MainWindow window(harness.dependencies());
+    window.show();
+    QCoreApplication::processEvents();
+    auto* analysis = analysisWidget(window);
+    auto* inverse = inverseDesignWidget(window);
+    auto* tabs = workflowTabs(window);
+    QVERIFY(analysis != nullptr);
+    QVERIFY(inverse != nullptr);
+    QVERIFY(tabs != nullptr);
+    xfoil::AnalysisConfig configuration = analysis->configuration();
+    configuration.viscous = true;
+    configuration.machNumber = 0.0;
+    configuration.reynoldsNumber = 100000.0;
+    QVERIFY(analysis->setConfiguration(configuration).isOk());
+    configurePoint(*analysis);
+    const auto point = analysis->selectedOperatingPoint();
+    QVERIFY(point.has_value());
+    QVERIFY(point->surface.has_value());
+    QCOMPARE(point->surface->kind,
+             xfoil::SurfaceDistributionKind::viscous);
+    tabs->setCurrentWidget(analysis);
+    QCoreApplication::processEvents();
+    // The initial Analysis -> Inverse transfer also asks for the viscous mode.
+    harness.viscousDialogNames.clear();
+    QTest::mouseClick(
+        window.findChild<QPushButton*>(
+            QStringLiteral("editInInverseDesignButton")),
+        Qt::LeftButton);
+    QCOMPARE(tabs->currentWidget(), inverse);
+    QCOMPARE(harness.viscousDialogNames,
+             QStringList{QStringLiteral("inverseCpViscousDialog")});
+
+    auto* create = inverse->findChild<QPushButton*>(
+        QStringLiteral("fullInverseCreateCpFromAnalysisButton"));
+    QVERIFY(create != nullptr);
+
+    harness.viscousChoice = MainWindow::ViscousCpTransferChoice::cancel;
+    harness.viscousDialogNames.clear();
+    acceptOperatingPointPicker(0);
+    QTest::mouseClick(create, Qt::LeftButton);
+    QCOMPARE(harness.viscousDialogNames,
+             QStringList{QStringLiteral("inverseCpViscousDialog")});
+    QCOMPARE(window.statusBar()->currentMessage(),
+             QStringLiteral("Transfer cancelled"));
+    QVERIFY(!inverse->hasLocalCpDraft());
+    QVERIFY(!inverse->isDirty());
+
+    harness.viscousChoice =
+        MainWindow::ViscousCpTransferChoice::currentQspec;
+    harness.viscousDialogNames.clear();
+    acceptOperatingPointPicker(0);
+    QTest::mouseClick(create, Qt::LeftButton);
+    QCOMPARE(harness.viscousDialogNames,
+             QStringList{QStringLiteral("inverseCpViscousDialog")});
+    QVERIFY(!inverse->hasLocalCpDraft());
+    QVERIFY(!inverse->isDirty());
+    QVERIFY(window.statusBar()->currentMessage().contains(
+        QStringLiteral("new Current / Target")));
+
+    harness.viscousChoice =
+        MainWindow::ViscousCpTransferChoice::viscousCp;
+    harness.viscousDialogNames.clear();
+    acceptOperatingPointPicker(0);
+    QTest::mouseClick(create, Qt::LeftButton);
+    QCOMPARE(harness.viscousDialogNames,
+             QStringList{QStringLiteral("inverseCpViscousDialog")});
+    QVERIFY(!inverse->hasLocalCpDraft());
+    QVERIFY(!inverse->isDirty());
+    QVERIFY(window.statusBar()->currentMessage().contains(
+        QStringLiteral("new Current / Target")));
+
+    // The viscous-Cp choice must make the viscous surface the target.
+    const xfoil::SurfaceDistribution& surface = *point->surface;
+    std::size_t leadingEdge = 0;
+    for (std::size_t index = 0; index < surface.x.size(); ++index) {
+      if (surface.x[index] < surface.x[leadingEdge]) {
+        leadingEdge = index;
+      }
+    }
+    std::size_t node = 0;
+    double closest = std::numeric_limits<double>::max();
+    for (std::size_t index = 0; index <= leadingEdge; ++index) {
+      const double distance = std::abs(surface.x[index] - 0.5);
+      if (distance < closest) {
+        closest = distance;
+        node = index;
+      }
+    }
+    const double nodeX = surface.x[node];
+    const double nodeCp = surface.cp[node];
+    auto* plotView =
+        inverse->findChild<QWidget*>(QStringLiteral("fullInverseCpView"));
+    QVERIFY(plotView != nullptr);
+    auto* plot = plotView->findChild<QCustomPlot*>(
+        QStringLiteral("inverseCpDistributionPlot"));
+    QVERIFY(plot != nullptr);
+    auto* current = plot->findChild<QCPGraph*>(
+        QStringLiteral("inverseCpCurrentUpperGraph"));
+    auto* target = plot->findChild<QCPGraph*>(
+        QStringLiteral("inverseCpTargetUpperGraph"));
+    QVERIFY(current != nullptr);
+    QVERIFY(target != nullptr);
+    double value = 0.0;
+    double best = std::numeric_limits<double>::max();
+    const auto data = target->data();
+    for (int index = 0; index < target->dataCount(); ++index) {
+      const double distance = std::abs(data->at(index)->key - nodeX);
+      if (distance < best) {
+        best = distance;
+        value = data->at(index)->value;
+      }
+    }
+    QVERIFY(best < 0.01);
+    QVERIFY(std::abs(value + nodeCp) < 0.03);
+    auto* fullLegend = inverse->findChild<QLabel*>(
+        QStringLiteral("fullInverseCpLegend"));
+    QVERIFY(fullLegend != nullptr);
+    QVERIFY(fullLegend->text().contains(QStringLiteral("Upper")));
+    QVERIFY(!fullLegend->text().contains(QStringLiteral("solid")));
+    QVERIFY(current->pen().widthF() > target->pen().widthF());
+    auto* fullOverlay = plotView->findChild<QWidget*>(
+        QStringLiteral("inverseCpViscousLegend"));
+    QVERIFY(fullOverlay != nullptr);
+    QVERIFY(fullOverlay->isVisible());
+    QVERIFY(fullOverlay->accessibleName().contains(
+        QStringLiteral("Viscous Cp")));
+    QVERIFY(fullOverlay->sizeHint().height() > 0);
+
+    // The same transferred viscous Cp is the Selected-region editing basis
+    // and must be visible there as the thin target curve.
+    inverse->setCurrentMode(xfoil::gui::InverseDesignMode::mixedInverse);
+    auto* mixedView =
+        inverse->findChild<QWidget*>(QStringLiteral("mixedInverseCpView"));
+    QVERIFY(mixedView != nullptr);
+    auto* mixedPlot = mixedView->findChild<QCustomPlot*>(
+        QStringLiteral("inverseCpDistributionPlot"));
+    QVERIFY(mixedPlot != nullptr);
+    auto* mixedTarget = mixedPlot->findChild<QCPGraph*>(
+        QStringLiteral("inverseCpTargetUpperGraph"));
+    QVERIFY(mixedTarget != nullptr);
+    double mixedValue = 0.0;
+    double mixedBest = std::numeric_limits<double>::max();
+    const auto mixedData = mixedTarget->data();
+    for (int index = 0; index < mixedTarget->dataCount(); ++index) {
+      const double distance = std::abs(mixedData->at(index)->key - nodeX);
+      if (distance < mixedBest) {
+        mixedBest = distance;
+        mixedValue = mixedData->at(index)->value;
+      }
+    }
+    QVERIFY(mixedBest < 0.01);
+    QVERIFY(std::abs(mixedValue + nodeCp) < 0.03);
+    auto* mixedLegend = inverse->findChild<QLabel*>(
+        QStringLiteral("mixedInverseCpLegend"));
+    QVERIFY(mixedLegend != nullptr);
+    QVERIFY(mixedLegend->text().contains(QStringLiteral("Upper")));
+    QVERIFY(!mixedLegend->text().contains(QStringLiteral("dashed")));
+    auto* mixedOverlay = mixedView->findChild<QWidget*>(
+        QStringLiteral("inverseCpViscousLegend"));
+    QVERIFY(mixedOverlay != nullptr);
+    QVERIFY(mixedOverlay->isVisible());
+    QVERIFY(mixedOverlay->accessibleName().contains(
+        QStringLiteral("Viscous Cp")));
+    auto* mixedGeometry = inverse->findChild<QWidget*>(
+        QStringLiteral("mixedInverseGeometryView"));
+    QVERIFY(mixedGeometry != nullptr);
+    auto* mixedGeometryPlot = mixedGeometry->findChild<QCustomPlot*>(
+        QStringLiteral("geometryDesignPlot"));
+    QVERIFY(mixedGeometryPlot != nullptr);
+    auto* mixedSource = mixedGeometryPlot->findChild<QCPCurve*>(
+        QStringLiteral("sourceGeometryContour"));
+    QVERIFY(mixedSource != nullptr);
+    QVERIFY(mixedSource->visible());
+    QVERIFY(mixedSource->dataCount() > 0);
+    QCOMPARE(mixedSource->layer()->name(), QStringLiteral("sourceOverlay"));
+    inverse->setCurrentMode(xfoil::gui::InverseDesignMode::fullInverse);
+    QVERIFY(window.close());
+  }
+
   void busyAnalysisRejectsTransferWithoutMutation() {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
@@ -630,10 +1640,8 @@ class MainWindowTests : public QObject {
     auto* use = window.findChild<QPushButton*>(
         QStringLiteral("useInAnalysisButton"));
     QVERIFY(use != nullptr);
-    QTest::mouseClick(use, Qt::LeftButton);
-    QVERIFY(!harness.errors.isEmpty());
-    QVERIFY(harness.errors.join(QStringLiteral("; ")).contains(
-        QStringLiteral("running")));
+    QVERIFY(!use->isEnabled());
+    QVERIFY(harness.errors.isEmpty());
     QVERIFY(design->isDirty());
     QVERIFY(analysis->isRunning());
 

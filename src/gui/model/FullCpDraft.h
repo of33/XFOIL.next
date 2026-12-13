@@ -146,6 +146,7 @@ class FullCpDraft {
   bool validateUserNodes(InverseCpSide side,
                          const std::vector<FullCpDraftNode>& nodes,
                          std::string& error) const;
+  void forceStagnationAnchor(InverseCpTarget& target) const;
 
   bool active_{false};
   InverseCpTarget baseline_;

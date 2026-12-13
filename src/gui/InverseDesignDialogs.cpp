@@ -420,7 +420,7 @@ InverseTargetDialog::InverseTargetDialog(
   auto* intro = new QLabel(
       QStringLiteral(
           "Target distribution: normalized arc length S/S(N) and "
-          "incompressible Q. Values are not Cp."),
+          "incompressible velocity ratio (Q). Values are not Cp."),
       this);
   intro->setWordWrap(true);
   layout->addWidget(intro);
@@ -429,7 +429,7 @@ InverseTargetDialog::InverseTargetDialog(
   table_->setObjectName(QStringLiteral("inverseTargetTable"));
   table_->setHorizontalHeaderLabels(
       {QStringLiteral("Normalized arc length S/S(N)"),
-       QStringLiteral("Incompressible Q")});
+       QStringLiteral("Incompressible velocity ratio (Q)")});
   table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
   table_->verticalHeader()->setVisible(false);
   layout->addWidget(table_, 1);
@@ -814,7 +814,7 @@ InverseMixedTargetDialog::InverseMixedTargetDialog(
   table_->setObjectName(QStringLiteral("inverseMixedTargetTable"));
   table_->setHorizontalHeaderLabels(
       {QStringLiteral("Normalized arc length S/S(N)"),
-       QStringLiteral("Incompressible Q")});
+       QStringLiteral("Incompressible velocity ratio (Q)")});
   table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
   table_->verticalHeader()->setVisible(false);
   for (std::size_t rowIndex = 0; rowIndex < displayedIndices_.size();

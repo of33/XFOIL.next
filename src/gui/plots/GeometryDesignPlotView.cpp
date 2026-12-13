@@ -127,15 +127,22 @@ GeometryDesignPlotView::GeometryDesignPlotView(QWidget* parent)
   plot_->xAxis->setLabel(QStringLiteral("x/c"));
   plot_->yAxis->setLabel(QStringLiteral("y/c"));
 
+  plot_->addLayer(QStringLiteral("sourceOverlay"),
+                  plot_->layer(QStringLiteral("main")),
+                  QCustomPlot::limAbove);
   sourceContour_ = new QCPCurve(plot_->xAxis, plot_->yAxis);
   sourceContour_->setObjectName(QStringLiteral("sourceGeometryContour"));
   sourceContour_->setName(QStringLiteral("Source airfoil"));
-  QPen sourcePen(QColor(105, 105, 105), 1.1);
+  QPen sourcePen(QColor(70, 70, 70), 1.5);
   sourcePen.setStyle(Qt::CustomDashLine);
   sourcePen.setDashPattern(QList<qreal>{6.0, 4.0});
   sourceContour_->setPen(sourcePen);
   sourceContour_->setLineStyle(QCPCurve::lsLine);
   sourceContour_->setScatterStyle(QCPScatterStyle::ssNone);
+  // Keep the unchanged source visibly above the working/result contour. The
+  // two curves are nearly coincident after a selected-region execute, so the
+  // default insertion order would hide the dashed reference.
+  sourceContour_->setLayer(QStringLiteral("sourceOverlay"));
 
   workingContour_ = new QCPCurve(plot_->xAxis, plot_->yAxis);
   workingContour_->setObjectName(QStringLiteral("workingGeometryContour"));
@@ -184,8 +191,82 @@ void GeometryDesignPlotView::showEvent(QShowEvent* event) {
   QWidget::showEvent(event);
   if (firstShow_) {
     firstShow_ = false;
-    QTimer::singleShot(0, this, [this]() { fitVisibleData(); });
+    if (firstShowFitEnabled_) {
+      QTimer::singleShot(0, this, [this]() { fitVisibleData(); });
+    }
   }
+}
+
+void GeometryDesignPlotView::setFirstShowFitEnabled(bool enabled) {
+  firstShowFitEnabled_ = enabled;
+}
+
+void GeometryDesignPlotView::setAxisRanges(double xLower, double xUpper,
+                                           double yLower, double yUpper) {
+  if (!std::isfinite(xLower) || !std::isfinite(xUpper) ||
+      !std::isfinite(yLower) || !std::isfinite(yUpper) ||
+      xLower >= xUpper || yLower >= yUpper) {
+    return;
+  }
+  plot_->xAxis->setRange(xLower, xUpper);
+  plot_->yAxis->setRange(yLower, yUpper);
+  plot_->replot();
+}
+
+double GeometryDesignPlotView::axisAspectRatio() const noexcept {
+  const QRect axisRect = plot_->axisRect()->rect();
+  if (axisRect.width() <= 0 || axisRect.height() <= 0) {
+    return 0.0;
+  }
+  return static_cast<double>(axisRect.width()) /
+         static_cast<double>(axisRect.height());
+}
+
+bool GeometryDesignPlotView::dataBounds(double& xLower, double& xUpper,
+                                        double& yLower,
+                                        double& yUpper) const noexcept {
+  Bounds bounds;
+  const auto includeCurve = [&bounds](QCPCurve* curve) {
+    const auto data = curve->data();
+    for (auto it = data->constBegin(); it != data->constEnd(); ++it) {
+      if (std::isfinite(it->key) && std::isfinite(it->value)) {
+        bounds.include(it->key, it->value);
+      }
+    }
+  };
+  if (showSourceAirfoil_ && hasSourceGeometry_) {
+    includeCurve(sourceContour_);
+  }
+  if (hasWorkingGeometry_) {
+    includeCurve(workingContour_);
+  }
+  if (hingeVisible_) {
+    bounds.include(*hinge_);
+  }
+  if (!bounds.valid) {
+    return false;
+  }
+  xLower = bounds.xMinimum;
+  xUpper = bounds.xMaximum;
+  yLower = bounds.yMinimum;
+  yUpper = bounds.yMaximum;
+  return true;
+}
+
+double GeometryDesignPlotView::xRangeLower() const {
+  return plot_->xAxis->range().lower;
+}
+
+double GeometryDesignPlotView::xRangeUpper() const {
+  return plot_->xAxis->range().upper;
+}
+
+double GeometryDesignPlotView::yRangeLower() const {
+  return plot_->yAxis->range().lower;
+}
+
+double GeometryDesignPlotView::yRangeUpper() const {
+  return plot_->yAxis->range().upper;
 }
 
 void GeometryDesignPlotView::setGeometryData(

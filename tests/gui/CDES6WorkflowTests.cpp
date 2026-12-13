@@ -329,10 +329,11 @@ class CDES6WorkflowTests : public QObject {
 
     QTabWidget* tabs = tabsOf(window);
     QVERIFY(tabs != nullptr);
-    QCOMPARE(tabs->count(), 3);
+    QCOMPARE(tabs->count(), 4);
     QCOMPARE(tabs->tabText(0), QStringLiteral("Analysis"));
     QCOMPARE(tabs->tabText(1), QStringLiteral("Geometry Design"));
     QCOMPARE(tabs->tabText(2), QStringLiteral("Camber Design"));
+    QCOMPARE(tabs->tabText(3), QStringLiteral("Inverse Design"));
     QCOMPARE(tabs->currentIndex(), 0);
     QVERIFY(!tabs->tabsClosable());
     QVERIFY(window.findChild<QPushButton*>(

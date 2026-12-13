@@ -214,8 +214,8 @@ class XFoilInverseDesignWidgetMixedOperationsTests : public QObject {
     QVERIFY(widget.applySetup(setupFor(makeNaca(2412))).isOk());
     widget.setCurrentMode(InverseDesignMode::mixedInverse);
     setNumericSegment(widget);
-    QCOMPARE(child<QLabel>(widget, "mixedInverseStatusLabel")->text(),
-             QStringLiteral("Target segment set"));
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("mixedInverseStatusLabel")) == nullptr);
 
     child<QCheckBox>(widget, "mixedInverseSlopeMatchingCheck")
         ->setChecked(true);
@@ -225,11 +225,11 @@ class XFoilInverseDesignWidgetMixedOperationsTests : public QObject {
     QVERIFY(widget.mixedInverseDirty());
 
     child<QPushButton>(widget, "mixedInverseSmoothButton")->click();
-    QCOMPARE(child<QLabel>(widget, "mixedInverseStatusLabel")->text(),
-             QStringLiteral("Target smoothed"));
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("mixedInverseStatusLabel")) == nullptr);
     child<QPushButton>(widget, "mixedInverseClearSegmentButton")->click();
-    QCOMPARE(child<QLabel>(widget, "mixedInverseStatusLabel")->text(),
-             QStringLiteral("Target segment cleared"));
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("mixedInverseStatusLabel")) == nullptr);
     child<QPushButton>(widget, "mixedInverseResetButton")->click();
     QVERIFY(!widget.mixedInverseDirty());
   }
@@ -265,8 +265,8 @@ class XFoilInverseDesignWidgetMixedOperationsTests : public QObject {
         plot->yAxis->coordToPixel(data->at(0)->value));
     QTest::mouseClick(plot, Qt::LeftButton, Qt::NoModifier,
                       QPoint(firstPixelX, firstPixelY));
-    QCOMPARE(child<QLabel>(widget, "mixedInverseStatusLabel")->text(),
-             QStringLiteral("Select second target point"));
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("mixedInverseStatusLabel")) == nullptr);
 
     const int secondPixelX = static_cast<int>(
         plot->xAxis->coordToPixel(data->at(2)->key));
@@ -274,8 +274,8 @@ class XFoilInverseDesignWidgetMixedOperationsTests : public QObject {
         plot->yAxis->coordToPixel(data->at(2)->value));
     QTest::mouseClick(plot, Qt::LeftButton, Qt::NoModifier,
                       QPoint(secondPixelX, secondPixelY));
-    QCOMPARE(child<QLabel>(widget, "mixedInverseStatusLabel")->text(),
-             QStringLiteral("Target segment set"));
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("mixedInverseStatusLabel")) == nullptr);
     QVERIFY(!mark->isChecked());
     QCPItemRect* zone = plot->findChild<QCPItemRect*>(
         QStringLiteral("inverseTargetSegmentZone"));
@@ -299,8 +299,8 @@ class XFoilInverseDesignWidgetMixedOperationsTests : public QObject {
     QWidget* view = child<QWidget>(widget, "mixedInverseDistributionView");
     QVERIFY(view != nullptr);
     QTest::keyClick(view, Qt::Key_Escape);
-    QCOMPARE(child<QLabel>(widget, "mixedInverseStatusLabel")->text(),
-             QStringLiteral("Selection cancelled"));
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("mixedInverseStatusLabel")) == nullptr);
     QVERIFY(!mark->isChecked());
   }
 
@@ -312,6 +312,13 @@ class XFoilInverseDesignWidgetMixedOperationsTests : public QObject {
         child<QLineEdit>(widget, "mixedInverseMaxIterationsEdit");
     QVERIFY(iterations != nullptr);
     QCOMPARE(iterations->text(), QStringLiteral("7"));
+
+    setNumericSegment(widget);
+    iterations->setText(QStringLiteral("0"));
+    QVERIFY(!child<QPushButton>(
+                 widget, "mixedInverseExecuteButton")->isEnabled());
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("mixedInverseStatusLabel")) == nullptr);
   }
 
   void executeAndRestoreOneStep() {
@@ -319,6 +326,29 @@ class XFoilInverseDesignWidgetMixedOperationsTests : public QObject {
     QVERIFY(widget.applySetup(setupFor(makeNaca(2412))).isOk());
     widget.setCurrentMode(InverseDesignMode::mixedInverse);
     setNumericSegment(widget);
+    auto* geometryView =
+        child<QWidget>(widget, "mixedInverseGeometryView");
+    QVERIFY(geometryView != nullptr);
+    auto* geometryPlot = geometryView->findChild<QCustomPlot*>(
+        QStringLiteral("geometryDesignPlot"));
+    QVERIFY(geometryPlot != nullptr);
+    auto* source = geometryPlot->findChild<QCPCurve*>(
+        QStringLiteral("sourceGeometryContour"));
+    auto* working = geometryPlot->findChild<QCPCurve*>(
+        QStringLiteral("workingGeometryContour"));
+    QVERIFY(source != nullptr);
+    QVERIFY(working != nullptr);
+    const int sourceCountBefore = source->dataCount();
+    QVERIFY(sourceCountBefore > 0);
+    const double sourceFirstKeyBefore =
+        source->data()->constBegin()->key;
+    const double sourceFirstValueBefore =
+        source->data()->constBegin()->value;
+    QCOMPARE(source->layer()->name(), QStringLiteral("sourceOverlay"));
+    QCOMPARE(working->layer()->name(), QStringLiteral("main"));
+    QVERIFY(source->layer()->index() > working->layer()->index());
+    QVERIFY(source->visible());
+    QVERIFY(!working->visible());
     child<QLineEdit>(widget, "mixedInverseMaxIterationsEdit")
         ->setText(QStringLiteral("50"));
     QPushButton* execute =
@@ -334,13 +364,19 @@ class XFoilInverseDesignWidgetMixedOperationsTests : public QObject {
     QVERIFY(child<QLabel>(widget, "mixedInverseDiagnosticsLabel")
                 ->text()
                 .contains(QStringLiteral("Iterations")));
+    QVERIFY(source->visible());
+    QVERIFY(working->visible());
+    QCOMPARE(source->dataCount(), sourceCountBefore);
+    QCOMPARE(source->data()->constBegin()->key, sourceFirstKeyBefore);
+    QCOMPARE(source->data()->constBegin()->value, sourceFirstValueBefore);
+    QCOMPARE(source->layer()->name(), QStringLiteral("sourceOverlay"));
     QPushButton* restore =
         child<QPushButton>(widget, "mixedInverseRestoreButton");
     QVERIFY(restore->isEnabled());
     restore->click();
     QVERIFY(!restore->isEnabled());
-    QCOMPARE(child<QLabel>(widget, "mixedInverseStatusLabel")->text(),
-             QStringLiteral("Geometry restored"));
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("mixedInverseStatusLabel")) == nullptr);
   }
 
   void cancelKeepsLastSnapshot() {
@@ -357,10 +393,8 @@ class XFoilInverseDesignWidgetMixedOperationsTests : public QObject {
     execute->click();
     cancel->click();
     QTRY_VERIFY_WITH_TIMEOUT(execute->isEnabled(), 120000);
-    QVERIFY(child<QLabel>(widget, "mixedInverseStatusLabel")
-                ->text()
-                .contains(QStringLiteral("cancelled"),
-                          Qt::CaseInsensitive));
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("mixedInverseStatusLabel")) == nullptr);
     QVERIFY(!child<QPushButton>(widget, "mixedInverseRestoreButton")
                  ->isEnabled());
   }

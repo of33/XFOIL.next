@@ -245,7 +245,7 @@ class XFoilGeometryDesignWidget::Impl {
     workspacePanel_ = new QFrame(mainSplitter_);
     workspacePanel_->setObjectName(QStringLiteral("workspacePanel"));
     workspacePanel_->setFrameShape(QFrame::StyledPanel);
-    workspacePanel_->setMinimumHeight(180);
+    workspacePanel_->setMinimumHeight(215);
     QPalette workspacePalette = workspacePanel_->palette();
     workspacePalette.setColor(QPalette::Window, QColor(QStringLiteral("#ececec")));
     workspacePanel_->setPalette(workspacePalette);
@@ -258,14 +258,29 @@ class XFoilGeometryDesignWidget::Impl {
     workspaceLayout->setSpacing(4);
 
     buildHeader(workspaceLayout);
-    operationsRow_ = new QWidget(workspacePanel_);
+    operationsPanel_ = new QFrame(workspacePanel_);
+    operationsPanel_->setObjectName(QStringLiteral("geometryOperationsPanel"));
+    operationsPanel_->setFrameShape(QFrame::StyledPanel);
+    QPalette operationsPalette = operationsPanel_->palette();
+    operationsPalette.setColor(QPalette::Window,
+                               QColor(QStringLiteral("#f4f4f4")));
+    operationsPanel_->setPalette(operationsPalette);
+    operationsPanel_->setAutoFillBackground(true);
+    operationsPanel_->setStyleSheet(QStringLiteral(
+        "QFrame#geometryOperationsPanel { background-color: #f4f4f4; "
+        "border: 1px solid #b8b8b8; }"));
+    auto* operationsPanelLayout = new QVBoxLayout(operationsPanel_);
+    operationsPanelLayout->setContentsMargins(3, 3, 3, 3);
+    operationsPanelLayout->setSpacing(0);
+    operationsRow_ = new QWidget(operationsPanel_);
     operationsRow_->setObjectName(QStringLiteral("operationsRow"));
     operationsRow_->setSizePolicy(QSizePolicy::Expanding,
                                   QSizePolicy::Preferred);
     operationsRowLayout_ = new QHBoxLayout(operationsRow_);
     operationsRowLayout_->setContentsMargins(0, 0, 0, 0);
     operationsRowLayout_->setSpacing(4);
-    workspaceLayout->addWidget(operationsRow_, 1);
+    operationsPanelLayout->addWidget(operationsRow_);
+    workspaceLayout->addWidget(operationsPanel_, 1);
 
     resultSplitter_ = new QSplitter(Qt::Horizontal, mainSplitter_);
     resultSplitter_->setObjectName(QStringLiteral("resultSplitter"));
@@ -317,7 +332,7 @@ class XFoilGeometryDesignWidget::Impl {
     mainSplitter_->addWidget(resultSplitter_);
     mainSplitter_->setStretchFactor(0, 1);
     mainSplitter_->setStretchFactor(1, 2);
-    mainSplitter_->setSizes({220, 440});
+    mainSplitter_->setSizes({260, 380});
     outer->addWidget(mainSplitter_, 1);
 
     buildOperationTabs();
@@ -329,10 +344,21 @@ class XFoilGeometryDesignWidget::Impl {
   }
 
   void buildHeader(QVBoxLayout* workspaceLayout) {
-    auto* nameTitle = new QWidget(workspacePanel_);
+    auto* headerRow = new QWidget(workspacePanel_);
+    headerRow->setObjectName(QStringLiteral("geometryWorkspaceHeaderRow"));
+    auto* headerLayout = new QHBoxLayout(headerRow);
+    headerLayout->setContentsMargins(0, 0, 0, 0);
+    headerLayout->setSpacing(4);
+
+    auto* nameTitle = new QFrame(headerRow);
     nameTitle->setObjectName(QStringLiteral("airfoilNameTitle"));
+    nameTitle->setFrameShape(QFrame::StyledPanel);
+    nameTitle->setStyleSheet(
+        QStringLiteral("QFrame#airfoilNameTitle { background-color: #f4f4f4; "
+                       "border: 1px solid #b8b8b8; }"));
+    nameTitle->setFixedHeight(36);
     auto* nameRow = new QHBoxLayout(nameTitle);
-    nameRow->setContentsMargins(0, 0, 0, 0);
+    nameRow->setContentsMargins(4, 2, 4, 2);
     nameRow->setSpacing(6);
     auto* airfoilTitle = new QLabel(QStringLiteral("Airfoil:"),
                                     nameTitle);
@@ -400,8 +426,22 @@ class XFoilGeometryDesignWidget::Impl {
         QStringLiteral("Y-axis view: maximize the Y range for detail, or "
                        "keep X and Y proportional."));
     nameRow->addWidget(scaleModeCombo_);
+    headerLayout->addWidget(nameTitle, 1);
 
-    workspaceLayout->addWidget(nameTitle);
+    transferHost_ = new QFrame(headerRow);
+    transferHost_->setObjectName(QStringLiteral("geometryTransferHost"));
+    transferHost_->setFrameShape(QFrame::StyledPanel);
+    transferHost_->setStyleSheet(
+        QStringLiteral("QFrame#geometryTransferHost { "
+                       "background-color: #f4f4f4; "
+                       "border: 1px solid #b8b8b8; }"));
+    transferHost_->setFixedHeight(36);
+    auto* hostLayout = new QHBoxLayout(transferHost_);
+    hostLayout->setContentsMargins(2, 0, 2, 0);
+    hostLayout->setSpacing(2);
+    headerLayout->addWidget(transferHost_);
+
+    workspaceLayout->addWidget(headerRow);
   }
 
   QWidget* makeOperationPage(const QString& /*title*/) {
@@ -1632,6 +1672,8 @@ class XFoilGeometryDesignWidget::Impl {
   QSplitter* mainSplitter_{};
   QSplitter* resultSplitter_{};
   QFrame* workspacePanel_{};
+  QFrame* operationsPanel_{};
+  QFrame* transferHost_{nullptr};
   GeometryDesignPlotView* plot_{};
   GeometryDesignReportPlotView* cornerPlot_{};
   GeometryDesignReportPlotView* curvaturePlot_{};
@@ -1686,6 +1728,10 @@ Result<void> XFoilGeometryDesignWidget::setGeometry(
 
 bool XFoilGeometryDesignWidget::hasGeometry() const noexcept {
   return impl_ != nullptr && impl_->snapshot_.hasGeometry;
+}
+
+QWidget* XFoilGeometryDesignWidget::transferActionHost() const {
+  return impl_ != nullptr ? impl_->transferHost_ : nullptr;
 }
 
 std::optional<geometry::AirfoilGeometry>

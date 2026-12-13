@@ -34,14 +34,18 @@
 
 #include <QAction>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFileDialog>
+#include <QFrame>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QInputDialog>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -63,12 +67,82 @@
 #include "xfoil/gui/XFoilAnalysisWidget.h"
 #include "xfoil/gui/XFoilCamberDesignWidget.h"
 #include "xfoil/gui/XFoilGeometryDesignWidget.h"
+#include "xfoil/gui/XFoilInverseDesignWidget.h"
 
 namespace xfoil::gui::app {
 namespace {
 
+constexpr std::size_t kAnalysisGeometryPointLimit = 596;
+
 QString ensureSuffix(const QString& path, const QString& suffix) {
   return path.endsWith(suffix, Qt::CaseInsensitive) ? path : path + suffix;
+}
+
+std::optional<std::pair<double, double>> askInverseSetupDialog(
+    QWidget* parent, const QString& title, const QString& alphaInitial,
+    const QString& machInitial) {
+  QDialog dialog(parent);
+  dialog.setWindowTitle(title);
+  auto* layout = new QFormLayout(&dialog);
+  auto* alphaEdit = new QLineEdit(alphaInitial, &dialog);
+  alphaEdit->setObjectName(QStringLiteral("inverseSetupAlphaEdit"));
+  auto* machEdit = new QLineEdit(machInitial, &dialog);
+  machEdit->setObjectName(QStringLiteral("inverseSetupMachEdit"));
+  auto* errorLabel = new QLabel(&dialog);
+  errorLabel->setObjectName(QStringLiteral("inverseSetupErrorLabel"));
+  errorLabel->setStyleSheet(QStringLiteral("color: #b00020;"));
+  errorLabel->hide();
+  layout->addRow(QStringLiteral("Mixed Inverse alpha [deg]"), alphaEdit);
+  layout->addRow(QStringLiteral("Cp conversion Mach number"), machEdit);
+  layout->addRow(errorLabel);
+  auto* buttons = new QDialogButtonBox(
+      QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+  layout->addRow(buttons);
+  QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog,
+                   &QDialog::reject);
+  QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog,
+                   [&dialog, alphaEdit, machEdit, errorLabel]() {
+                     const auto parse = [](const QString& text,
+                                           double& value) {
+                       bool ok = false;
+                       value = QLocale::system().toDouble(text, &ok);
+                       if (!ok) {
+                         value = QLocale::c().toDouble(text, &ok);
+                       }
+                       return ok && qIsFinite(value);
+                     };
+                     double alpha = 0.0;
+                     double mach = 0.0;
+                     if (!parse(alphaEdit->text(), alpha)) {
+                       errorLabel->setText(
+                           QStringLiteral("Enter a finite alpha in degrees."));
+                       errorLabel->show();
+                       return;
+                     }
+                     if (!parse(machEdit->text(), mach) || mach < 0.0 ||
+                         mach >= 1.0) {
+                       errorLabel->setText(QStringLiteral(
+                           "Enter a finite Cp conversion Mach number in "
+                           "[0, 1)."));
+                       errorLabel->show();
+                       return;
+                     }
+                     dialog.accept();
+                   });
+  if (dialog.exec() != QDialog::Accepted) {
+    return std::nullopt;
+  }
+  bool alphaOk = false;
+  double alpha = QLocale::system().toDouble(alphaEdit->text(), &alphaOk);
+  if (!alphaOk) {
+    alpha = QLocale::c().toDouble(alphaEdit->text(), &alphaOk);
+  }
+  bool machOk = false;
+  double mach = QLocale::system().toDouble(machEdit->text(), &machOk);
+  if (!machOk) {
+    mach = QLocale::c().toDouble(machEdit->text(), &machOk);
+  }
+  return std::make_pair(alpha, mach);
 }
 
 QString safeAirfoilBaseName(const QString& name) {
@@ -166,6 +240,81 @@ QString surfaceKindText(xfoil::SurfaceDistributionKind kind) {
              : QStringLiteral("inviscid");
 }
 
+QString operatingPointLabel(const xfoil::OperatingPointData& point) {
+  QString label = QStringLiteral("alpha %1\u00b0   CL %2")
+                      .arg(point.alpha.value, 0, 'f', 3)
+                      .arg(point.liftCoefficient, 0, 'f', 4);
+  if (point.convergence == xfoil::ConvergenceStatus::unconverged) {
+    label += QStringLiteral("   (not converged)");
+  } else if (point.convergence == xfoil::ConvergenceStatus::notRun) {
+    label += QStringLiteral("   (not run)");
+  }
+  if (point.surface.has_value() &&
+      point.surface->kind == xfoil::SurfaceDistributionKind::viscous) {
+    label += QStringLiteral("   (viscous)");
+  }
+  return label;
+}
+
+std::optional<xfoil::OperatingPointData> chooseAnalysisCpPoint(
+    QWidget* parent, const std::vector<xfoil::OperatingPointData>& points,
+    const std::optional<xfoil::OperatingPointData>& preferred) {
+  if (points.empty()) {
+    return std::nullopt;
+  }
+  QDialog dialog(parent);
+  dialog.setObjectName(QStringLiteral("inverseCpOperatingPointDialog"));
+  dialog.setWindowTitle(
+      QStringLiteral("Create Cp from different operating point"));
+  auto* layout = new QVBoxLayout(&dialog);
+  auto* prompt = new QLabel(
+      QStringLiteral("Choose an Analysis result for the new Current / "
+                     "Target Cp:"),
+      &dialog);
+  prompt->setWordWrap(true);
+  layout->addWidget(prompt);
+  auto* combo = new QComboBox(&dialog);
+  combo->setObjectName(QStringLiteral("inverseCpOperatingPointCombo"));
+  int preferredIndex = 0;
+  for (int index = 0; index < static_cast<int>(points.size()); ++index) {
+    combo->addItem(operatingPointLabel(points[static_cast<std::size_t>(index)]));
+    if (preferred.has_value() &&
+        points[static_cast<std::size_t>(index)].alpha.value ==
+            preferred->alpha.value &&
+        points[static_cast<std::size_t>(index)].liftCoefficient ==
+            preferred->liftCoefficient) {
+      preferredIndex = index;
+    }
+  }
+  combo->setCurrentIndex(preferredIndex);
+  layout->addWidget(combo);
+  auto* buttons = new QDialogButtonBox(
+      QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+  layout->addWidget(buttons);
+  QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog,
+                   &QDialog::accept);
+  QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog,
+                   &QDialog::reject);
+  if (dialog.exec() != QDialog::Accepted) {
+    return std::nullopt;
+  }
+  const int index = combo->currentIndex();
+  if (index < 0 || index >= static_cast<int>(points.size())) {
+    return std::nullopt;
+  }
+  return points[static_cast<std::size_t>(index)];
+}
+
+QString viscousCpTransferPrompt() {
+  return QStringLiteral(
+      "The selected pressure distribution is viscous.\n"
+      "Inverse Design uses an inviscid model and cannot directly reproduce "
+      "viscous Cp.\n"
+      "Use Current Inviscid Cp keeps the current inverse Cp/Q as the target.\n"
+      "Use Viscous Cp uses the original viscous pressure distribution as the "
+      "target and Selected-region basis.");
+}
+
 }  // namespace
 
 MainWindow::MainWindow(QWidget* parent)
@@ -221,6 +370,14 @@ MainWindow::MainWindow(Dependencies dependencies, QWidget* parent)
       return value;
     };
   }
+  if (!dependencies_.askInverseSetup) {
+    dependencies_.askInverseSetup =
+        [this](const QString& title, const QString& alphaInitial,
+               const QString& machInitial)
+        -> std::optional<std::pair<double, double>> {
+      return askInverseSetupDialog(this, title, alphaInitial, machInitial);
+    };
+  }
   const bool customConfirm = static_cast<bool>(dependencies_.confirm);
   if (!dependencies_.confirm) {
     dependencies_.confirm = [this](const QString& title,
@@ -249,6 +406,37 @@ MainWindow::MainWindow(Dependencies dependencies, QWidget* parent)
             return dialog.exec() == QMessageBox::Yes;
           };
     }
+  }
+  if (!dependencies_.chooseViscousCpTransfer) {
+    dependencies_.chooseViscousCpTransfer =
+        [this](const QString& title, const QString& text,
+               const QString& objectName) {
+          QMessageBox dialog(QMessageBox::Question, title, text,
+                             QMessageBox::NoButton, this);
+          dialog.setObjectName(objectName);
+          auto* cancelButton = dialog.addButton(
+              QStringLiteral("Do Not Continue"), QMessageBox::RejectRole);
+          auto* currentButton = dialog.addButton(
+              QStringLiteral("Use Current Inviscid Cp"),
+              QMessageBox::AcceptRole);
+          auto* viscousButton = dialog.addButton(
+              QStringLiteral("Use Viscous Cp"), QMessageBox::AcceptRole);
+          currentButton->setToolTip(QStringLiteral(
+              "Keep the current inviscid inverse Cp/Q target; no viscous "
+              "data is used."));
+          viscousButton->setToolTip(QStringLiteral(
+              "Use the original viscous pressure distribution as the target "
+              "reference."));
+          dialog.setDefaultButton(cancelButton);
+          dialog.exec();
+          if (dialog.clickedButton() == viscousButton) {
+            return ViscousCpTransferChoice::viscousCp;
+          }
+          if (dialog.clickedButton() == currentButton) {
+            return ViscousCpTransferChoice::currentQspec;
+          }
+          return ViscousCpTransferChoice::cancel;
+        };
   }
   if (!dependencies_.showError) {
     dependencies_.showError = [this](const QString& title,
@@ -300,20 +488,23 @@ MainWindow::MainWindow(Dependencies dependencies, QWidget* parent)
   }
 
   setWindowTitle(productName() + QStringLiteral(" ") + productVersion());
-  setMinimumSize(1280, 720);
-  resize(1280, 720);
+  setMinimumSize(1280, 792);
+  resize(1280, 792);
   workflowTabs_ = new QTabWidget(this);
   workflowTabs_->setObjectName(QStringLiteral("workflowTabs"));
   widget_ = new XFoilAnalysisWidget(workflowTabs_);
   geometryWidget_ = new XFoilGeometryDesignWidget(workflowTabs_);
   camberWidget_ = new XFoilCamberDesignWidget(workflowTabs_);
+  inverseWidget_ = new XFoilInverseDesignWidget(workflowTabs_);
   workflowTabs_->addTab(widget_, QStringLiteral("Analysis"));
   workflowTabs_->addTab(geometryWidget_, QStringLiteral("Geometry Design"));
   workflowTabs_->addTab(camberWidget_, QStringLiteral("Camber Design"));
+  workflowTabs_->addTab(inverseWidget_, QStringLiteral("Inverse Design"));
   workflowTabs_->setCurrentIndex(0);
   setCentralWidget(workflowTabs_);
   createTransferBar();
   connect(workflowTabs_, &QTabWidget::currentChanged, this, [this](int) {
+    updateTransferHost();
     updateTransferActions();
   });
   connect(geometryWidget_,
@@ -328,9 +519,30 @@ MainWindow::MainWindow(Dependencies dependencies, QWidget* parent)
           });
   connect(camberWidget_, &XFoilCamberDesignWidget::busyChanged, this,
           [this](bool) { updateTransferActions(); });
+  connect(inverseWidget_,
+          &XFoilInverseDesignWidget::statusMessageChanged, this,
+          [this](const QString& message) {
+            statusBar()->showMessage(message);
+          });
+  connect(inverseWidget_,
+          &XFoilInverseDesignWidget::errorOccurred, this,
+          [this](const QString& message) {
+            showError(QStringLiteral("Inverse Design"), message);
+          });
+  connect(inverseWidget_, &XFoilInverseDesignWidget::busyChanged, this,
+          [this](bool) { updateTransferActions(); });
+  connect(inverseWidget_,
+          &XFoilInverseDesignWidget::headerHostChanged, this,
+          [this]() {
+            updateTransferHost();
+            updateTransferActions();
+          });
   connect(camberWidget_,
           &XFoilCamberDesignWidget::createLoadingFromAnalysisRequested,
           this, [this]() { createLoadingDraftFromAnalysis(); });
+  connect(inverseWidget_,
+          &XFoilInverseDesignWidget::createCpTargetFromAnalysisRequested,
+          this, [this]() { createCpTargetFromAnalysis(); });
 
   connect(widget_, &XFoilAnalysisWidget::airfoilImportRequested, this,
           [this]() { openFileDialog(); });
@@ -559,10 +771,12 @@ void MainWindow::updateAppActions() {
 }
 
 void MainWindow::createTransferBar() {
-  auto* bar = new QWidget(workflowTabs_);
+  auto* bar = new QFrame(workflowTabs_);
   bar->setObjectName(QStringLiteral("transferBar"));
+  bar->setFrameShape(QFrame::NoFrame);
+  transferBar_ = bar;
   auto* layout = new QHBoxLayout(bar);
-  layout->setContentsMargins(4, 0, 4, 0);
+  layout->setContentsMargins(2, 0, 2, 0);
   layout->setSpacing(4);
 
   useInAnalysisButton_ =
@@ -585,11 +799,23 @@ void MainWindow::createTransferBar() {
   editInCamberDesignButton_->setObjectName(
       QStringLiteral("editInCamberDesignButton"));
   editInCamberDesignButton_->setAutoDefault(false);
+  useInCamberDesignButton_ =
+      new QPushButton(QStringLiteral("Use in Camber Design"), bar);
+  useInCamberDesignButton_->setObjectName(
+      QStringLiteral("useInCamberDesignButton"));
+  useInCamberDesignButton_->setAutoDefault(false);
+  editInInverseDesignButton_ =
+      new QPushButton(QStringLiteral("Edit in Inverse Design"), bar);
+  editInInverseDesignButton_->setObjectName(
+      QStringLiteral("editInInverseDesignButton"));
+  editInInverseDesignButton_->setAutoDefault(false);
 
   layout->addWidget(useInAnalysisButton_);
   layout->addWidget(useInGeometryDesignButton_);
+  layout->addWidget(useInCamberDesignButton_);
   layout->addWidget(editInGeometryDesignButton_);
   layout->addWidget(editInCamberDesignButton_);
+  layout->addWidget(editInInverseDesignButton_);
 
   connect(editInGeometryDesignButton_, &QPushButton::clicked, this,
           [this](bool) { transferToGeometryDesign(); });
@@ -599,44 +825,117 @@ void MainWindow::createTransferBar() {
           [this](bool) { transferToAnalysis(); });
   connect(useInGeometryDesignButton_, &QPushButton::clicked, this,
           [this](bool) { transferCamberToGeometryDesign(); });
-  workflowTabs_->setCornerWidget(bar, Qt::TopRightCorner);
+  connect(useInCamberDesignButton_, &QPushButton::clicked, this,
+          [this](bool) { transferInverseToCamberDesign(); });
+  connect(editInInverseDesignButton_, &QPushButton::clicked, this,
+          [this](bool) { transferToInverseDesign(); });
   useInAnalysisButton_->hide();
   useInGeometryDesignButton_->hide();
+  useInCamberDesignButton_->hide();
+  editInInverseDesignButton_->hide();
+  updateTransferHost();
+}
+
+void MainWindow::updateTransferHost() {
+  if (transferBar_ == nullptr || workflowTabs_ == nullptr) {
+    return;
+  }
+  QWidget* host = nullptr;
+  QWidget* current = workflowTabs_->currentWidget();
+  if (current == widget_) {
+    host = widget_ != nullptr ? widget_->transferActionHost() : nullptr;
+  } else if (current == geometryWidget_) {
+    host = geometryWidget_ != nullptr
+               ? geometryWidget_->transferActionHost()
+               : nullptr;
+  } else if (current == camberWidget_) {
+    host = camberWidget_ != nullptr
+               ? camberWidget_->transferActionHost()
+               : nullptr;
+  } else if (current == inverseWidget_) {
+    host = inverseWidget_ != nullptr
+               ? inverseWidget_->transferActionHost()
+               : nullptr;
+  }
+  if (host == transferHost_ && transferBar_->parentWidget() == host) {
+    return;
+  }
+  if (transferHost_ != nullptr && transferHost_->layout() != nullptr) {
+    transferHost_->layout()->removeWidget(transferBar_);
+  }
+  if (host != nullptr && host->layout() != nullptr) {
+    host->layout()->addWidget(transferBar_);
+    transferBar_->show();
+    transferHost_ = host;
+  } else {
+    transferBar_->hide();
+    transferHost_ = nullptr;
+  }
 }
 
 void MainWindow::updateTransferActions() {
   if (workflowTabs_ == nullptr || editInGeometryDesignButton_ == nullptr ||
       editInCamberDesignButton_ == nullptr ||
+      editInInverseDesignButton_ == nullptr ||
       useInAnalysisButton_ == nullptr ||
-      useInGeometryDesignButton_ == nullptr) {
+      useInGeometryDesignButton_ == nullptr ||
+      useInCamberDesignButton_ == nullptr ||
+      inverseWidget_ == nullptr) {
     return;
   }
   const bool onAnalysis = workflowTabs_->currentWidget() == widget_;
   const bool onGeometryDesign =
       workflowTabs_->currentWidget() == geometryWidget_;
   const bool onCamber = workflowTabs_->currentWidget() == camberWidget_;
+  const bool onInverse = workflowTabs_->currentWidget() == inverseWidget_;
+  const bool analysisBusy = widget_ != nullptr && widget_->isRunning();
+  const bool analysisGeometry =
+      widget_ != nullptr && widget_->geometry().has_value();
+  const bool analysisPoint =
+      widget_ != nullptr && widget_->selectedOperatingPoint().has_value();
+  const bool gdesReady =
+      geometryWidget_ != nullptr && geometryWidget_->hasGeometry() &&
+      !geometryWidget_->isBusy();
+  const bool camberReady =
+      camberWidget_ != nullptr && camberWidget_->hasGeometry() &&
+      !camberWidget_->isBusy();
+  const bool inverseBusy = inverseWidget_->isBusy();
+  const bool inverseResult = inverseWidget_->activeModeHasResult();
 
   editInGeometryDesignButton_->setVisible(onAnalysis);
-  editInCamberDesignButton_->setVisible(onAnalysis || onGeometryDesign);
-  useInAnalysisButton_->setVisible(onGeometryDesign || onCamber);
-  useInGeometryDesignButton_->setVisible(onCamber);
-
   editInGeometryDesignButton_->setEnabled(
-      onAnalysis && widget_ != nullptr && widget_->geometry().has_value() &&
-      !widget_->isRunning());
+      onAnalysis && analysisGeometry && !analysisBusy &&
+      !geometryWidget_->isBusy());
+  editInCamberDesignButton_->setVisible(onAnalysis || onGeometryDesign);
   editInCamberDesignButton_->setEnabled(
-      ((onAnalysis && widget_ != nullptr &&
-        widget_->geometry().has_value() && !widget_->isRunning()) ||
-       (onGeometryDesign && geometryWidget_ != nullptr &&
-        geometryWidget_->hasGeometry() && !geometryWidget_->isBusy())));
+      (onAnalysis && analysisGeometry && !analysisBusy &&
+       !camberWidget_->isBusy()) ||
+      (onGeometryDesign && gdesReady && !camberWidget_->isBusy()));
+  editInInverseDesignButton_->setVisible(
+      onAnalysis || onGeometryDesign || onCamber);
+  editInInverseDesignButton_->setEnabled(
+      (onAnalysis && analysisGeometry && analysisPoint && !analysisBusy &&
+       !inverseBusy) ||
+      (onGeometryDesign && gdesReady && !inverseBusy) ||
+      (onCamber && camberReady && !inverseBusy));
+
+  useInAnalysisButton_->setVisible(
+      onGeometryDesign || onCamber || onInverse);
   useInAnalysisButton_->setEnabled(
-      ((onGeometryDesign && geometryWidget_ != nullptr &&
-        geometryWidget_->hasGeometry() && !geometryWidget_->isBusy()) ||
-       (onCamber && camberWidget_ != nullptr &&
-        camberWidget_->hasGeometry() && !camberWidget_->isBusy())));
+      (onGeometryDesign && gdesReady && !analysisBusy) ||
+      (onCamber && camberReady && !analysisBusy) ||
+      (onInverse && inverseResult && !inverseBusy && !analysisBusy));
+
+  useInGeometryDesignButton_->setVisible(onCamber || onInverse);
   useInGeometryDesignButton_->setEnabled(
-      onCamber && camberWidget_ != nullptr &&
-      camberWidget_->hasGeometry() && !camberWidget_->isBusy());
+      (onCamber && camberReady && !geometryWidget_->isBusy()) ||
+      (onInverse && inverseResult && !inverseBusy &&
+       !geometryWidget_->isBusy()));
+
+  useInCamberDesignButton_->setVisible(onInverse);
+  useInCamberDesignButton_->setEnabled(
+      onInverse && inverseResult && !inverseBusy &&
+      !camberWidget_->isBusy());
 }
 
 void MainWindow::transferToGeometryDesign() {
@@ -755,6 +1054,10 @@ void MainWindow::transferToAnalysis() {
     transferCamberToAnalysis();
     return;
   }
+  if (workflowTabs_->currentWidget() == inverseWidget_) {
+    transferInverseToAnalysis();
+    return;
+  }
   if (geometryWidget_ == nullptr || !geometryWidget_->hasGeometry()) {
     showError(QStringLiteral("Transfer to Analysis"),
               QStringLiteral("Geometry Design has no geometry to transfer."));
@@ -855,6 +1158,10 @@ void MainWindow::transferCamberToAnalysis() {
 }
 
 void MainWindow::transferCamberToGeometryDesign() {
+  if (workflowTabs_->currentWidget() == inverseWidget_) {
+    transferInverseToGeometryDesign();
+    return;
+  }
   if (camberWidget_ == nullptr || !camberWidget_->hasGeometry()) {
     showError(QStringLiteral("Transfer to Geometry Design"),
               QStringLiteral("Camber Design has no geometry to transfer."));
@@ -899,6 +1206,577 @@ void MainWindow::transferCamberToGeometryDesign() {
   workflowTabs_->setCurrentWidget(geometryWidget_);
   statusBar()->showMessage(
       QStringLiteral("Camber geometry copied to Geometry Design"));
+  updateAppActions();
+}
+
+void MainWindow::transferToInverseDesign() {
+  const QWidget* current = workflowTabs_->currentWidget();
+  if (inverseWidget_ == nullptr) {
+    return;
+  }
+  if (inverseWidget_->isBusy()) {
+    showError(QStringLiteral("Transfer to Inverse Design"),
+              QStringLiteral("Inverse Design is busy; wait for the active "
+                             "job to finish."));
+    return;
+  }
+
+  geometry::AirfoilGeometry geometry;
+  double alphaDegrees = 0.0;
+  double machNumber = 0.0;
+  std::optional<SurfaceDistribution> analysisSurface;
+  bool fromAnalysis = false;
+  bool fromGeometryDesign = false;
+  bool fromCamber = false;
+  bool useViscousCpTarget = false;
+
+  if (current == widget_) {
+    if (widget_->isRunning()) {
+      showError(QStringLiteral("Transfer to Inverse Design"),
+                QStringLiteral("Analysis is running; wait for it to finish "
+                               "before transferring."));
+      return;
+    }
+    const std::optional<geometry::AirfoilGeometry> source =
+        widget_->geometry();
+    if (!source.has_value()) {
+      showError(QStringLiteral("Transfer to Inverse Design"),
+                QStringLiteral("Analysis has no geometry to transfer."));
+      return;
+    }
+    const std::optional<xfoil::OperatingPointData> point =
+        widget_->selectedOperatingPoint();
+    if (!point.has_value()) {
+      showError(QStringLiteral("Transfer to Inverse Design"),
+                QStringLiteral("Select an active Analysis operating point "
+                               "before opening Inverse Design."));
+      return;
+    }
+    if (!qIsFinite(point->alpha.value)) {
+      showError(QStringLiteral("Transfer to Inverse Design"),
+                QStringLiteral("The selected Analysis alpha is not finite."));
+      return;
+    }
+    if (!point->surface.has_value()) {
+      showError(QStringLiteral("Transfer to Inverse Design"),
+                QStringLiteral("The selected Analysis operating point has no "
+                               "pressure distribution."));
+      return;
+    }
+    geometry = *source;
+    alphaDegrees = point->alpha.value;
+    machNumber = widget_->configuration().machNumber;
+    if (!qIsFinite(machNumber) || machNumber < 0.0 || machNumber >= 1.0) {
+      showError(QStringLiteral("Transfer to Inverse Design"),
+                QStringLiteral("The Analysis Mach number is invalid for Cp "
+                               "conversion."));
+      return;
+    }
+    analysisSurface = *point->surface;
+    fromAnalysis = true;
+  } else if (current == geometryWidget_) {
+    if (geometryWidget_->isBusy()) {
+      showError(QStringLiteral("Transfer to Inverse Design"),
+                QStringLiteral("Geometry Design is busy; wait for the "
+                               "active operation to finish."));
+      return;
+    }
+    if (!geometryWidget_->hasGeometry()) {
+      showError(QStringLiteral("Transfer to Inverse Design"),
+                QStringLiteral("Geometry Design has no geometry to "
+                               "transfer."));
+      return;
+    }
+    geometry = geometryWidget_->output().geometry;
+    const std::optional<std::pair<double, double>> values =
+        askInverseSetup();
+    if (!values.has_value()) {
+      statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+      return;
+    }
+    alphaDegrees = values->first;
+    machNumber = values->second;
+    if (!qIsFinite(alphaDegrees) || !qIsFinite(machNumber) ||
+        machNumber < 0.0 || machNumber >= 1.0) {
+      showError(QStringLiteral("Transfer to Inverse Design"),
+                QStringLiteral("Enter a finite alpha and a Cp conversion "
+                               "Mach number in [0, 1)."));
+      return;
+    }
+    fromGeometryDesign = true;
+  } else if (current == camberWidget_) {
+    if (camberWidget_->isBusy()) {
+      showError(QStringLiteral("Transfer to Inverse Design"),
+                QStringLiteral("Camber Design is busy; wait for the active "
+                               "operation to finish."));
+      return;
+    }
+    if (!camberWidget_->hasGeometry()) {
+      showError(QStringLiteral("Transfer to Inverse Design"),
+                QStringLiteral("Camber Design has no geometry to transfer."));
+      return;
+    }
+    geometry = camberWidget_->output().geometry;
+    const std::optional<std::pair<double, double>> values =
+        askInverseSetup();
+    if (!values.has_value()) {
+      statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+      return;
+    }
+    alphaDegrees = values->first;
+    machNumber = values->second;
+    if (!qIsFinite(alphaDegrees) || !qIsFinite(machNumber) ||
+        machNumber < 0.0 || machNumber >= 1.0) {
+      showError(QStringLiteral("Transfer to Inverse Design"),
+                QStringLiteral("Enter a finite alpha and a Cp conversion "
+                               "Mach number in [0, 1)."));
+      return;
+    }
+    fromCamber = true;
+  } else {
+    return;
+  }
+
+  if (analysisSurface.has_value() &&
+      analysisSurface->kind == SurfaceDistributionKind::viscous) {
+    const ViscousCpTransferChoice choice =
+        dependencies_.chooseViscousCpTransfer(
+            QStringLiteral("Viscous Pressure Distribution"),
+            viscousCpTransferPrompt(),
+            QStringLiteral("inverseCpViscousDialog"));
+    if (choice == ViscousCpTransferChoice::cancel) {
+      statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+      return;
+    }
+    useViscousCpTarget = choice == ViscousCpTransferChoice::viscousCp;
+  }
+
+  if (!confirmInverseTargetReplacement()) {
+    return;
+  }
+
+  InverseDesignWorkflowSetup setup;
+  setup.geometry = std::move(geometry);
+  setup.paneling = widget_->panelingOptions();
+  setup.mixedInverseAlphaDegrees = alphaDegrees;
+  if (fromAnalysis) {
+    setup.fullInverseOperatingAlphaDegrees = alphaDegrees;
+    setup.fullInitialTarget =
+        useViscousCpTarget ? InverseFullInitialTarget::transferredCp
+                           : InverseFullInitialTarget::currentQspec;
+  }
+  setup.cpConversionMachNumber = machNumber;
+  const Result<void> applied =
+      fromAnalysis && analysisSurface.has_value()
+          ? inverseWidget_->applySetupWithAnalysisCp(std::move(setup),
+                                                     *analysisSurface)
+          : inverseWidget_->applySetup(std::move(setup));
+  if (applied.isErr()) {
+    showError(QStringLiteral("Transfer to Inverse Design"),
+              QString::fromStdString(applied.error().message));
+    return;
+  }
+
+  if (fromGeometryDesign) {
+    const Result<void> marked = geometryWidget_->markTransferredClean();
+    if (marked.isErr()) {
+      showError(QStringLiteral("Transfer to Inverse Design"),
+                QStringLiteral("The geometry was transferred, but Geometry "
+                               "Design could not be marked clean: ") +
+                    QString::fromStdString(marked.error().message));
+    }
+    lastMixedInverseAlpha_ = alphaDegrees;
+    lastMixedInverseMach_ = machNumber;
+  } else if (fromCamber) {
+    const Result<void> marked = camberWidget_->markTransferredClean();
+    if (marked.isErr()) {
+      showError(QStringLiteral("Transfer to Inverse Design"),
+                QStringLiteral("The geometry was transferred, but Camber "
+                               "Design could not be marked clean: ") +
+                    QString::fromStdString(marked.error().message));
+    }
+    lastMixedInverseAlpha_ = alphaDegrees;
+    lastMixedInverseMach_ = machNumber;
+  }
+
+  workflowTabs_->setCurrentWidget(inverseWidget_);
+  statusBar()->showMessage(
+      QStringLiteral("Geometry copied to Inverse Design"));
+  updateAppActions();
+}
+
+void MainWindow::transferInverseToAnalysis() {
+  if (inverseWidget_ == nullptr || inverseWidget_->isBusy()) {
+    showError(QStringLiteral("Transfer to Analysis"),
+              QStringLiteral("Inverse Design is busy; wait for the active "
+                             "job to finish."));
+    return;
+  }
+  const std::optional<InverseWorkflowResultSnapshot> snapshot =
+      inverseWidget_->activeExecuteResult();
+  if (!snapshot.has_value()) {
+    showError(QStringLiteral("Transfer to Analysis"),
+              QStringLiteral("The active Inverse Design mode has no execute "
+                             "result to transfer."));
+    return;
+  }
+  if (widget_->isRunning()) {
+    showError(QStringLiteral("Transfer to Analysis"),
+              QStringLiteral("Analysis is running; wait for it to finish "
+                             "before transferring."));
+    return;
+  }
+  if (snapshot->geometry.pointCount() > kAnalysisGeometryPointLimit) {
+    showError(QStringLiteral("Transfer to Analysis"),
+              QStringLiteral("Inverse result exceeds the Analysis geometry "
+                             "limit of 596 points."));
+    return;
+  }
+  if (!confirmInverseNonConvergence(snapshot->status)) {
+    return;
+  }
+  const bool hasResults = widget_->hasCurrentCp() ||
+                          widget_->currentOperatingPoint().has_value() ||
+                          widget_->currentSequence().has_value();
+  if (hasResults &&
+      !confirmNamed(
+          QStringLiteral("Replace Analysis"),
+          QStringLiteral("The Inverse Design result will replace the "
+                         "Analysis geometry and invalidate its current "
+                         "results. Comparison Polars are preserved. "
+                         "Continue?"),
+          QStringLiteral("replaceAnalysisDialog"))) {
+    statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+    return;
+  }
+  const Result<void> applied =
+      widget_->applyImportedGeometry(snapshot->geometry, false);
+  if (applied.isErr()) {
+    showError(QStringLiteral("Transfer to Analysis"),
+              QString::fromStdString(applied.error().message));
+    return;
+  }
+  const Result<void> marked =
+      inverseWidget_->markActiveModeTransferredClean();
+  if (marked.isErr()) {
+    showError(QStringLiteral("Transfer to Analysis"),
+              QStringLiteral("The geometry was transferred, but Inverse "
+                             "Design could not be marked clean: ") +
+                  QString::fromStdString(marked.error().message));
+  }
+  workflowTabs_->setCurrentWidget(widget_);
+  statusBar()->showMessage(
+      QStringLiteral("Inverse result copied to Analysis"));
+  updateAppActions();
+}
+
+void MainWindow::transferInverseToGeometryDesign() {
+  if (inverseWidget_ == nullptr || inverseWidget_->isBusy()) {
+    showError(QStringLiteral("Transfer to Geometry Design"),
+              QStringLiteral("Inverse Design is busy; wait for the active "
+                             "job to finish."));
+    return;
+  }
+  const std::optional<InverseWorkflowResultSnapshot> snapshot =
+      inverseWidget_->activeExecuteResult();
+  if (!snapshot.has_value()) {
+    showError(QStringLiteral("Transfer to Geometry Design"),
+              QStringLiteral("The active Inverse Design mode has no execute "
+                             "result to transfer."));
+    return;
+  }
+  if (geometryWidget_->isBusy()) {
+    showError(QStringLiteral("Transfer to Geometry Design"),
+              QStringLiteral("Geometry Design is busy; wait for the active "
+                             "operation to finish."));
+    return;
+  }
+  if (!confirmInverseNonConvergence(snapshot->status)) {
+    return;
+  }
+  if (geometryWidget_->hasGeometry() && geometryWidget_->isDirty() &&
+      !confirmNamed(
+          QStringLiteral("Replace Geometry Design"),
+          QStringLiteral("The Geometry Design workspace has unsaved "
+                         "changes. Replace it with the Inverse Design "
+                         "result?"),
+          QStringLiteral("replaceGeometryDesignDialog"))) {
+    statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+    return;
+  }
+  const Result<void> adopted =
+      geometryWidget_->setGeometry(snapshot->geometry);
+  if (adopted.isErr()) {
+    showError(QStringLiteral("Transfer to Geometry Design"),
+              QString::fromStdString(adopted.error().message));
+    return;
+  }
+  const Result<void> marked =
+      inverseWidget_->markActiveModeTransferredClean();
+  if (marked.isErr()) {
+    showError(QStringLiteral("Transfer to Geometry Design"),
+              QStringLiteral("The geometry was transferred, but Inverse "
+                             "Design could not be marked clean: ") +
+                  QString::fromStdString(marked.error().message));
+  }
+  workflowTabs_->setCurrentWidget(geometryWidget_);
+  statusBar()->showMessage(
+      QStringLiteral("Inverse result copied to Geometry Design"));
+  updateAppActions();
+}
+
+void MainWindow::transferInverseToCamberDesign() {
+  if (inverseWidget_ == nullptr || inverseWidget_->isBusy()) {
+    showError(QStringLiteral("Transfer to Camber Design"),
+              QStringLiteral("Inverse Design is busy; wait for the active "
+                             "job to finish."));
+    return;
+  }
+  const std::optional<InverseWorkflowResultSnapshot> snapshot =
+      inverseWidget_->activeExecuteResult();
+  if (!snapshot.has_value()) {
+    showError(QStringLiteral("Transfer to Camber Design"),
+              QStringLiteral("The active Inverse Design mode has no execute "
+                             "result to transfer."));
+    return;
+  }
+  if (camberWidget_->isBusy()) {
+    showError(QStringLiteral("Transfer to Camber Design"),
+              QStringLiteral("Camber Design is busy; wait for the active "
+                             "operation to finish."));
+    return;
+  }
+  if (!confirmInverseNonConvergence(snapshot->status)) {
+    return;
+  }
+  if (camberWidget_->hasGeometry() && camberWidget_->isDirty() &&
+      !confirmNamed(
+          QStringLiteral("Replace Camber Design"),
+          QStringLiteral("The Camber Design workspace has unsaved changes. "
+                         "Replace it with the Inverse Design result?"),
+          QStringLiteral("replaceCamberDesignDialog"))) {
+    statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+    return;
+  }
+  const Result<void> adopted =
+      camberWidget_->setGeometry(snapshot->geometry);
+  if (adopted.isErr()) {
+    showError(QStringLiteral("Transfer to Camber Design"),
+              QString::fromStdString(adopted.error().message));
+    return;
+  }
+  const Result<void> marked =
+      inverseWidget_->markActiveModeTransferredClean();
+  if (marked.isErr()) {
+    showError(QStringLiteral("Transfer to Camber Design"),
+              QStringLiteral("The geometry was transferred, but Inverse "
+                             "Design could not be marked clean: ") +
+                  QString::fromStdString(marked.error().message));
+  }
+  workflowTabs_->setCurrentWidget(camberWidget_);
+  statusBar()->showMessage(
+      QStringLiteral("Inverse result copied to Camber Design"));
+  updateAppActions();
+}
+
+std::optional<std::pair<double, double>> MainWindow::askInverseSetup() const {
+  QString alphaInitial;
+  QString machInitial;
+  if (lastMixedInverseAlpha_.has_value() &&
+      lastMixedInverseMach_.has_value()) {
+    alphaInitial = QLocale().toString(*lastMixedInverseAlpha_, 'g', 12);
+    machInitial = QLocale().toString(*lastMixedInverseMach_, 'g', 12);
+  }
+  return dependencies_.askInverseSetup(
+      QStringLiteral("Inverse Design Setup"), alphaInitial, machInitial);
+}
+
+bool MainWindow::confirmInverseTargetReplacement() {
+  const bool full = inverseWidget_->fullInverseDirty();
+  const bool mixed = inverseWidget_->mixedInverseDirty();
+  if (!full && !mixed) {
+    return true;
+  }
+  const QString modes =
+      full && mixed
+          ? QStringLiteral("both modes")
+          : (full ? QStringLiteral("Full cp-Distribution")
+                  : QStringLiteral("Selected cp-Region"));
+  if (!confirmNamed(
+          QStringLiteral("Replace Inverse Design"),
+          QStringLiteral("Replace the current Inverse Design work?\n"
+                         "Unsaved changes in %1 will be discarded.")
+              .arg(modes),
+          QStringLiteral("replaceInverseDesignDialog"))) {
+    statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+    return false;
+  }
+  return true;
+}
+
+bool MainWindow::confirmInverseNonConvergence(
+    InverseWorkflowResultStatus status) {
+  if (status == InverseWorkflowResultStatus::notRun) {
+    showError(QStringLiteral("Transfer from Inverse Design"),
+              QStringLiteral("The active Inverse Design mode has no "
+                             "completed execute result."));
+    return false;
+  }
+  if (status != InverseWorkflowResultStatus::notConverged) {
+    return true;
+  }
+  if (!confirmNamed(
+          QStringLiteral("Inverse Design Did Not Converge"),
+          QStringLiteral("The inverse design did not converge. Use the "
+                         "resulting geometry anyway?"),
+          QStringLiteral("inverseNotConvergedDialog"))) {
+    statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+    return false;
+  }
+  return true;
+}
+
+void MainWindow::createCpTargetFromAnalysis() {
+  if (inverseWidget_ == nullptr || widget_ == nullptr) {
+    return;
+  }
+  if (inverseWidget_->isBusy()) {
+    showError(QStringLiteral("Create Cp from different operating point"),
+              QStringLiteral("Inverse Design is busy; wait for the active "
+                             "job to finish."));
+    return;
+  }
+  if (widget_->isRunning()) {
+    showError(QStringLiteral("Create Cp from different operating point"),
+              QStringLiteral("Analysis is running; wait for it to finish "
+                             "before using its pressure distribution."));
+    return;
+  }
+  const std::optional<geometry::AirfoilGeometry> analysisGeometry =
+      widget_->geometry();
+  if (!analysisGeometry.has_value()) {
+    showError(QStringLiteral("Create Cp from different operating point"),
+              QStringLiteral("Analysis has no airfoil geometry."));
+    return;
+  }
+  const std::vector<OperatingPointData> points = widget_->operatingPoints();
+  if (points.empty()) {
+    showError(QStringLiteral("Create Cp from different operating point"),
+              QStringLiteral("No Analysis operating point with a pressure "
+                             "distribution is available. Run Analysis first."));
+    return;
+  }
+  std::optional<OperatingPointData> preferred =
+      widget_->selectedOperatingPoint();
+  if (lastInverseCpOperatingPoint_.has_value()) {
+    for (const OperatingPointData& point : points) {
+      if (point.alpha.value == lastInverseCpOperatingPoint_->first &&
+          point.liftCoefficient == lastInverseCpOperatingPoint_->second) {
+        preferred = point;
+        break;
+      }
+    }
+  }
+  const std::optional<OperatingPointData> chosen =
+      chooseAnalysisCpPoint(this, points, preferred);
+  if (!chosen.has_value()) {
+    statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+    return;
+  }
+  if (!chosen->surface.has_value()) {
+    showError(QStringLiteral("Create Cp from different operating point"),
+              QStringLiteral("The selected operating point has no pressure "
+                             "distribution."));
+    return;
+  }
+  const double mach = widget_->configuration().machNumber;
+  if (!std::isfinite(mach) || mach < 0.0 || mach >= 1.0) {
+    showError(QStringLiteral("Create Cp from different operating point"),
+              QStringLiteral("The current Analysis Mach number is invalid."));
+    return;
+  }
+  const std::optional<geometry::AirfoilGeometry> inverseGeometry =
+      inverseWidget_->sourceGeometry();
+  if (!inverseGeometry.has_value()) {
+    showError(QStringLiteral("Create Cp from different operating point"),
+              QStringLiteral("Inverse Design has no source geometry."));
+    return;
+  }
+  if (chosen->convergence == ConvergenceStatus::unconverged &&
+      !confirmNamed(
+          QStringLiteral("Use Unconverged Pressure Distribution"),
+          QStringLiteral("The selected operating point did not converge.\n"
+                         "Use its pressure distribution anyway?"),
+          QStringLiteral("inverseCpNonconvergedDialog"))) {
+    statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+    return;
+  }
+  bool useViscousCpTarget = false;
+  if (chosen->surface->kind == SurfaceDistributionKind::viscous) {
+    const ViscousCpTransferChoice choice =
+        dependencies_.chooseViscousCpTransfer(
+            QStringLiteral("Viscous Pressure Distribution"),
+            viscousCpTransferPrompt(),
+            QStringLiteral("inverseCpViscousDialog"));
+    if (choice == ViscousCpTransferChoice::cancel) {
+      statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+      return;
+    }
+    useViscousCpTarget = choice == ViscousCpTransferChoice::viscousCp;
+  }
+  if (!sameGeometry(*analysisGeometry, *inverseGeometry) &&
+      !confirmNamed(
+          QStringLiteral("Different Airfoil Geometry"),
+          QStringLiteral("The selected pressure distribution belongs to a "
+                         "different airfoil geometry.\n"
+                         "Use it for the current Inverse Design source "
+                         "anyway?"),
+          QStringLiteral("inverseCpGeometryMismatchDialog"))) {
+    statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+    return;
+  }
+  if ((inverseWidget_->hasLocalCpDraft() || inverseWidget_->isDirty()) &&
+      !confirmNamed(
+          QStringLiteral("Replace Current Inverse Cp Work"),
+          QStringLiteral("The Inverse Design has local Cp work or design "
+                         "changes.\nReplace them with the selected "
+                         "operating point?"),
+          QStringLiteral("inverseCpReplaceDraftDialog"))) {
+    statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+    return;
+  }
+  const std::optional<double> inverseMach = inverseWidget_->cpMachNumber();
+  if (!inverseMach.has_value() ||
+      std::abs(*inverseMach - mach) > 1.0e-12) {
+    showError(QStringLiteral("Create Cp from different operating point"),
+              QStringLiteral("The Analysis Mach number does not match the "
+                             "current Inverse Design Cp conversion context."));
+    return;
+  }
+  inverseWidget_->cancelLocalCpDrafts();
+  InverseDesignWorkflowSetup setup;
+  setup.geometry = *inverseGeometry;
+  setup.paneling = widget_->panelingOptions();
+  setup.mixedInverseAlphaDegrees = chosen->alpha.value;
+  setup.fullInverseOperatingAlphaDegrees = chosen->alpha.value;
+  setup.fullInitialTarget =
+      useViscousCpTarget ? InverseFullInitialTarget::transferredCp
+                         : InverseFullInitialTarget::currentQspec;
+  setup.cpConversionMachNumber = mach;
+  const Result<void> applied =
+      inverseWidget_->applySetupWithAnalysisCp(setup, *chosen->surface);
+  if (applied.isErr()) {
+    showError(QStringLiteral("Create Cp from different operating point"),
+              QString::fromStdString(applied.error().message));
+    updateAppActions();
+    return;
+  }
+  lastInverseCpOperatingPoint_ =
+      std::make_pair(chosen->alpha.value, chosen->liftCoefficient);
+  statusBar()->showMessage(
+      QStringLiteral("Analysis Cp for alpha %1\u00b0 loaded as new "
+                     "Current / Target")
+          .arg(chosen->alpha.value, 0, 'f', 3));
   updateAppActions();
 }
 

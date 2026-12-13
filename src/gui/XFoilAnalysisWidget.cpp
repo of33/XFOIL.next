@@ -49,6 +49,8 @@
 #include <QDoubleSpinBox>
 #include <QFontMetrics>
 #include <QFormLayout>
+#include <QFrame>
+#include <QHBoxLayout>
 #include <QGroupBox>
 #include <QInputDialog>
 #include <QLabel>
@@ -651,6 +653,8 @@ class XFoilAnalysisWidget::Impl {
     initializeControlValues();
     connectControls();
     createActions();
+    buildWorkspaceHeader();
+    applyDefinitionPalette();
     startWorker();
   }
 
@@ -664,6 +668,33 @@ class XFoilAnalysisWidget::Impl {
     geometryDraftFilter_ = nullptr;
     delete nameFilter_;
     shutdown();
+  }
+
+  void applyDefinitionPalette() {
+    const auto paint = [](QWidget* widget, const QColor& color,
+                          bool paintBase) {
+      if (widget == nullptr) {
+        return;
+      }
+      QPalette palette = widget->palette();
+      palette.setColor(QPalette::Window, color);
+      if (paintBase) {
+        palette.setColor(QPalette::Base, color);
+      } else {
+        palette.setColor(QPalette::Base, QColor(Qt::white));
+      }
+      widget->setPalette(palette);
+      widget->setAutoFillBackground(true);
+    };
+    const QColor canvas(QStringLiteral("#ececec"));
+    const QColor group(QStringLiteral("#fbfbfb"));
+    paint(ui.definitionsFrame, canvas, true);
+    paint(ui.definitionsRow, canvas, true);
+    paint(ui.definitionsScrollArea->viewport(), canvas, true);
+    for (QGroupBox* box : {ui.geometryGroup, ui.panelingGroup,
+                           ui.operatingGroup, ui.targetGroup}) {
+      paint(box, group, false);
+    }
   }
 
   void initialize() {
@@ -2769,6 +2800,18 @@ class XFoilAnalysisWidget::Impl {
   }
 
   [[nodiscard]]
+  std::vector<OperatingPointData> operatingPoints() const {
+    std::vector<OperatingPointData> points;
+    for (const GuiPointEntry& entry : selectionModel_.points()) {
+      if (entry.enabled && entry.operatingPoint.has_value() &&
+          entry.operatingPoint->surface.has_value()) {
+        points.push_back(*entry.operatingPoint);
+      }
+    }
+    return points;
+  }
+
+  [[nodiscard]]
   std::optional<PressureExportData> selectedPressureExport() const {
     const std::optional<GuiPointEntry> selected =
         selectionModel_.currentPoint();
@@ -3213,7 +3256,88 @@ class XFoilAnalysisWidget::Impl {
     }
   }
 
+  void buildWorkspaceHeader() {
+    auto* headerRow = new QWidget(owner_);
+    headerRow->setObjectName(QStringLiteral("analysisWorkspaceHeaderRow"));
+    auto* headerLayout = new QHBoxLayout(headerRow);
+    headerLayout->setContentsMargins(0, 0, 0, 0);
+    headerLayout->setSpacing(4);
+
+    auto* nameFrame = new QFrame(headerRow);
+    nameFrame->setObjectName(QStringLiteral("analysisWorkspaceHeader"));
+    nameFrame->setFrameShape(QFrame::StyledPanel);
+    nameFrame->setStyleSheet(
+        QStringLiteral("QFrame#analysisWorkspaceHeader { "
+                       "background-color: #f4f4f4; "
+                       "border: 1px solid #b8b8b8; }"));
+    nameFrame->setFixedHeight(36);
+    auto* nameRow = new QHBoxLayout(nameFrame);
+    nameRow->setContentsMargins(4, 2, 4, 2);
+    nameRow->setSpacing(6);
+    auto* airfoilTitle =
+        new QLabel(QStringLiteral("Airfoil:"), nameFrame);
+    airfoilTitle->setObjectName(
+        QStringLiteral("analysisHeaderAirfoilTitle"));
+    nameRow->addWidget(airfoilTitle);
+    headerAirfoilName_ = new QLabel(QStringLiteral("none"), nameFrame);
+    headerAirfoilName_->setObjectName(
+        QStringLiteral("analysisHeaderAirfoilName"));
+    QFont nameFont = headerAirfoilName_->font();
+    nameFont.setBold(true);
+    headerAirfoilName_->setFont(nameFont);
+    nameRow->addWidget(headerAirfoilName_);
+    nameRow->addWidget(new QLabel(QStringLiteral("Points:"), nameFrame));
+    headerPoints_ = new QLabel(QStringLiteral("0"), nameFrame);
+    headerPoints_->setObjectName(QStringLiteral("analysisHeaderPoints"));
+    headerPoints_->setMinimumWidth(42);
+    nameRow->addWidget(headerPoints_);
+    nameRow->addStretch(1);
+    headerLayout->addWidget(nameFrame, 1);
+
+    transferHost_ = new QFrame(headerRow);
+    transferHost_->setObjectName(QStringLiteral("analysisTransferHost"));
+    transferHost_->setFrameShape(QFrame::StyledPanel);
+    transferHost_->setStyleSheet(
+        QStringLiteral("QFrame#analysisTransferHost { "
+                       "background-color: #f4f4f4; "
+                       "border: 1px solid #b8b8b8; }"));
+    transferHost_->setFixedHeight(36);
+    auto* hostLayout = new QHBoxLayout(transferHost_);
+    hostLayout->setContentsMargins(2, 0, 2, 0);
+    hostLayout->setSpacing(2);
+    headerLayout->addWidget(transferHost_);
+
+    ui.mainLayout->insertWidget(0, headerRow);
+    updateWorkspaceHeader();
+  }
+
+  void updateWorkspaceHeader() {
+    const std::optional<geometry::AirfoilGeometry>& geometry =
+        model_.geometry();
+    if (geometry.has_value()) {
+      QString name = QString::fromStdString(
+          std::string{geometry->name()});
+      if (name.isEmpty()) {
+        name = QStringLiteral("unnamed");
+      }
+      headerAirfoilName_->setText(name);
+      headerPoints_->setText(
+          QString::number(geometry->pointCount()));
+    } else {
+      headerAirfoilName_->setText(QStringLiteral("none"));
+      headerPoints_->setText(QStringLiteral("0"));
+    }
+  }
+
+ public:
+  [[nodiscard]] QWidget* transferActionHost() const {
+    return transferHost_;
+  }
+
+ private:
+
   void refreshUi() {
+    updateWorkspaceHeader();
     const XFoilGuiState state = this->state();
     const bool ready = model_.isReady();
     const bool running = tracker_.isRunning();
@@ -3313,16 +3437,7 @@ class XFoilAnalysisWidget::Impl {
     }
     refreshProgressBar();
 
-    QString displayName = QStringLiteral("none");
-    if (model_.geometry().has_value()) {
-      const std::string_view name = model_.geometry()->name();
-      displayName =
-          name.empty()
-              ? QStringLiteral("Unnamed airfoil")
-              : QString::fromStdString(std::string(name));
-    }
-    ui.geometryGroup->setTitle(
-        QStringLiteral("Airfoil: %1").arg(displayName));
+    ui.geometryGroup->setTitle(QStringLiteral("Geometry"));
     if (geometryImportNotice_) {
       ui.geometryImportNoticeLabel->setText(QStringLiteral(
           "Clockwise point order detected and reversed to "
@@ -3358,6 +3473,9 @@ class XFoilAnalysisWidget::Impl {
   GeometryTitleActivationFilter* nameFilter_{nullptr};
   GeometryDraftDiscardFilter* geometryDraftFilter_{nullptr};
   QStyle* geometryTitleStyle_{nullptr};
+  QFrame* transferHost_{nullptr};
+  QLabel* headerAirfoilName_{nullptr};
+  QLabel* headerPoints_{nullptr};
   GuiDefinitionModel model_;
   GuiResultSelectionModel selectionModel_;
   GuiResultSummary summary_;
@@ -3592,6 +3710,14 @@ QAction* XFoilAnalysisWidget::cancelAction() {
 
 std::optional<OperatingPointData> XFoilAnalysisWidget::currentOperatingPoint() const {
   return impl_->currentOperatingPoint();
+}
+
+std::vector<OperatingPointData> XFoilAnalysisWidget::operatingPoints() const {
+  return impl_->operatingPoints();
+}
+
+QWidget* XFoilAnalysisWidget::transferActionHost() const {
+  return impl_->transferActionHost();
 }
 
 std::optional<DetailedSequenceResult> XFoilAnalysisWidget::currentSequence() const {

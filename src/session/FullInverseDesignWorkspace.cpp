@@ -188,7 +188,8 @@ bool finitePanelingOptions(const PanelingOptions& options) {
 }
 
 Result<session::SessionComposition> buildInitializedComposition(
-    const geometry::AirfoilGeometry& geometry, const PanelingOptions& options) {
+    const geometry::AirfoilGeometry& geometry, const PanelingOptions& options,
+    std::optional<double> operatingAlphaDegrees) {
   session::SessionComposition candidate;
 
   const GeometrySetResult set = session::setGeometry(candidate, geometry);
@@ -245,6 +246,20 @@ Result<session::SessionComposition> buildInitializedComposition(
                   applied.message));
   }
 
+  // Optional explicit operating alpha: initialize the inverse operating state
+  // at the adopted operating point instead of the canonical default. This
+  // only seeds the operating distribution; the design input is still the
+  // workspace's own initialization and no analysis Cp data is copied in.
+  if (operatingAlphaDegrees.has_value()) {
+    if (!std::isfinite(*operatingAlphaDegrees)) {
+      return Result<session::SessionComposition>::fail(
+          makeError(ErrorCategory::invalidArgument,
+                    "fullInverse.invalidOperatingAlpha",
+                    "Operating alpha must be finite"));
+    }
+    candidate.viscous.viscals.alfa =
+        *operatingAlphaDegrees * kPi / 180.0;
+  }
   const session::MdesNumericsInitResult init =
       session::initializeMdesNumerics(candidate);
   if (!init.isOk()) {
@@ -516,6 +531,79 @@ bool sameOperatingSpecification(
   return true;
 }
 
+double linearCpAt(const std::vector<InverseCpPoint>& side, double x) {
+  if (side.empty()) {
+    return 0.0;
+  }
+  const auto position = std::lower_bound(
+      side.begin(), side.end(), x, [](const InverseCpPoint& point, double value) {
+        return point.xOverChord < value;
+      });
+  if (position == side.begin()) {
+    return side.front().pressureCoefficient;
+  }
+  if (position == side.end()) {
+    return side.back().pressureCoefficient;
+  }
+  if (position->xOverChord == x) {
+    return position->pressureCoefficient;
+  }
+  const auto previous = std::prev(position);
+  const double span = position->xOverChord - previous->xOverChord;
+  const double t = (x - previous->xOverChord) / span;
+  return previous->pressureCoefficient +
+         t * (position->pressureCoefficient - previous->pressureCoefficient);
+}
+
+// The Cp-to-Q conversion evaluates the target with the canonical Cp spline.
+// Near the leading edge that spline can overshoot the stagnation Cp because
+// the fixed stagnation anchor and the adjacent analysis node differ sharply.
+// Pre-resampling with linear interpolation on the exact sampling stations
+// keeps every evaluated Cp at or below the analysis value, so only the single
+// leading-edge stagnation produces Q = 0 and the MDES nose stays regular.
+Result<InverseCpTarget> resampleCpTargetToSamples(
+    const InverseCpTarget& target,
+    std::span<const InverseCpSampleLocation> samples) {
+  const Result<void> structure = validateInverseCpTargetStructure(target);
+  if (structure.isErr()) {
+    return Result<InverseCpTarget>::fail(structure.error());
+  }
+  std::vector<double> upperX;
+  std::vector<double> lowerX;
+  for (const InverseCpSampleLocation& sample : samples) {
+    if (sample.side == InverseCpSide::upper) {
+      upperX.push_back(sample.xOverChord);
+    } else {
+      lowerX.push_back(sample.xOverChord);
+    }
+  }
+  const auto normalize = [](std::vector<double>& values) {
+    values.push_back(0.0);
+    values.push_back(1.0);
+    std::sort(values.begin(), values.end());
+    values.erase(std::unique(values.begin(), values.end()), values.end());
+  };
+  normalize(upperX);
+  normalize(lowerX);
+  InverseCpTarget resampled;
+  resampled.upper.reserve(upperX.size());
+  for (const double x : upperX) {
+    resampled.upper.push_back(
+        InverseCpPoint{x, linearCpAt(target.upper, x)});
+  }
+  resampled.lower.reserve(lowerX.size());
+  for (const double x : lowerX) {
+    resampled.lower.push_back(
+        InverseCpPoint{x, linearCpAt(target.lower, x)});
+  }
+  const Result<void> resampledStructure =
+      validateInverseCpTargetStructure(resampled);
+  if (resampledStructure.isErr()) {
+    return Result<InverseCpTarget>::fail(resampledStructure.error());
+  }
+  return Result<InverseCpTarget>::ok(std::move(resampled));
+}
+
 Result<geometry::AirfoilGeometry> geometryFromBuffer(
     const session::SessionComposition& session) {
   const auto& buffer = session.geometry.buffer;
@@ -672,6 +760,7 @@ class FullInverseDesignWorkspace::Impl {
  public:
   geometry::AirfoilGeometry source;
   PanelingOptions paneling;
+  std::optional<double> operatingAlphaDegrees;
   bool hasSource{false};
   session::SessionComposition composition;
   std::optional<FullInverseDesignResult> result;
@@ -705,12 +794,14 @@ FullInverseDesignWorkspace& FullInverseDesignWorkspace::operator=(
 
 Result<void> FullInverseDesignWorkspace::adopt(FullInverseDesignSetup setup) {
   Result<session::SessionComposition> built =
-      buildInitializedComposition(setup.geometry, setup.paneling);
+      buildInitializedComposition(setup.geometry, setup.paneling,
+                                  setup.operatingAlphaDegrees);
   if (built.isErr()) {
     return Result<void>::fail(built.error());
   }
   impl_->source = std::move(setup.geometry);
   impl_->paneling = setup.paneling;
+  impl_->operatingAlphaDegrees = setup.operatingAlphaDegrees;
   impl_->composition = std::move(built.value());
   impl_->designDistribution = currentDesignDistribution(impl_->composition);
   impl_->designInputState = FullInverseDesignInputState::active;
@@ -902,10 +993,40 @@ Result<void> FullInverseDesignWorkspace::setCpDesignTarget(
     return failVoid(ErrorCategory::invalidState,
                     "fullInverse.cpSamplingFailed", sampling.message);
   }
-  const Result<InverseTargetDistribution> converted =
+  const Result<InverseTargetDistribution> canonical =
       inverseCpTargetToQ(target, sampling.samples, context);
-  if (converted.isErr()) {
-    return Result<void>::fail(converted.error());
+  if (canonical.isErr()) {
+    return Result<void>::fail(canonical.error());
+  }
+  // The canonical Cp spline reproduces the source profile exactly. Only when
+  // it overshoots the stagnation Cp near the leading edge does a
+  // non-stagnation sample quantize to Q = 0, which makes low-Cl MDES designs
+  // singular. In that case fall back to a linear resample on the exact
+  // sampling stations; otherwise keep the canonical conversion untouched.
+  bool spuriousZero = false;
+  for (std::size_t index = 0; index < sampling.samples.size(); ++index) {
+    // The shared leading-edge station (x/c = 0) is allowed to carry Q = 0 on
+    // either side; only a non-stagnation zero further aft is an overshoot
+    // artifact that breaks the MDES nose.
+    if (sampling.samples[index].xOverChord > 0.0 &&
+        sampling.samples[index].qSign != InverseQSign::stagnation &&
+        canonical.value().points[index].incompressibleVelocityRatio == 0.0) {
+      spuriousZero = true;
+    }
+  }
+  InverseTargetDistribution converted = canonical.value();
+  if (spuriousZero) {
+    const Result<InverseCpTarget> aligned =
+        resampleCpTargetToSamples(target, sampling.samples);
+    if (aligned.isErr()) {
+      return Result<void>::fail(aligned.error());
+    }
+    const Result<InverseTargetDistribution> linear =
+        inverseCpTargetToQ(aligned.value(), sampling.samples, context);
+    if (linear.isErr()) {
+      return Result<void>::fail(linear.error());
+    }
+    converted = linear.value();
   }
   FullInverseDesignDefinition definition = designDefinition();
   if (definition.operatingValues.empty() ||
@@ -914,8 +1035,56 @@ Result<void> FullInverseDesignWorkspace::setCpDesignTarget(
                     "fullInverse.invalidDefinition",
                     "No valid operating specification is available");
   }
-  definition.designDistribution = converted.value();
+  definition.designDistribution = std::move(converted);
   return setDesignDefinition(definition);
+}
+
+Result<void> FullInverseDesignWorkspace::seedInitialCpTarget(
+    const InverseCpTarget& target,
+    const InverseCpConversionContext& context,
+    FullInverseInitialTarget initialTarget) {
+  const Result<FullInverseCpSnapshot> snapshot = cpSnapshot(context);
+  if (snapshot.isErr()) {
+    return Result<void>::fail(snapshot.error());
+  }
+  // Validate the transferred Analysis Cp against the workspace sampling anchor
+  // so an invalid external distribution still fails atomically.
+  const Result<InverseCpTarget> normalized =
+      inverseCpTargetWithStagnationAnchor(target, snapshot.value().stagnation);
+  if (normalized.isErr()) {
+    return Result<void>::fail(normalized.error());
+  }
+  const Result<void> range =
+      validateInverseCpTarget(normalized.value(), context);
+  if (range.isErr()) {
+    return Result<void>::fail(range.error());
+  }
+  if (initialTarget == FullInverseInitialTarget::transferredCp) {
+    // Use the original transferred Cp (for example a viscous Analysis Cp) as
+    // the design target. The current Qspec is left untouched so the editor
+    // shows the current inviscid state against the requested target.
+    const Result<void> design =
+        setCpDesignTarget(normalized.value(), context);
+    if (design.isErr()) {
+      return design;
+    }
+  } else {
+    // The adopted workspace already owns the source solution Qspec at the
+    // selected operating point. Using that exact Qspec as the initial design
+    // target reproduces the source geometry for an unchanged Cp; converting the
+    // Cp through a spline would shift the profile and can create a spurious
+    // leading-edge Q = 0. Only later Cp edits go through setCpDesignTarget.
+    FullInverseDesignDefinition definition = designDefinition();
+    definition.designDistribution =
+        currentDesignDistribution(impl_->composition);
+    const Result<void> design = setDesignDefinition(definition);
+    if (design.isErr()) {
+      return design;
+    }
+  }
+  // The initial seeded state is a clean checkpoint, not a user edit.
+  impl_->checkpoint = impl_->snapshot();
+  return Result<void>::ok();
 }
 
 Result<void> FullInverseDesignWorkspace::setOperatingSpecification(
@@ -1416,7 +1585,8 @@ Result<void> FullInverseDesignWorkspace::resetToSource() {
                     "No geometry has been adopted");
   }
   Result<session::SessionComposition> built =
-      buildInitializedComposition(impl_->source, impl_->paneling);
+      buildInitializedComposition(impl_->source, impl_->paneling,
+                                  impl_->operatingAlphaDegrees);
   if (built.isErr()) {
     return Result<void>::fail(built.error());
   }

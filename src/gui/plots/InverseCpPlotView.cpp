@@ -41,7 +41,10 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QPaintEvent>
+#include <QPainter>
 #include <QPointF>
+#include <QResizeEvent>
 #include <QPen>
 #include <QShowEvent>
 #include <QSizePolicy>
@@ -57,15 +60,15 @@ namespace xfoil::gui {
 namespace {
 
 QColor upperColor() {
-  return QColor(28, 84, 140);
+  return QColor(192, 57, 43);
 }
 
 QColor lowerColor() {
-  return QColor(198, 93, 27);
+  return QColor(28, 84, 140);
 }
 
-constexpr double kCurrentLineWidth = 1.25;
-constexpr double kTargetLineWidth = 1.70;
+constexpr double kCurrentLineWidth = 2.0;
+constexpr double kTargetLineWidth = 1.2;
 constexpr double kDifferenceLineWidth = 1.25;
 
 bool finitePoint(const InverseCpPoint& point) {
@@ -147,6 +150,71 @@ double pointSegmentDistance(const QPoint& point, const QPointF& first,
 
 }  // namespace
 
+namespace {
+
+class ViscousLegendWidget final : public QWidget {
+ public:
+  explicit ViscousLegendWidget(QWidget* parent) : QWidget(parent) {
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setAccessibleName(QStringLiteral("Current Q / Viscous Cp"));
+  }
+
+  [[nodiscard]] QSize sizeHint() const override {
+    const QFontMetrics metrics(font());
+    const int textWidth = std::max(
+        metrics.horizontalAdvance(QStringLiteral("Current Q")),
+        metrics.horizontalAdvance(QStringLiteral("Viscous Cp")));
+    return QSize(kLeft + kLineWidth + kGap + textWidth + kRight,
+                 kTop + 2 * kRowHeight + kBottom);
+  }
+
+ protected:
+  void paintEvent(QPaintEvent*) override {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const QRectF background =
+        QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    painter.setPen(QPen(QColor(QStringLiteral("#b8b8b8")), 1.0));
+    painter.setBrush(QColor(255, 255, 255, 235));
+    painter.drawRect(background);
+
+    const int lineStart = kLeft;
+    const int lineEnd = lineStart + kLineWidth;
+    const int textLeft = lineEnd + kGap;
+    const int firstCenter = kTop + kRowHeight / 2;
+    const int secondCenter = firstCenter + kRowHeight;
+
+    painter.setPen(QPen(QColor(QStringLiteral("#333333")), 2.0,
+                        Qt::SolidLine, Qt::RoundCap));
+    painter.drawLine(lineStart, firstCenter, lineEnd, firstCenter);
+    painter.setPen(QPen(QColor(QStringLiteral("#333333")), 1.2,
+                        Qt::DashLine, Qt::RoundCap));
+    painter.drawLine(lineStart, secondCenter, lineEnd, secondCenter);
+
+    painter.setPen(QColor(QStringLiteral("#333333")));
+    painter.drawText(
+        QRect(textLeft, kTop, width() - textLeft - kRight, kRowHeight),
+        Qt::AlignLeft | Qt::AlignVCenter,
+        QStringLiteral("Current Q"));
+    painter.drawText(
+        QRect(textLeft, kTop + kRowHeight, width() - textLeft - kRight,
+              kRowHeight),
+        Qt::AlignLeft | Qt::AlignVCenter,
+        QStringLiteral("Viscous Cp"));
+  }
+
+ private:
+  static constexpr int kLeft = 7;
+  static constexpr int kRight = 7;
+  static constexpr int kTop = 3;
+  static constexpr int kBottom = 3;
+  static constexpr int kRowHeight = 17;
+  static constexpr int kLineWidth = 26;
+  static constexpr int kGap = 7;
+};
+
+}  // namespace
+
 InverseCpPlotView::InverseCpPlotView(Kind kind, QWidget* parent)
     : QWidget(parent), kind_(kind) {
   auto* outer = new QVBoxLayout(this);
@@ -159,6 +227,10 @@ InverseCpPlotView::InverseCpPlotView(Kind kind, QWidget* parent)
   layout->setSpacing(0);
   outer->addWidget(plotHost, 1);
 
+  viscousLegend_ = new ViscousLegendWidget(this);
+  viscousLegend_->setObjectName(QStringLiteral("inverseCpViscousLegend"));
+  viscousLegend_->hide();
+
   plot_ = new QCustomPlot(plotHost);
   plot_->setObjectName(kind_ == Kind::distribution
                            ? QStringLiteral("inverseCpDistributionPlot")
@@ -170,7 +242,7 @@ InverseCpPlotView::InverseCpPlotView(Kind kind, QWidget* parent)
   plot_->yAxis->setLabel(
       kind_ == Kind::distribution
           ? QStringLiteral("-Cp")
-          : QStringLiteral("Target Cp - Current Cp"));
+          : QStringLiteral("\u0394Cp"));
 
   const auto makeGraph = [this](const QString& objectName,
                                 const QString& name, const QColor& color,
@@ -368,13 +440,42 @@ InverseCpPlotView::~InverseCpPlotView() = default;
 
 void InverseCpPlotView::showEvent(QShowEvent* event) {
   QWidget::showEvent(event);
+  positionViscousLegend();
   if (firstShow_) {
     firstShow_ = false;
-    QTimer::singleShot(0, this, [this]() {
-      if (hasData_ && fitCallback_) {
-        fitCallback_();
-      }
-    });
+    if (firstShowFitEnabled_) {
+      QTimer::singleShot(0, this, [this]() {
+        if (hasData_ && fitCallback_) {
+          fitCallback_();
+        }
+      });
+    }
+  }
+}
+
+void InverseCpPlotView::resizeEvent(QResizeEvent* event) {
+  QWidget::resizeEvent(event);
+  positionViscousLegend();
+}
+
+void InverseCpPlotView::positionViscousLegend() {
+  if (viscousLegend_ == nullptr || viscousLegend_->isHidden()) {
+    return;
+  }
+  viscousLegend_->adjustSize();
+  const int margin = 8;
+  const int x = std::max(margin, width() - viscousLegend_->width() - margin);
+  viscousLegend_->move(x, margin);
+  viscousLegend_->raise();
+}
+
+void InverseCpPlotView::setViscousTargetLegend(bool enabled) {
+  if (viscousLegend_ == nullptr) {
+    return;
+  }
+  viscousLegend_->setVisible(enabled);
+  if (enabled) {
+    positionViscousLegend();
   }
 }
 
@@ -463,15 +564,14 @@ void InverseCpPlotView::setSnapshot(const InverseCpTarget& current,
 
 
 void InverseCpPlotView::applyNormalTargetPens() {
-  targetUpper_->setPen(
-      QPen(upperColor(), kTargetLineWidth, Qt::DashLine));
-  targetLower_->setPen(
-      QPen(lowerColor(), kTargetLineWidth, Qt::DashLine));
+  const double width = thinViscousTarget_ ? 1.0 : kTargetLineWidth;
+  targetUpper_->setPen(QPen(upperColor(), width, Qt::DashLine));
+  targetLower_->setPen(QPen(lowerColor(), width, Qt::DashLine));
 }
 
 void InverseCpPlotView::applyEditedTargetPens() {
-  targetUpper_->setPen(QPen(upperColor(), 1.9, Qt::SolidLine));
-  targetLower_->setPen(QPen(lowerColor(), 1.9, Qt::SolidLine));
+  targetUpper_->setPen(QPen(upperColor(), 1.2, Qt::SolidLine));
+  targetLower_->setPen(QPen(lowerColor(), 1.2, Qt::SolidLine));
 }
 
 void InverseCpPlotView::clearDraftMarkers() {
@@ -771,6 +871,20 @@ void InverseCpPlotView::setEditingEnabled(bool enabled) {
   } else {
     plot_->setCursor(Qt::ArrowCursor);
   }
+}
+
+void InverseCpPlotView::setThinViscousTarget(bool enabled) {
+  if (thinViscousTarget_ == enabled) {
+    return;
+  }
+  thinViscousTarget_ = enabled;
+  const double currentWidth = enabled ? 2.2 : kCurrentLineWidth;
+  currentUpper_->setPen(
+      QPen(upperColor(), currentWidth, Qt::SolidLine));
+  currentLower_->setPen(
+      QPen(lowerColor(), currentWidth, Qt::SolidLine));
+  applyNormalTargetPens();
+  plot_->replot();
 }
 
 void InverseCpPlotView::setDifferenceLabel(const QString& label) {
@@ -1337,6 +1451,9 @@ bool InverseCpPlotView::computeDifference(const InverseCpTarget& current,
 }
 
 void InverseCpPlotView::clear() {
+  if (viscousLegend_ != nullptr) {
+    viscousLegend_->hide();
+  }
   currentPointCount_ = 0;
   targetPointCount_ = 0;
   hasData_ = false;
@@ -1508,6 +1625,14 @@ void InverseCpPlotView::setXRange(double lower, double upper) {
   plot_->replot();
 }
 
+void InverseCpPlotView::setYRange(double lower, double upper) {
+  if (!std::isfinite(lower) || !std::isfinite(upper) || lower >= upper) {
+    return;
+  }
+  plot_->yAxis->setRange(lower, upper);
+  plot_->replot();
+}
+
 bool InverseCpPlotView::dataXBounds(double& lower,
                                     double& upper) const noexcept {
   QCPGraph* const graphs[] = {
@@ -1529,6 +1654,33 @@ bool InverseCpPlotView::dataXBounds(double& lower,
       } else {
         lower = std::min(lower, it->key);
         upper = std::max(upper, it->key);
+      }
+    }
+  }
+  return any;
+}
+
+bool InverseCpPlotView::dataYBounds(double& lower,
+                                    double& upper) const noexcept {
+  QCPGraph* const graphs[] = {
+      currentUpper_, currentLower_, targetUpper_, targetLower_,
+      differenceUpper_, differenceLower_};
+  bool any = false;
+  for (QCPGraph* graph : graphs) {
+    if (!graph->visible() || graph->dataCount() == 0) {
+      continue;
+    }
+    const auto data = graph->data();
+    for (auto it = data->constBegin(); it != data->constEnd(); ++it) {
+      if (!std::isfinite(it->value)) {
+        continue;
+      }
+      if (!any) {
+        lower = upper = it->value;
+        any = true;
+      } else {
+        lower = std::min(lower, it->value);
+        upper = std::max(upper, it->value);
       }
     }
   }
@@ -1557,6 +1709,10 @@ void InverseCpPlotView::setXRangeChangedCallback(XRangeCallback callback) {
 
 void InverseCpPlotView::setFitCallback(FitCallback callback) {
   fitCallback_ = std::move(callback);
+}
+
+void InverseCpPlotView::setFirstShowFitEnabled(bool enabled) {
+  firstShowFitEnabled_ = enabled;
 }
 
 void InverseCpPlotView::setSampleMarkersEnabled(bool enabled) {

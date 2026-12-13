@@ -22,7 +22,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // File: tests/gui/XFoilInverseDesignWidgetCpTests.cpp
-// Cp-primary inverse design widget: visible mode names, Cp Design/Expert Q
+// Cp-primary inverse design widget: visible mode names, Cp Design/Expert
 // result tabs, current/target Cp and Cp difference views, selected-region
 // segment zone, explicit setup Mach and active/superseded presentation.
 
@@ -167,7 +167,7 @@ class XFoilInverseDesignWidgetCpTests : public QObject {
     QVERIFY(results != nullptr);
     QCOMPARE(results->count(), 2);
     QCOMPARE(results->tabText(0), QStringLiteral("Cp Design"));
-    QCOMPARE(results->tabText(1), QStringLiteral("Expert Q"));
+    QCOMPARE(results->tabText(1), QStringLiteral("Expert"));
     QCOMPARE(results->currentIndex(), 0);
 
     QSplitter* resultSplitter =
@@ -219,7 +219,7 @@ class XFoilInverseDesignWidgetCpTests : public QObject {
         cpPlot(widget, "fullInverseCpDifferenceView");
     QVERIFY(differencePlot != nullptr);
     QCOMPARE(differencePlot->yAxis->label(),
-             QStringLiteral("Target Cp - Current Cp"));
+             QStringLiteral("\u0394Cp"));
     QCPGraph* upper = differencePlot->findChild<QCPGraph*>(
         QStringLiteral("inverseCpDifferenceUpperGraph"));
     QCPGraph* lower = differencePlot->findChild<QCPGraph*>(

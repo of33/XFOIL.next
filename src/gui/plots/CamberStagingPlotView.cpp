@@ -115,9 +115,8 @@ CamberStagingPlotView::CamberStagingPlotView(Kind kind, QWidget* parent)
   plot_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
   plot_->xAxis->setLabel(QStringLiteral("x/c"));
   plot_->yAxis->setLabel(kind_ == Kind::addedCamber
-                             ? QStringLiteral("Added camber y/c")
-                             : QStringLiteral(
-                                   "\u0394Cp = Cp_lower - Cp_upper"));
+                             ? QStringLiteral("y/c")
+                             : QStringLiteral("\u0394Cp"));
 
   graph_ = plot_->addGraph(plot_->xAxis, plot_->yAxis);
   graph_->setObjectName(kind_ == Kind::addedCamber

@@ -91,7 +91,7 @@ CamberDistributionPlotView::CamberDistributionPlotView(QWidget* parent)
   plot_->setMinimumSize(0, 0);
   plot_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
   plot_->xAxis->setLabel(QStringLiteral("x/c"));
-  plot_->yAxis->setLabel(QStringLiteral("Half thickness / Camber"));
+  plot_->yAxis->setLabel(QStringLiteral("y/c"));
 
   halfThickness_ = plot_->addGraph(plot_->xAxis, plot_->yAxis);
   halfThickness_->setObjectName(QStringLiteral("halfThicknessGraph"));

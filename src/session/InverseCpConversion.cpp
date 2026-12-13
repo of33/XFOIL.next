@@ -47,6 +47,10 @@ constexpr const char* kContext = "inverseCp";
 // both 5.0e-7 (core::inverse::CircleGeometry). The same documented inverse
 // accuracy is used for the stagnation-Cp consistency check.
 constexpr double kStagnationCpTolerance = 5.0e-7;
+// Geometry import/re-paneling can leave a TE or LE x/c a few ulps
+// outside [0,1]. Accept and clamp that roundoff, but reject real
+// out-of-chord coordinates.
+constexpr double kSurfaceXOverChordTolerance = 1.0e-6;
 
 Error makeError(ErrorCategory category, const char* code, const char* message) {
   return Error::make(category, code, message, kContext);
@@ -431,8 +435,14 @@ Result<InverseTargetDistribution> inverseCpTargetToQ(
             "Cp");
       }
     } else {
+      // The canonical target points are validated against the stagnation Cp
+      // before interpolation. A cubic side spline can still overshoot the
+      // stagnation value by roundoff or a tiny amount near a steep leading-
+      // edge segment; clamp that overshoot instead of exposing a spurious
+      // range error. A real target point above the limit is rejected above.
+      const double sampledCp = std::min(cp.value(), cpStagnation);
       const Result<double> magnitude =
-          incompressibleQMagnitudeFromCp(cp.value(), context);
+          incompressibleQMagnitudeFromCp(sampledCp, context);
       if (magnitude.isErr()) {
         return Result<InverseTargetDistribution>::fail(magnitude.error());
       }
@@ -476,6 +486,157 @@ Result<std::vector<double>> resampleInverseCpTargetCp(
   return Result<std::vector<double>>::ok(std::move(values));
 }
 
+Result<InverseCpTarget> inverseCpTargetFromSurfaceDistribution(
+    const SurfaceDistribution& distribution) {
+  const std::size_t count = distribution.x.size();
+  if (distribution.y.size() != count || distribution.cp.size() != count ||
+      count < 5) {
+    return failAs<InverseCpTarget>(
+        ErrorCategory::invalidArgument, "inverseCp.invalidSurfaceDistribution",
+        "SurfaceDistribution x, y and cp must have equal lengths and at "
+        "least five points");
+  }
+  std::vector<double> x(count, 0.0);
+  std::size_t leadingEdge = 0;
+  for (std::size_t index = 0; index < count; ++index) {
+    if (!std::isfinite(distribution.x[index]) ||
+        !std::isfinite(distribution.y[index])) {
+      return failAs<InverseCpTarget>(
+          ErrorCategory::invalidArgument,
+          "inverseCp.invalidSurfaceDistribution",
+          "SurfaceDistribution contains a non-finite coordinate");
+    }
+    if (!std::isfinite(distribution.cp[index])) {
+      return failAs<InverseCpTarget>(
+          ErrorCategory::invalidArgument, "inverseCp.nonFiniteCp",
+          "SurfaceDistribution contains a non-finite Cp");
+    }
+    double station = distribution.x[index];
+    if (station < 0.0) {
+      if (station < -kSurfaceXOverChordTolerance) {
+        return failAs<InverseCpTarget>(
+            ErrorCategory::invalidArgument,
+            "inverseCp.invalidSurfaceDistribution",
+            "SurfaceDistribution x/c lies outside [0,1]");
+      }
+      station = 0.0;
+    } else if (station > 1.0) {
+      if (station > 1.0 + kSurfaceXOverChordTolerance) {
+        return failAs<InverseCpTarget>(
+            ErrorCategory::invalidArgument,
+            "inverseCp.invalidSurfaceDistribution",
+            "SurfaceDistribution x/c lies outside [0,1]");
+      }
+      station = 1.0;
+    } else if (std::abs(station - 1.0) <= kSurfaceXOverChordTolerance) {
+      station = 1.0;
+    }
+    x[index] = station;
+    if (station < x[leadingEdge]) {
+      leadingEdge = index;
+    }
+  }
+  if (x.front() != 1.0 || x.back() != 1.0) {
+    return failAs<InverseCpTarget>(
+        ErrorCategory::invalidArgument, "inverseCp.incompleteCoverage",
+        "SurfaceDistribution does not contain both TE endpoints at x/c = 1");
+  }
+  std::size_t leadingEdgeCount = 0;
+  for (const double station : x) {
+    if (station == x[leadingEdge]) {
+      ++leadingEdgeCount;
+    }
+  }
+  if (leadingEdgeCount != 1 || leadingEdge == 0 ||
+      leadingEdge + 1 >= count) {
+    return failAs<InverseCpTarget>(
+        ErrorCategory::invalidArgument, "inverseCp.missingSide",
+        "SurfaceDistribution does not contain one separated leading edge "
+        "with distinct upper and lower sides");
+  }
+  for (std::size_t index = 0; index < leadingEdge; ++index) {
+    if (!(x[index] > x[index + 1])) {
+      return failAs<InverseCpTarget>(
+          ErrorCategory::invalidArgument,
+          "inverseCp.nonMonotonic",
+          "The upper-surface x/c stations are not strictly decreasing");
+    }
+  }
+  for (std::size_t index = leadingEdge; index + 1 < count; ++index) {
+    if (!(x[index] < x[index + 1])) {
+      return failAs<InverseCpTarget>(
+          ErrorCategory::invalidArgument,
+          "inverseCp.nonMonotonic",
+          "The lower-surface x/c stations are not strictly increasing");
+    }
+  }
+
+  InverseCpTarget target;
+  target.upper.reserve(leadingEdge + 1);
+  for (std::size_t index = leadingEdge + 1; index-- > 0;) {
+    target.upper.push_back(InverseCpPoint{
+        index == leadingEdge ? 0.0 : x[index],
+        distribution.cp[index]});
+  }
+  target.lower.reserve(count - leadingEdge);
+  for (std::size_t index = leadingEdge; index < count; ++index) {
+    target.lower.push_back(InverseCpPoint{
+        index == leadingEdge ? 0.0 : x[index],
+        distribution.cp[index]});
+  }
+  const Result<void> structure =
+      validateInverseCpTargetStructure(target);
+  if (structure.isErr()) {
+    return Result<InverseCpTarget>::fail(structure.error());
+  }
+  return Result<InverseCpTarget>::ok(std::move(target));
+}
+
+Result<InverseCpTarget> inverseCpTargetWithStagnationAnchor(
+    const InverseCpTarget& target,
+    const InverseCpStagnationAnchor& anchor) {
+  const Result<void> structure =
+      validateInverseCpTargetStructure(target);
+  if (structure.isErr()) {
+    return Result<InverseCpTarget>::fail(structure.error());
+  }
+  if (!std::isfinite(anchor.xOverChord) || anchor.xOverChord < 0.0 ||
+      anchor.xOverChord > 1.0 ||
+      !std::isfinite(anchor.stagnationPressureCoefficient)) {
+    return Result<InverseCpTarget>::fail(Error::make(
+        ErrorCategory::invalidArgument, "inverseCp.invalidStagnationAnchor",
+        "The external Cp stagnation anchor is invalid.", "inverse.cpDraft"));
+  }
+  InverseCpTarget normalized = target;
+  std::vector<InverseCpPoint>& side =
+      anchor.side == InverseCpSide::upper ? normalized.upper
+                                          : normalized.lower;
+  const auto position = std::lower_bound(
+      side.begin(), side.end(), anchor.xOverChord,
+      [](const InverseCpPoint& point, double x) {
+        return point.xOverChord < x;
+      });
+  if (position != side.end() &&
+      position->xOverChord == anchor.xOverChord) {
+    position->pressureCoefficient =
+        anchor.stagnationPressureCoefficient;
+  } else {
+    side.insert(position, InverseCpPoint{
+                              anchor.xOverChord,
+                              anchor.stagnationPressureCoefficient});
+  }
+  if (!side.empty() && side.front().xOverChord == 0.0) {
+    side.front().pressureCoefficient =
+        anchor.stagnationPressureCoefficient;
+  }
+  const Result<void> normalizedStructure =
+      validateInverseCpTargetStructure(normalized);
+  if (normalizedStructure.isErr()) {
+    return Result<InverseCpTarget>::fail(normalizedStructure.error());
+  }
+  return Result<InverseCpTarget>::ok(std::move(normalized));
+}
+
 Result<InverseCpTarget> inverseQToCpTarget(
     const InverseTargetDistribution& distribution,
     std::span<const InverseCpSampleLocation> samplingGrid,
@@ -503,12 +664,21 @@ Result<InverseCpTarget> inverseQToCpTarget(
                                      "The distribution and sampling grids use "
                                      "different SSPEC stations");
     }
-    const Result<double> cp = pressureCoefficientFromIncompressibleQ(
-        distribution.points[index].incompressibleVelocityRatio, context);
-    if (cp.isErr()) {
-      return Result<InverseCpTarget>::fail(cp.error());
+    double cpValue = 0.0;
+    if (samplingGrid[index].qSign == InverseQSign::stagnation) {
+      // The stagnation sample is q == 0 by construction. Recomputing Cp from
+      // a small roundoff/relocated Q would put it a few 1e-5 below the
+      // canonical stagnation Cp and make a following target round trip fail.
+      cpValue = anchorCheck.value().stagnationPressureCoefficient;
+    } else {
+      const Result<double> cp = pressureCoefficientFromIncompressibleQ(
+          distribution.points[index].incompressibleVelocityRatio, context);
+      if (cp.isErr()) {
+        return Result<InverseCpTarget>::fail(cp.error());
+      }
+      cpValue = cp.value();
     }
-    const InverseCpPoint point{samplingGrid[index].xOverChord, cp.value()};
+    const InverseCpPoint point{samplingGrid[index].xOverChord, cpValue};
     if (samplingGrid[index].side == InverseCpSide::upper) {
       target.upper.push_back(point);
     } else {

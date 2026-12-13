@@ -137,10 +137,10 @@ class InverseCpPlotViewTests : public QObject {
 
     QCOMPARE(currentUpper->pen().style(), Qt::SolidLine);
     QCOMPARE(targetUpper->pen().style(), Qt::DashLine);
-    QVERIFY(currentUpper->pen().color().blue() >
-            currentUpper->pen().color().red());
-    QVERIFY(currentLower->pen().color().red() >
-            currentLower->pen().color().blue());
+    QVERIFY(currentUpper->pen().color().red() >
+            currentUpper->pen().color().blue());
+    QVERIFY(currentLower->pen().color().blue() >
+            currentLower->pen().color().red());
 
     QCOMPARE(view.currentPointCount(), std::size_t{3});
     QCOMPARE(view.targetPointCount(), std::size_t{3});
@@ -166,7 +166,7 @@ class InverseCpPlotViewTests : public QObject {
         plotOf(view, QStringLiteral("inverseCpDifferencePlot"));
     QVERIFY(plot != nullptr);
     QCOMPARE(plot->yAxis->label(),
-             QStringLiteral("Target Cp - Current Cp"));
+             QStringLiteral("\u0394Cp"));
     QCPGraph* upper =
         graphOf(plot, QStringLiteral("inverseCpDifferenceUpperGraph"));
     QCPGraph* lower =

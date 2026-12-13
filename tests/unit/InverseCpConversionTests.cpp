@@ -152,6 +152,88 @@ std::vector<InverseCpSampleLocation> uniformSamplingGrid(std::size_t count,
 
 }  // namespace
 
+TEST(unit, InverseCpTargetFromSurfaceDistribution) {
+  xfoil::SurfaceDistribution surface;
+  surface.kind = xfoil::SurfaceDistributionKind::inviscid;
+  surface.x = {1.0, 0.5, 0.0, 0.5, 1.0};
+  surface.y = {0.0, 0.05, 0.0, -0.05, 0.0};
+  surface.cp = {-0.2, -0.8, 1.0, 0.1, -0.1};
+  const auto target = xfoil::inverseCpTargetFromSurfaceDistribution(surface);
+  CHECK(target.isOk());
+  if (!target.isOk()) {
+    return;
+  }
+  CHECK_EQ(target.value().upper.size(), std::size_t{3});
+  CHECK_EQ(target.value().lower.size(), std::size_t{3});
+  CHECK_EQ(target.value().upper.front().xOverChord, 0.0);
+  CHECK_EQ(target.value().upper.back().xOverChord, 1.0);
+  CHECK_EQ(target.value().lower.front().xOverChord, 0.0);
+  CHECK_EQ(target.value().lower.back().xOverChord, 1.0);
+  CHECK_EQ(target.value().upper[1].pressureCoefficient, -0.8);
+  CHECK_EQ(target.value().lower[1].pressureCoefficient, 0.1);
+  CHECK_EQ(target.value().upper.back().pressureCoefficient, -0.2);
+  CHECK_EQ(target.value().lower.back().pressureCoefficient, -0.1);
+}
+
+TEST(unit, InverseCpTargetFromSurfaceDistributionCanonicalizesLeadingEdge) {
+  xfoil::SurfaceDistribution surface;
+  surface.x = {1.0, 0.5, 1.0e-5, 0.5, 1.0};
+  surface.y = {0.0, 0.05, 0.0, -0.05, 0.0};
+  surface.cp = {-0.2, -0.8, 1.0, 0.1, -0.1};
+  const auto target = xfoil::inverseCpTargetFromSurfaceDistribution(surface);
+  CHECK(target.isOk());
+  if (!target.isOk()) {
+    return;
+  }
+  CHECK_EQ(target.value().upper.front().xOverChord, 0.0);
+  CHECK_EQ(target.value().lower.front().xOverChord, 0.0);
+  CHECK_EQ(target.value().upper.size(), std::size_t{3});
+  CHECK_EQ(target.value().lower.size(), std::size_t{3});
+  CHECK_EQ(target.value().upper.front().pressureCoefficient, 1.0);
+  CHECK_EQ(target.value().lower.front().pressureCoefficient, 1.0);
+}
+
+TEST(unit, InverseCpTargetFromSurfaceDistributionClampsChordRoundoff) {
+  xfoil::SurfaceDistribution surface;
+  surface.kind = xfoil::SurfaceDistributionKind::inviscid;
+  surface.x = {1.0 + 5.0e-13, 0.5, 0.0, 0.5, 1.0 - 5.0e-13};
+  surface.y = {0.0, 0.05, 0.0, -0.05, 0.0};
+  surface.cp = {-0.2, -0.8, 1.0, 0.1, -0.1};
+  const auto target = xfoil::inverseCpTargetFromSurfaceDistribution(surface);
+  CHECK(target.isOk());
+  if (!target.isOk()) {
+    return;
+  }
+  CHECK_EQ(target.value().upper.back().xOverChord, 1.0);
+  CHECK_EQ(target.value().lower.back().xOverChord, 1.0);
+
+  auto invalid = surface;
+  invalid.x.front() = 1.0 + 1.0e-4;
+  CHECK(xfoil::inverseCpTargetFromSurfaceDistribution(invalid).isErr());
+  invalid = surface;
+  invalid.x[2] = -1.0e-4;
+  CHECK(xfoil::inverseCpTargetFromSurfaceDistribution(invalid).isErr());
+}
+
+TEST(unit, InverseCpTargetFromSurfaceDistributionRejectsInvalid) {
+  xfoil::SurfaceDistribution surface;
+  surface.x = {1.0, 0.5, 0.0, 0.5, 1.0};
+  surface.y = {0.0, 0.05, 0.0, -0.05, 0.0};
+  surface.cp = {-0.2, -0.8, 1.0, 0.1, -0.1};
+  auto invalid = surface;
+  invalid.cp.pop_back();
+  CHECK(xfoil::inverseCpTargetFromSurfaceDistribution(invalid).isErr());
+  invalid = surface;
+  invalid.cp[1] = std::numeric_limits<double>::quiet_NaN();
+  CHECK(xfoil::inverseCpTargetFromSurfaceDistribution(invalid).isErr());
+  invalid = surface;
+  invalid.x[1] = 0.0;
+  CHECK(xfoil::inverseCpTargetFromSurfaceDistribution(invalid).isErr());
+  invalid = surface;
+  invalid.x[0] = 0.9;
+  CHECK(xfoil::inverseCpTargetFromSurfaceDistribution(invalid).isErr());
+}
+
 TEST(unit, InverseCpScalarRoundTrip) {
   for (double mach : {0.0, 0.2, 0.3, 0.5}) {
     const InverseCpConversionContext context = makeContext(mach);
@@ -649,6 +731,39 @@ TEST(unit, InverseQToCpRoundTrip) {
   CHECK_NEAR(back.value().lower[1].pressureCoefficient,
              target.lower[4].pressureCoefficient, kRoundTripTol,
              kRoundTripTol);
+}
+
+TEST(unit, InverseQToCpForcesCanonicalStagnationCp) {
+  const double mach = 0.3;
+  const InverseCpConversionContext context = makeContext(mach);
+  const std::vector<double> nodes{0.0, 0.1, 0.3, 0.6, 1.0};
+  const auto target = makeTarget(
+      mach, [](double value) { return -1.2 * value; },
+      [](double value) { return -1.2 * value; }, nodes, nodes);
+  const std::vector<double> sspec{0.0, 0.2, 0.5, 0.8, 1.0};
+  const std::vector<double> sampleX{1.0, 0.3, 0.0, 0.3, 1.0};
+  const std::vector<InverseCpSide> sides{
+      InverseCpSide::upper, InverseCpSide::upper, InverseCpSide::upper,
+      InverseCpSide::lower, InverseCpSide::lower};
+  const auto grid = makeGrid(sspec, sampleX, sides, 2);
+  auto distribution =
+      xfoil::inverseCpTargetToQ(target, grid, context);
+  CHECK(distribution.isOk());
+  if (distribution.isErr()) {
+    return;
+  }
+  // A relocated stagnation station can carry a small nonzero Q here; the
+  // Q-to-Cp reconstruction must still emit the canonical stagnation Cp.
+  distribution.value().points[2].incompressibleVelocityRatio = 0.00375;
+  const auto back =
+      xfoil::inverseQToCpTarget(distribution.value(), grid, context);
+  CHECK(back.isOk());
+  if (back.isErr()) {
+    return;
+  }
+  const double stagnation = cpStagnation(mach);
+  CHECK_NEAR(back.value().upper.front().pressureCoefficient, stagnation,
+             1.0e-12, 1.0e-12);
 }
 
 TEST(unit, InverseQToCpGridMismatch) {

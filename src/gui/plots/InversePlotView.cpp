@@ -106,9 +106,10 @@ InversePlotView::InversePlotView(Kind kind, QWidget* parent)
   plot_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
   plot_->legend->setVisible(false);
   plot_->xAxis->setLabel(QStringLiteral("Normalized arc length S/S(N)"));
-  plot_->yAxis->setLabel(kind_ == Kind::distribution
-                             ? QStringLiteral("Incompressible Q")
-                             : QStringLiteral("Target Q - Current Q"));
+  plot_->yAxis->setLabel(
+      kind_ == Kind::distribution
+          ? QStringLiteral("Incompr. velocity ratio (Q)")
+          : QStringLiteral("\u0394 velocity ratio (Q)"));
 
   currentGraph_ = plot_->addGraph(plot_->xAxis, plot_->yAxis);
   currentGraph_->setObjectName(QStringLiteral("inverseCurrentGraph"));
@@ -203,11 +204,13 @@ void InversePlotView::showEvent(QShowEvent* event) {
   QWidget::showEvent(event);
   if (firstShow_) {
     firstShow_ = false;
-    QTimer::singleShot(0, this, [this]() {
-      if (hasData_ && fitCallback_) {
-        fitCallback_();
-      }
-    });
+    if (firstShowFitEnabled_) {
+      QTimer::singleShot(0, this, [this]() {
+        if (hasData_ && fitCallback_) {
+          fitCallback_();
+        }
+      });
+    }
   }
 }
 
@@ -451,6 +454,14 @@ void InversePlotView::setXRange(double lower, double upper) {
   plot_->replot();
 }
 
+void InversePlotView::setYRange(double lower, double upper) {
+  if (!std::isfinite(lower) || !std::isfinite(upper) || lower >= upper) {
+    return;
+  }
+  plot_->yAxis->setRange(lower, upper);
+  plot_->replot();
+}
+
 bool InversePlotView::dataXBounds(double& lower,
                                   double& upper) const noexcept {
   QCPGraph* const graphs[] = {currentGraph_, targetGraph_, differenceGraph_};
@@ -470,6 +481,31 @@ bool InversePlotView::dataXBounds(double& lower,
       } else {
         lower = std::min(lower, it->key);
         upper = std::max(upper, it->key);
+      }
+    }
+  }
+  return any;
+}
+
+bool InversePlotView::dataYBounds(double& lower,
+                                  double& upper) const noexcept {
+  QCPGraph* const graphs[] = {currentGraph_, targetGraph_, differenceGraph_};
+  bool any = false;
+  for (QCPGraph* graph : graphs) {
+    if (!graph->visible() || graph->dataCount() == 0) {
+      continue;
+    }
+    const auto data = graph->data();
+    for (auto it = data->constBegin(); it != data->constEnd(); ++it) {
+      if (!std::isfinite(it->value)) {
+        continue;
+      }
+      if (!any) {
+        lower = upper = it->value;
+        any = true;
+      } else {
+        lower = std::min(lower, it->value);
+        upper = std::max(upper, it->value);
       }
     }
   }
@@ -607,6 +643,10 @@ void InversePlotView::setXRangeChangedCallback(XRangeCallback callback) {
 
 void InversePlotView::setFitCallback(FitCallback callback) {
   fitCallback_ = std::move(callback);
+}
+
+void InversePlotView::setFirstShowFitEnabled(bool enabled) {
+  firstShowFitEnabled_ = enabled;
 }
 
 InversePlotAxisLink::InversePlotAxisLink(InversePlotView* first,

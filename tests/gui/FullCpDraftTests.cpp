@@ -240,6 +240,29 @@ class FullCpDraftTests : public QObject {
                           xfoil::inverseCpDraftMinimumSpacing, error));
   }
 
+  void stagnationAnchorRestoredAfterDistantEdit() {
+    InverseCpTarget base;
+    base.upper = {{0.0, 1.0},
+                  {0.001027, 0.99999},
+                  {0.5, -0.5},
+                  {1.0, -0.1}};
+    base.lower = {{0.0, 1.0}, {0.5, -0.2}, {1.0, 0.0}};
+    const InverseCpStagnationAnchor fixed = stagnation(0.001027);
+    FullCpDraft draft;
+    std::string error;
+    QVERIFY(draft.begin(base, fixed, error));
+    QVERIFY(draft.addNode(InverseCpSide::upper, 0.7, error));
+    QVERIFY(draft.moveNode(InverseCpSide::upper, 0, 0.7, -0.2, error));
+    bool found = false;
+    for (const InverseCpPoint& point : draft.editedTarget().upper) {
+      if (point.xOverChord == 0.001027) {
+        found = true;
+        QVERIFY(std::abs(point.pressureCoefficient - 1.0) <= 1.0e-15);
+      }
+    }
+    QVERIFY(found);
+  }
+
   void spacingIsIndependentOfBaselineResolution() {
     for (const std::size_t count : {std::size_t{5}, std::size_t{80},
                                     std::size_t{400}}) {

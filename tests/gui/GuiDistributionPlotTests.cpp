@@ -203,7 +203,7 @@ class GuiDistributionPlotTests : public QObject {
     QCOMPARE(plot->graph(1)->scatterStyle().shape(),
              QCPScatterStyle::ssCircle);
     QCOMPARE(plot->graph(1)->scatterStyle().pen().color(),
-             QColor(198, 93, 27));
+             QColor(28, 84, 140));
     QTest::mouseClick(plot, Qt::RightButton, Qt::ControlModifier,
                       QPoint(100, 100));
     QVERIFY(!first.sampleMarkersEnabled());

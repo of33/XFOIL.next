@@ -89,9 +89,13 @@ class InversePlotView : public QWidget {
   void fitVisibleData();
   void fitYVisibleData();
   void setXRange(double lower, double upper);
+  void setYRange(double lower, double upper);
 
   [[nodiscard]]
   bool dataXBounds(double& lower, double& upper) const noexcept;
+
+  [[nodiscard]]
+  bool dataYBounds(double& lower, double& upper) const noexcept;
 
   [[nodiscard]]
   bool hasData() const noexcept {
@@ -134,6 +138,7 @@ class InversePlotView : public QWidget {
 
   void setXRangeChangedCallback(XRangeCallback callback);
   void setFitCallback(FitCallback callback);
+  void setFirstShowFitEnabled(bool enabled);
   void setPointSelectionCallback(PointSelectionCallback callback);
   void setSelectionCancelledCallback(std::function<void()> callback);
   void setMarkerSelectionMode(bool enabled);
@@ -182,6 +187,7 @@ class InversePlotView : public QWidget {
   std::size_t currentPointCount_{0};
   std::size_t targetPointCount_{0};
   bool firstShow_{true};
+  bool firstShowFitEnabled_{true};
 };
 
 }  // namespace xfoil::gui

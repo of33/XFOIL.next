@@ -45,8 +45,8 @@
 namespace xfoil::gui {
 namespace {
 
-const QColor kUpperColor(28, 84, 140);
-const QColor kLowerColor(198, 93, 27);
+const QColor kUpperColor(192, 57, 43);
+const QColor kLowerColor(28, 84, 140);
 const QColor kSampleColor(42, 118, 188);
 
 QVector<double> toVector(const std::vector<double>& values) {

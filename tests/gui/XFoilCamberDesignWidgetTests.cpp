@@ -403,8 +403,8 @@ class XFoilCamberDesignWidgetTests : public QObject {
     QCOMPARE(resultSplitter->orientation(), Qt::Horizontal);
     QCOMPARE(resultSplitter->count(), 2);
     const QList<int> resultSizes = resultSplitter->sizes();
-    QVERIFY(resultSizes.at(0) > resultSizes.at(1));
-    QVERIFY(std::abs(resultSizes.at(0) * 100 / widget.width() - 55) <= 6);
+    QVERIFY(resultSizes.at(0) < resultSizes.at(1));
+    QVERIFY(std::abs(resultSizes.at(0) * 100 / widget.width() - 40) <= 6);
 
     QSplitter* distributionsSplitter = widget.findChild<QSplitter*>(
         QStringLiteral("distributionsSplitter"));

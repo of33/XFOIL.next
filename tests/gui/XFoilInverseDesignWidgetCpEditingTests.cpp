@@ -51,6 +51,8 @@
 #include "InverseDesignDialogs.h"
 #include "plots/InverseCpPlotView.h"
 #include "qcustomplot.h"
+#include "xfoil/AnalysisData.h"
+#include "xfoil/InverseCpConversion.h"
 #include "xfoil/core/geometry/Naca.h"
 #include "xfoil/gui/XFoilInverseDesignWidget.h"
 
@@ -204,7 +206,7 @@ class XFoilInverseDesignWidgetCpEditingTests : public QObject {
         QStringLiteral("inverseCpDifferencePlot"));
     QVERIFY(differencePlot != nullptr);
     QCOMPARE(differencePlot->yAxis->label(),
-             QStringLiteral("Edited Cp - baseline Cp"));
+             QStringLiteral("\u0394Cp"));
     QVERIFY(child<QPushButton>(
                 widget, "fullInverseApplyCpTargetButton")->isEnabled());
     QVERIFY(child<QPushButton>(
@@ -331,9 +333,8 @@ class XFoilInverseDesignWidgetCpEditingTests : public QObject {
     QCoreApplication::processEvents();
     QCOMPARE(upper->dataCount(), 1);
     QVERIFY(std::abs(upper->data()->at(0)->key - originalX) < 1.0e-9);
-    QLabel* status = child<QLabel>(widget, "fullInverseStatusLabel");
-    QVERIFY(status != nullptr);
-    QCOMPARE(status->text(), QStringLiteral("Last Cp drag undone"));
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("fullInverseStatusLabel")) == nullptr);
   }
 
   void differencePlotFollowsMovedNode() {
@@ -409,10 +410,8 @@ class XFoilInverseDesignWidgetCpEditingTests : public QObject {
     operating->click();
     QCoreApplication::processEvents();
     QVERIFY(applied);
-    QLabel* status = child<QLabel>(widget, "fullInverseStatusLabel");
-    QVERIFY(status != nullptr);
-    QVERIFY(status->text().contains(
-        QStringLiteral("Operating point updated")));
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("fullInverseStatusLabel")) == nullptr);
 
     auto* tabs = child<QTabWidget>(widget, "fullInverseResultTabs");
     QVERIFY(tabs != nullptr);
@@ -487,10 +486,8 @@ class XFoilInverseDesignWidgetCpEditingTests : public QObject {
     QCoreApplication::processEvents();
     QVERIFY(applied);
     QCOMPARE(user->dataCount(), 1);
-    QLabel* status = child<QLabel>(widget, "fullInverseStatusLabel");
-    QVERIFY(status != nullptr);
-    QVERIFY(status->text().contains(
-        QStringLiteral("Cp draft unchanged")));
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("fullInverseStatusLabel")) == nullptr);
     QVERIFY(child<QPushButton>(
                 widget, "fullInverseApplyCpTargetButton")->isVisible());
   }
@@ -536,7 +533,7 @@ class XFoilInverseDesignWidgetCpEditingTests : public QObject {
         QStringLiteral("inverseCpDifferencePlot"));
     QVERIFY(differencePlot != nullptr);
     QCOMPARE(differencePlot->yAxis->label(),
-             QStringLiteral("Applied Cp - baseline Cp"));
+             QStringLiteral("\u0394Cp"));
     QVERIFY(!apply->isEnabled());
     QVERIFY(!apply->isVisible());
     QVERIFY(child<QPushButton>(
@@ -550,7 +547,7 @@ class XFoilInverseDesignWidgetCpEditingTests : public QObject {
     QCoreApplication::processEvents();
     QCOMPARE(upper->dataCount(), 0);
     QCOMPARE(differencePlot->yAxis->label(),
-             QStringLiteral("Edited Cp - baseline Cp"));
+             QStringLiteral("\u0394Cp"));
   }
 
   void applyOutOfRangeKeepsDraftEditable() {
@@ -609,9 +606,8 @@ class XFoilInverseDesignWidgetCpEditingTests : public QObject {
     QVERIFY(apply->isVisible());
     QVERIFY(!child<QPushButton>(
                  widget, "fullInverseEditCpTargetButton")->isVisible());
-    QLabel* status = child<QLabel>(widget, "fullInverseStatusLabel");
-    QVERIFY(status != nullptr);
-    QVERIFY(!status->text().isEmpty());
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("fullInverseStatusLabel")) == nullptr);
   }
 
   void cancelLeavesWorkspaceUntouched() {
@@ -643,14 +639,168 @@ class XFoilInverseDesignWidgetCpEditingTests : public QObject {
         QStringLiteral("inverseCpDifferencePlot"));
     QVERIFY(differencePlot != nullptr);
     QCOMPARE(differencePlot->yAxis->label(),
-             QStringLiteral("Target Cp - Current Cp"));
-    QLabel* status = child<QLabel>(widget, "fullInverseStatusLabel");
-    QVERIFY(status != nullptr);
-    QCOMPARE(status->text(), QStringLiteral("Full Cp editing cancelled"));
+             QStringLiteral("\u0394Cp"));
+    QVERIFY(widget.findChild<QLabel*>(
+                QStringLiteral("fullInverseStatusLabel")) == nullptr);
     QVERIFY(child<QPushButton>(
                 widget, "fullInverseEditCpTargetButton")->isVisible());
     QVERIFY(!child<QPushButton>(
                  widget, "fullInverseApplyCpTargetButton")->isVisible());
+  }
+
+  void externalFullTargetOpensWithoutDirtyAndClears() {
+    XFoilInverseDesignWidget widget;
+    beginSetup(widget);
+    xfoil::InverseCpTarget target;
+    xfoil::InverseCpConversionContext context;
+    context.machNumber = 0.0;
+    const auto stagnation =
+        xfoil::pressureCoefficientFromIncompressibleQ(0.0, context);
+    QVERIFY(stagnation.isOk());
+    const double cp0 = stagnation.value() - 1.0e-9;
+    target.upper = {{0.0, cp0}, {0.001, cp0}, {0.005, cp0},
+                    {0.010, cp0}, {0.5, -1.0}, {1.0, -0.2}};
+    target.lower = {{0.0, cp0}, {0.001, cp0}, {0.005, cp0},
+                    {0.010, cp0}, {0.5, 0.5}, {1.0, -0.1}};
+    QVERIFY(widget.openFullCpDraftFromExternalTarget(
+                target, context, QStringLiteral("from Analysis"))
+                .isOk());
+    QVERIFY(widget.hasLocalCpDraft());
+    QVERIFY(!widget.isDirty());
+    QVERIFY(child<QPushButton>(
+                widget, "fullInverseApplyCpTargetButton")->isVisible());
+    QVERIFY(child<QPushButton>(
+                widget, "fullInverseCreateCpFromAnalysisButton")->isVisible());
+
+    widget.clearExternalCpDrafts();
+    QVERIFY(!widget.hasLocalCpDraft());
+    QVERIFY(!widget.isDirty());
+
+    QVERIFY(widget.openFullCpDraftFromExternalTarget(
+                target, context, QStringLiteral("from Analysis"))
+                .isOk());
+    child<QPushButton>(
+        widget, "fullInverseApplyCpTargetButton")->click();
+    QTRY_VERIFY_WITH_TIMEOUT(widget.isDirty(), 5000);
+    QVERIFY(widget.fullInverseDirty());
+    QVERIFY(widget.hasLocalCpDraft());
+  }
+
+  void externalFullBaselineShowsLoadedTarget() {
+    XFoilInverseDesignWidget widget;
+    beginSetup(widget);
+    xfoil::InverseCpTarget target;
+    xfoil::InverseCpConversionContext context;
+    context.machNumber = 0.0;
+    target.upper = {{0.0, 1.0},   {0.1, -1.5}, {0.3, -3.0},
+                    {0.6, -4.0},  {0.8, -2.0}, {1.0, -0.2}};
+    target.lower = {{0.0, 1.0},   {0.1, 0.8},  {0.3, 0.4},
+                    {0.6, 0.1},   {0.8, 0.0},  {1.0, -0.1}};
+    QVERIFY(widget.openFullCpDraftFromExternalTarget(target, context).isOk());
+    QCustomPlot* plot = cpPlot(widget);
+    QCPGraph* baseline = graphOf(plot, "inverseCpBaselineUpperGraph");
+    QVERIFY(baseline != nullptr);
+    QVERIFY(baseline->dataCount() >= 2);
+    bool found = false;
+    double value = 0.0;
+    const auto data = baseline->data();
+    for (int index = 0; index < baseline->dataCount(); ++index) {
+      if (std::abs(data->at(index)->key - 0.6) < 1.0e-9) {
+        found = true;
+        value = data->at(index)->value;
+        break;
+      }
+    }
+    QVERIFY(found);
+    // The visible y axis negates Cp, so the external Cp = -4.0 must appear
+    // as +4.0 on the baseline curve.
+    QVERIFY(std::abs(value - 4.0) < 1.0e-6);
+  }
+
+  void externalFullBaselineShowsConvertedAnalysisSurface() {
+    XFoilInverseDesignWidget widget;
+    beginSetup(widget);
+    constexpr double kPi = 3.14159265358979323846;
+    const int n = 160;
+    xfoil::SurfaceDistribution surface;
+    surface.kind = xfoil::SurfaceDistributionKind::inviscid;
+    for (int index = 0; index <= n; ++index) {
+      const double theta = kPi * index / n;
+      const double x = 0.5 * (1.0 + std::cos(theta));  // TE upper -> LE
+      surface.x.push_back(x);
+      surface.y.push_back(0.0);
+      surface.cp.push_back(-2.0 - x);
+    }
+    surface.cp[n] = 1.0;  // leading-edge stagnation, Mach 0
+    for (int index = 1; index <= n; ++index) {
+      const double theta = kPi * index / n;
+      const double x = 0.5 * (1.0 - std::cos(theta));  // LE -> TE lower
+      surface.x.push_back(x);
+      surface.y.push_back(0.0);
+      surface.cp.push_back(0.3 - x);
+    }
+    const auto converted =
+        xfoil::inverseCpTargetFromSurfaceDistribution(surface);
+    QVERIFY(converted.isOk());
+    xfoil::InverseCpConversionContext context;
+    context.machNumber = 0.0;
+    QVERIFY(widget.openFullCpDraftFromExternalTarget(converted.value(),
+                                                     context)
+                .isOk());
+    QCustomPlot* plot = cpPlot(widget);
+    QCPGraph* baseline = graphOf(plot, "inverseCpBaselineUpperGraph");
+    QVERIFY(baseline != nullptr);
+    // x/c = 0.5 is an exact panel node; external upper Cp = -2.5, so the
+    // negated visible baseline value must be 2.5 (not the inverse current Cp).
+    bool found = false;
+    double value = 0.0;
+    const auto data = baseline->data();
+    for (int index = 0; index < baseline->dataCount(); ++index) {
+      if (std::abs(data->at(index)->key - 0.5) < 1.0e-9) {
+        found = true;
+        value = data->at(index)->value;
+        break;
+      }
+    }
+    QVERIFY(found);
+    QVERIFY(std::abs(value - 2.5) < 1.0e-6);
+  }
+
+  void externalInvalidTargetKeepsActiveDraft() {
+    XFoilInverseDesignWidget widget;
+    beginSetup(widget);
+    startEditing(widget);
+    QVERIFY(widget.hasLocalCpDraft());
+    xfoil::InverseCpTarget invalid;
+    invalid.upper = {{0.0, 1.0}};
+    invalid.lower = {{0.0, 1.0}, {1.0, -0.1}};
+    xfoil::InverseCpConversionContext context;
+    context.machNumber = 0.0;
+    QVERIFY(widget.openFullCpDraftFromExternalTarget(invalid, context)
+                .isErr());
+    QVERIFY(widget.hasLocalCpDraft());
+    QVERIFY(!widget.isDirty());
+    child<QPushButton>(
+        widget, "fullInverseCancelCpEditingButton")->click();
+    QVERIFY(!widget.hasLocalCpDraft());
+    QVERIFY(!widget.isDirty());
+  }
+
+  void externalFullTargetRejectsMachMismatchAndWrongMode() {
+    XFoilInverseDesignWidget widget;
+    beginSetup(widget);
+    xfoil::InverseCpTarget target;
+    target.upper = {{0.0, 1.0}, {0.5, 1.0}, {1.0, 1.0}};
+    target.lower = {{0.0, 1.0}, {0.5, 1.0}, {1.0, 1.0}};
+    xfoil::InverseCpConversionContext context;
+    context.machNumber = 0.2;
+    QVERIFY(widget.openFullCpDraftFromExternalTarget(target, context).isErr());
+    QVERIFY(!widget.hasLocalCpDraft());
+    QVERIFY(!widget.isDirty());
+    context.machNumber = 0.0;
+    QVERIFY(widget.setSelectedCpEditingBasis(target, context).isErr());
+    QVERIFY(!widget.hasLocalCpDraft());
+    QVERIFY(!widget.isDirty());
   }
 
   void controlPointDialogAppliesToSameDraft() {

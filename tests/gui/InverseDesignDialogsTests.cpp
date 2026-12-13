@@ -183,7 +183,7 @@ class InverseDesignDialogsTests : public QObject {
     QCOMPARE(dialog.table()->horizontalHeaderItem(0)->text(),
              QStringLiteral("Normalized arc length S/S(N)"));
     QCOMPARE(dialog.table()->horizontalHeaderItem(1)->text(),
-             QStringLiteral("Incompressible Q"));
+             QStringLiteral("Incompressible velocity ratio (Q)"));
     QCOMPARE(dialog.valuesTable()->rowCount(), 2);
     QCOMPARE(dialog.specCombo()->count(), 2);
     QCOMPARE(dialog.specCombo()->itemText(0), QStringLiteral("Alpha"));

@@ -343,6 +343,11 @@ bool FullCpDraft::evaluate(std::string& error) {
 
   edited_ = edited.value();
   baselineOnGrid_ = base.value();
+  // The canonical stagnation station is a fixed anchor. Q-to-Cp reconstruction
+  // and the additive draft spline can leave it a few 1e-5 away from the
+  // canonical stagnation value; restore it exactly before exposing the target.
+  forceStagnationAnchor(edited_);
+  forceStagnationAnchor(baselineOnGrid_);
   delta_ = InverseCpTarget{};
   if (edited_.upper.size() != baselineOnGrid_.upper.size() ||
       edited_.lower.size() != baselineOnGrid_.lower.size()) {
@@ -374,6 +379,29 @@ bool FullCpDraft::evaluate(std::string& error) {
             baselineOnGrid_.lower[index].pressureCoefficient});
   }
   return true;
+}
+
+void FullCpDraft::forceStagnationAnchor(InverseCpTarget& target) const {
+  std::vector<InverseCpPoint>& side =
+      stagnation_.side == InverseCpSide::upper ? target.upper : target.lower;
+  const auto position = std::lower_bound(
+      side.begin(), side.end(), stagnation_.xOverChord,
+      [](const InverseCpPoint& point, double x) {
+        return point.xOverChord < x;
+      });
+  if (position != side.end() &&
+      position->xOverChord == stagnation_.xOverChord) {
+    position->pressureCoefficient =
+        stagnation_.stagnationPressureCoefficient;
+  } else {
+    side.insert(position, InverseCpPoint{
+                              stagnation_.xOverChord,
+                              stagnation_.stagnationPressureCoefficient});
+  }
+  if (!side.empty() && side.front().xOverChord == 0.0) {
+    side.front().pressureCoefficient =
+        stagnation_.stagnationPressureCoefficient;
+  }
 }
 
 bool FullCpDraft::addNode(InverseCpSide side, double xOverChord,
