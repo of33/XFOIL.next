@@ -541,8 +541,9 @@ public station contract, preserve canonical inner slope-break duplicates, do no
 file I/O and perform no workspace mutation.
 `camberSplineDraftMinimumSpacing` is a semantically own interactive-node
 conditioning constant; it is not the inverse-Cp spacing, a grid-comparison
-tolerance or a pixel radius. CDES-SPL-1 introduces the evaluators and grid only;
-it does not add graphical node editing.
+tolerance or a pixel radius. CDES-SPL-2 uses these evaluators and the worker
+snapshot grid for the graphical absolute Added-Camber editor. Graphical
+Added-Loading node editing remains for a later slice.
 
 ### TFAC, TSET and HIGH
 
@@ -2590,8 +2591,9 @@ The compact upper header shows the airfoil name, working point count,
 `Loading`), reset and the source overlay option. Four compact operation groups
 expose the existing workspace API:
 
-- Added Camber: `SETC`, the modal local Added-Camber draft for `INPC`, and the
-  read-only `Show Added Camber Values…` viewer;
+- Added Camber: `SETC`, the graphical absolute Added-Camber spline editor
+  (`Edit Added Camber`), its numeric `Control points…` editor for `INPC`, and
+  the read-only `Show Added Camber Values…` viewer;
 - Added Loading: the modal local Added-Loading draft for `INPP` with the
   explicit `Delta Cp = Cp lower - Cp upper` sign convention, the read-only
   `Show Loading Values…` viewer, and `Create from Analysis Cp…`;
@@ -2679,13 +2681,31 @@ The Analysis operating-point chooser is now one internal shared component used
 by both Inverse Design and the Camber `Create from Analysis Cp…` action; the
 Camber workflow keeps its own last-selection memory and its existing
 nonconvergence, geometry-mismatch and staging-replacement confirmations, and it
-does not add a viscous-Cp warning. The existing modal Added-Camber/Loading edit
-dialogs remain functional in this foundation slice. The worker snapshot carries
-the owning `CamberEvaluationGrid`, and the public pure
+does not add a viscous-Cp warning. The Added-Loading modal editor remains functional; the
+Added-Camber path is replaced by the graphical editor in CDES-SPL-2. The worker
+snapshot carries the owning `CamberEvaluationGrid`, and the public pure
 `evaluateAddedCamberSplineDraft()` / `evaluateAddedLoadingSplineDraft()`
 functions use the same canonical kernels and grid for later live previews.
 CDES-SPL-1 adds no graphical node editing, no Apply/Cancel graphical draft UI,
 no automatic ADD or analysis start and no new file I/O.
+
+CDES-SPL-2 adds the graphical absolute Added-Camber editor. `Edit Added Camber`
+starts from explicit `(0,0)`/`(1,0)` points for `None`, the canonical Added
+Camber definition for `addedCamber`, or the generated line for `addedLoading`
+after a No/Yes confirmation that editing replaces the Loading definition only
+when applied. The editor shows a dashed baseline, solid live curve, normal
+nodes and preserve-only slope-break pairs. Ctrl+left-click inserts on the curve,
+Alt+left-click removes a normal node, and left-drag moves nodes. Existing exact
+inner duplicate x/c pairs keep their x fixed; only y is editable, and they
+cannot be deleted individually. Normal distinct x nodes use
+`camberSplineDraftMinimumSpacing`. Every change is evaluated through
+`evaluateAddedCamberSplineDraft()` on the worker snapshot grid, so the live curve
+matches Apply. `Control points…` edits the same absolute draft numerically;
+`Apply` uses `setAddedCamberFromPoints()` and never calls ADD, and `Cancel`
+discards the local draft. The read-only viewer shows the draft control points
+with `Draft values — not yet applied` until Apply. Added Loading keeps its
+existing modal editor; no graphical Added-Loading editing, automatic ADD,
+analysis start or file I/O is added.
 
 GDES-6 adds explicit host transfer between Analysis and Geometry Design. The
 host takes an owning `output()` snapshot, rejects a transfer while Analysis is

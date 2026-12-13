@@ -61,7 +61,9 @@
 #include <QWidget>
 
 #include "CamberDraftDialog.h"
+#include "CamberSplineControlPointDialog.h"
 #include "CamberValuesDialog.h"
+#include "model/AddedCamberSplineDraft.h"
 #include "xfoil/CamberDesignConversion.h"
 #include "plots/CamberDistributionPlotView.h"
 #include "plots/CamberStagingPlotView.h"
@@ -142,6 +144,8 @@ QString airfoilName(const geometry::AirfoilGeometry& geometry) {
 
 QString successText(CamberDesignOperationKind kind) {
   switch (kind) {
+    case CamberDesignOperationKind::setCamberPoints:
+      return QStringLiteral("Added camber applied");
     case CamberDesignOperationKind::setLoadingPoints:
       return QStringLiteral("Loading applied");
     case CamberDesignOperationKind::scaleStagedAddition:
@@ -152,7 +156,6 @@ QString successText(CamberDesignOperationKind kind) {
       return QStringLiteral(
           "Added camber applied to working geometry");
     case CamberDesignOperationKind::setCurrentCamberline:
-    case CamberDesignOperationKind::setCamberPoints:
     case CamberDesignOperationKind::scaleThicknessCamber:
     case CamberDesignOperationKind::setThicknessCamberTargets:
     case CamberDesignOperationKind::moveHighPoints:
@@ -169,6 +172,12 @@ bool hasStaging(const CamberStagingReport& report) {
 
 class XFoilCamberDesignWidget::Impl {
  public:
+  struct AppliedCamberComparison {
+    std::vector<AddedCamberPoint> appliedCurve;
+    std::vector<AddedCamberPoint> baselineCurve;
+    std::vector<AddedCamberPoint> controlPoints;
+  };
+
   explicit Impl(XFoilCamberDesignWidget* owner) : owner_(owner) {
     ensureMetaTypes();
     buildUi();
@@ -217,6 +226,7 @@ class XFoilCamberDesignWidget::Impl {
     buildOperations(workspaceLayout);
 
     buildResultArea();
+    connectCamberDraftInteractions();
 
     mainSplitter_->addWidget(workspacePanel_);
     mainSplitter_->addWidget(resultSplitter_);
@@ -233,6 +243,13 @@ class XFoilCamberDesignWidget::Impl {
                      });
     QObject::connect(resetButton_, &QPushButton::clicked, owner_,
                      [this]() { (void)resetToSource(); });
+    QObject::connect(stagingTabs_, &QTabWidget::currentChanged, owner_,
+                     [this](int index) {
+                       if (index != 0 &&
+                           addedCamberPlot_->draftDragActive()) {
+                         addedCamberPlot_->cancelDraftDrag();
+                       }
+                     });
 
     connectOperationControls();
     equalizeOperationFrameHeights();
@@ -438,18 +455,68 @@ class XFoilCamberDesignWidget::Impl {
         new QVBoxLayout(addedCamberGroup_);
     addedCamberLayout->setContentsMargins(4, 3, 4, 4);
     addedCamberLayout->setSpacing(3);
+
+    addedCamberActionStack_ = new QStackedWidget(addedCamberGroup_);
+    addedCamberActionStack_->setObjectName(
+        QStringLiteral("addedCamberActionStack"));
+
+    auto* idlePage = new QWidget(addedCamberActionStack_);
+    auto* idleLayout = new QVBoxLayout(idlePage);
+    idleLayout->setContentsMargins(0, 0, 0, 0);
+    idleLayout->setSpacing(3);
     addedCamberCurrentButton_ = new QPushButton(
-        QStringLiteral("Use current camberline"), addedCamberGroup_);
+        QStringLiteral("Use current camberline"), idlePage);
     addedCamberCurrentButton_->setObjectName(
         QStringLiteral("addedCamberCurrentButton"));
     addedCamberCurrentButton_->setMaximumHeight(22);
     addedCamberEditButton_ = new QPushButton(
-        QStringLiteral("Edit Added Camber"), addedCamberGroup_);
+        QStringLiteral("Edit Added Camber"), idlePage);
     addedCamberEditButton_->setObjectName(
         QStringLiteral("addedCamberEditButton"));
     addedCamberEditButton_->setMaximumHeight(22);
     addedCamberEditButton_->setToolTip(
         QStringLiteral("Edit the current Added Camber point definition."));
+    idleLayout->addWidget(addedCamberCurrentButton_);
+    idleLayout->addWidget(addedCamberEditButton_);
+    idleLayout->addStretch(1);
+
+    auto* draftPage = new QWidget(addedCamberActionStack_);
+    auto* draftLayout = new QVBoxLayout(draftPage);
+    draftLayout->setContentsMargins(0, 0, 0, 0);
+    draftLayout->setSpacing(3);
+    addedCamberControlPointsButton_ = new QPushButton(
+        QStringLiteral("Control points\u2026"), draftPage);
+    addedCamberControlPointsButton_->setObjectName(
+        QStringLiteral("addedCamberControlPointsButton"));
+    addedCamberControlPointsButton_->setMaximumHeight(22);
+    addedCamberControlPointsButton_->setToolTip(
+        QStringLiteral("Edit the absolute Added Camber control points."));
+    addedCamberApplyButton_ = new QPushButton(
+        QStringLiteral("Finish editing"), draftPage);
+    addedCamberApplyButton_->setObjectName(
+        QStringLiteral("addedCamberApplyButton"));
+    addedCamberApplyButton_->setMaximumHeight(22);
+    addedCamberApplyButton_->setToolTip(
+        QStringLiteral(
+            "Finish editing and replace the staged Added Camber with this "
+            "draft."));
+    addedCamberCancelButton_ = new QPushButton(
+        QStringLiteral("Cancel"), draftPage);
+    addedCamberCancelButton_->setObjectName(
+        QStringLiteral("addedCamberCancelButton"));
+    addedCamberCancelButton_->setMaximumHeight(22);
+    addedCamberCancelButton_->setToolTip(
+        QStringLiteral("Discard the local Added Camber draft."));
+    draftLayout->addWidget(addedCamberControlPointsButton_);
+    draftLayout->addWidget(addedCamberApplyButton_);
+    draftLayout->addWidget(addedCamberCancelButton_);
+    draftLayout->addStretch(1);
+
+    addedCamberActionStack_->addWidget(idlePage);
+    addedCamberActionStack_->addWidget(draftPage);
+    addedCamberActionStack_->setCurrentIndex(0);
+    addedCamberLayout->addWidget(addedCamberActionStack_);
+
     addedCamberShowValuesButton_ = new QPushButton(
         QStringLiteral("Show Added Camber Values\u2026"), addedCamberGroup_);
     addedCamberShowValuesButton_->setObjectName(
@@ -457,8 +524,6 @@ class XFoilCamberDesignWidget::Impl {
     addedCamberShowValuesButton_->setMaximumHeight(22);
     addedCamberShowValuesButton_->setToolTip(
         QStringLiteral("Show the current Added Camber values read-only."));
-    addedCamberLayout->addWidget(addedCamberCurrentButton_);
-    addedCamberLayout->addWidget(addedCamberEditButton_);
     addedCamberLayout->addWidget(addedCamberShowValuesButton_);
 
     addedLoadingGroup_ = makeOperationGroup(
@@ -686,7 +751,14 @@ class XFoilCamberDesignWidget::Impl {
                                             addedCamberCurrentButton_);
                      });
     QObject::connect(addedCamberEditButton_, &QPushButton::clicked,
-                     owner_, [this]() { openCamberDraft(); });
+                     owner_, [this]() { startCamberSplineEditing(); });
+    QObject::connect(addedCamberControlPointsButton_,
+                     &QPushButton::clicked, owner_,
+                     [this]() { openCamberSplineControlPoints(); });
+    QObject::connect(addedCamberApplyButton_, &QPushButton::clicked,
+                     owner_, [this]() { startCamberSplineApply(); });
+    QObject::connect(addedCamberCancelButton_, &QPushButton::clicked,
+                     owner_, [this]() { cancelCamberSplineEditing(); });
     QObject::connect(addedCamberShowValuesButton_, &QPushButton::clicked,
                      owner_, [this]() { showAddedCamberValues(); });
     QObject::connect(addedLoadingEditButton_, &QPushButton::clicked,
@@ -733,6 +805,59 @@ class XFoilCamberDesignWidget::Impl {
       QObject::connect(edit, &QLineEdit::textChanged, owner_,
                        [this]() { refreshActionStates(); });
     }
+  }
+
+  void connectCamberDraftInteractions() {
+    addedCamberPlot_->setDraftAddCallback([this](double x, double y) {
+      std::string error;
+      if (!camberSplineDraft_.addNode(x, y, error)) {
+        setStatus(QString::fromStdString(error));
+        return false;
+      }
+      refreshCamberDraftView();
+      return true;
+    });
+    addedCamberPlot_->setDraftDeleteCallback([this](std::size_t index) {
+      std::string error;
+      if (!camberSplineDraft_.removeNode(index, error)) {
+        setStatus(QString::fromStdString(error));
+        return false;
+      }
+      refreshCamberDraftView();
+      return true;
+    });
+    addedCamberPlot_->setDraftDragStartCallback([this](std::size_t index) {
+      if (!camberSplineDraft_.beginDrag(index)) {
+        return false;
+      }
+      refreshCamberDraftView();
+      return true;
+    });
+    addedCamberPlot_->setDraftDragMoveCallback(
+        [this](std::size_t index, double x, double y) {
+          std::string error;
+          if (!camberSplineDraft_.moveNode(index, x, y, error)) {
+            setStatus(QString::fromStdString(error));
+            return false;
+          }
+          refreshCamberDraftView();
+          return true;
+        });
+    addedCamberPlot_->setDraftDragEndCallback([this]() {
+      camberSplineDraft_.endDrag();
+      refreshCamberDraftView();
+    });
+    addedCamberPlot_->setDraftDragCancelCallback([this]() {
+      (void)camberSplineDraft_.cancelDrag();
+      refreshCamberDraftView();
+    });
+    addedCamberPlot_->setDraftEscapeCallback([this]() {
+      if (!camberSplineEditing_ || !camberSplineDraft_.restoreLastDrag()) {
+        return false;
+      }
+      refreshCamberDraftView();
+      return true;
+    });
   }
 
   QFrame* makePanel(const QString& objectName, const QString& title,
@@ -834,9 +959,24 @@ class XFoilCamberDesignWidget::Impl {
     return Result<void>::ok();
   }
 
+  void clearCamberSplineDraftState() {
+    camberSplineDraft_.clear();
+    camberSplineEditing_ = false;
+    appliedCamberComparison_.reset();
+    setCamberDraftUi(false);
+    if (addedCamberPlot_ != nullptr) {
+      addedCamberPlot_->setDraftEditingEnabled(false);
+      addedCamberPlot_->clearDraft();
+    }
+  }
+
   Result<void> setGeometry(geometry::AirfoilGeometry geometry) {
     if (const Result<void> check = checkSynchronousCall(); check.isErr()) {
       return check;
+    }
+    if (camberSplineEditing_ || activeDraft_ != nullptr ||
+        camberSplineControlPointDialog_ != nullptr) {
+      return Result<void>::fail(draftOpenError());
     }
     const auto result = invokeWorker(
         [this, geometry = std::move(geometry)]() mutable {
@@ -848,6 +988,7 @@ class XFoilCamberDesignWidget::Impl {
     if (result->isErr()) {
       return Result<void>::fail(result->error());
     }
+    clearCamberSplineDraftState();
     applySnapshot(result->value(), true, true);
     setStatus(QStringLiteral("Geometry adopted"));
     return Result<void>::ok();
@@ -856,6 +997,10 @@ class XFoilCamberDesignWidget::Impl {
   Result<void> resetToSource() {
     if (const Result<void> check = checkSynchronousCall(); check.isErr()) {
       return check;
+    }
+    if (camberSplineEditing_ || activeDraft_ != nullptr ||
+        camberSplineControlPointDialog_ != nullptr) {
+      return Result<void>::fail(draftOpenError());
     }
     const auto result = invokeWorker([this]() {
       return worker_->resetToSource();
@@ -866,6 +1011,7 @@ class XFoilCamberDesignWidget::Impl {
     if (result->isErr()) {
       return Result<void>::fail(result->error());
     }
+    clearCamberSplineDraftState();
     applySnapshot(result->value(), true, true);
     setStatus(QStringLiteral("Reset to source"));
     return Result<void>::ok();
@@ -936,11 +1082,31 @@ class XFoilCamberDesignWidget::Impl {
       return;
     }
 
+    const bool camberSplineApply =
+        operation.has_value() &&
+        operation->kind == CamberDesignOperationKind::setCamberPoints &&
+        camberSplineEditing_;
     if (success) {
       activeDialog_ = nullptr;
       if (dialog != nullptr) {
         dialog->setApplying(false);
         dialog->accept();
+      }
+      if (camberSplineApply) {
+        const std::vector<AddedCamberPoint> appliedCurve =
+            camberSplineDraft_.evaluated();
+        const std::vector<AddedCamberPoint> baselineCurve =
+            camberSplineDraft_.evaluatedBaseline();
+        camberSplineDraft_.clear();
+        camberSplineEditing_ = false;
+        appliedCamberComparison_ = AppliedCamberComparison{
+            appliedCurve, baselineCurve, snapshot.staging.addedCamber};
+        addedCamberPlot_->setDraftEditingEnabled(false);
+        addedCamberPlot_->clearDraft();
+        stagingTabs_->setCurrentIndex(0);
+        setCamberDraftUi(false);
+      } else {
+        appliedCamberComparison_.reset();
       }
       setBusy(false);
       bool fitGeometry = false;
@@ -973,6 +1139,12 @@ class XFoilCamberDesignWidget::Impl {
     }
 
     setBusy(false);
+    if (camberSplineEditing_ && operation.has_value() &&
+        operation->kind == CamberDesignOperationKind::setCamberPoints) {
+      stagingTabs_->setCurrentIndex(0);
+      addedCamberPlot_->setDraftEditingEnabled(true);
+      refreshCamberDraftView();
+    }
     if (dialog != nullptr) {
       dialog->setApplying(false);
       dialog->setApplyError(
@@ -998,22 +1170,165 @@ class XFoilCamberDesignWidget::Impl {
     (void)startOperation(accepted, geometryApplyButton_);
   }
 
-  void openCamberDraft() {
-    if (busy_ || !snapshot_.hasGeometry || activeDraft_ != nullptr) {
+  void startCamberSplineEditing() {
+    if (busy_ || !snapshot_.hasGeometry || activeDraft_ != nullptr ||
+        camberSplineControlPointDialog_ != nullptr ||
+        camberSplineEditing_) {
       return;
     }
     stagingTabs_->setCurrentIndex(0);
-    std::vector<CamberDraftPoint> initial;
-    if (snapshot_.staging.kind == CamberStagingKind::addedCamber) {
-      initial.reserve(snapshot_.staging.addedCamber.size());
-      for (const AddedCamberPoint& point : snapshot_.staging.addedCamber) {
-        initial.push_back(CamberDraftPoint{point.x, point.y});
+    if (snapshot_.camberEvaluationGrid.x.size() < 2) {
+      setStatus(QStringLiteral(
+          "The Added Camber evaluation grid is unavailable."));
+      return;
+    }
+    if (snapshot_.staging.kind == CamberStagingKind::addedLoading) {
+      QMessageBox box(
+          QMessageBox::Question, QStringLiteral("Edit Added Camber"),
+          QStringLiteral(
+              "The current Added Camber was generated from Added Loading.\n"
+              "Editing it will replace the Loading definition with explicit "
+              "Added Camber\ncontrol points when applied."),
+          QMessageBox::Yes | QMessageBox::No, owner_);
+      box.setObjectName(
+          QStringLiteral("camberLoadingToCamberConfirmationDialog"));
+      box.setDefaultButton(QMessageBox::No);
+      if (box.exec() != QMessageBox::Yes) {
+        setStatus(QStringLiteral("Added Camber edit cancelled"));
+        return;
       }
     }
-    auto* dialog = new CamberDraftDialog(
-        CamberDraftDialog::Kind::addedCamber, owner_);
-    dialog->setInitialPoints(initial);
-    openDraft(dialog);
+    std::vector<AddedCamberPoint> baseline;
+    if (snapshot_.staging.kind == CamberStagingKind::addedCamber ||
+        snapshot_.staging.kind == CamberStagingKind::addedLoading) {
+      baseline = snapshot_.staging.addedCamber;
+    } else {
+      baseline = {AddedCamberPoint{0.0, 0.0},
+                  AddedCamberPoint{1.0, 0.0}};
+    }
+    if (baseline.size() < 2) {
+      setStatus(QStringLiteral(
+          "The current Added Camber definition has fewer than two points."));
+      return;
+    }
+    std::string error;
+    if (!camberSplineDraft_.begin(std::move(baseline),
+                                  snapshot_.camberEvaluationGrid, error)) {
+      setStatus(QString::fromStdString(error));
+      return;
+    }
+    camberSplineEditing_ = true;
+    appliedCamberComparison_.reset();
+    setCamberDraftUi(true);
+    addedCamberPlot_->setDraftEditingEnabled(true);
+    refreshCamberDraftView();
+    addedCamberPlot_->setFocus(Qt::OtherFocusReason);
+    setStatus(QStringLiteral("Editing Added Camber"));
+  }
+
+  void setCamberDraftUi(bool editing) {
+    if (addedCamberActionStack_ != nullptr) {
+      addedCamberActionStack_->setCurrentIndex(editing ? 1 : 0);
+    }
+    refreshActionStates();
+  }
+
+  void refreshCamberDraftView() {
+    if (!camberSplineEditing_ || !camberSplineDraft_.active()) {
+      return;
+    }
+    const std::vector<AddedCamberPoint>& points =
+        camberSplineDraft_.points();
+    std::vector<bool> locked;
+    locked.reserve(points.size());
+    for (std::size_t index = 0; index < points.size(); ++index) {
+      locked.push_back(camberSplineDraft_.slopeBreakLocked(index));
+    }
+    addedCamberPlot_->setDraft(
+        camberSplineDraft_.evaluatedBaseline(),
+        camberSplineDraft_.evaluated(), points, locked,
+        camberSplineDraft_.activeNode(), false);
+    updateCamberValuesDialog();
+    refreshActionStates();
+  }
+
+  void startCamberSplineApply() {
+    if (busy_ || !camberSplineEditing_ || !camberSplineDraft_.active()) {
+      return;
+    }
+    stagingTabs_->setCurrentIndex(0);
+    camberSplineDraft_.clearDragUndo();
+    std::string error;
+    if (!camberSplineDraft_.revalidate(error)) {
+      setStatus(QString::fromStdString(error));
+      return;
+    }
+    CamberDesignOperation operation;
+    operation.kind = CamberDesignOperationKind::setCamberPoints;
+    operation.camberPoints = camberSplineDraft_.points();
+    addedCamberPlot_->setDraftEditingEnabled(false);
+    if (!startOperation(operation, addedCamberApplyButton_)) {
+      addedCamberPlot_->setDraftEditingEnabled(true);
+      setStatus(QStringLiteral("The operation could not be started."));
+      return;
+    }
+  }
+
+  void cancelCamberSplineEditing() {
+    if (busy_ || !camberSplineEditing_) {
+      return;
+    }
+    stagingTabs_->setCurrentIndex(0);
+    camberSplineDraft_.clearDragUndo();
+    camberSplineDraft_.clear();
+    camberSplineEditing_ = false;
+    appliedCamberComparison_.reset();
+    addedCamberPlot_->setDraftEditingEnabled(false);
+    addedCamberPlot_->clearDraft();
+    addedCamberPlot_->setReport(snapshot_.staging, false);
+    setCamberDraftUi(false);
+    updateCamberValuesDialog();
+    refreshActionStates();
+    setStatus(QStringLiteral("Added Camber edit cancelled"));
+  }
+
+  void openCamberSplineControlPoints() {
+    if (busy_ || !camberSplineEditing_ ||
+        camberSplineControlPointDialog_ != nullptr) {
+      return;
+    }
+    stagingTabs_->setCurrentIndex(0);
+    camberSplineDraft_.clearDragUndo();
+    std::vector<bool> locked;
+    const std::vector<AddedCamberPoint>& points =
+        camberSplineDraft_.points();
+    locked.reserve(points.size());
+    for (std::size_t index = 0; index < points.size(); ++index) {
+      locked.push_back(camberSplineDraft_.slopeBreakLocked(index));
+    }
+    auto* dialog = new CamberSplineControlPointDialog(
+        points, locked, owner_);
+    camberSplineControlPointDialog_ = dialog;
+    dialog->setApplyHandler(
+        [this](const std::vector<AddedCamberPoint>& points,
+               QString& error) {
+          std::string modelError;
+          if (!camberSplineDraft_.setControlPoints(points, modelError)) {
+            error = QString::fromStdString(modelError);
+            return false;
+          }
+          camberSplineDraft_.clearDragUndo();
+          refreshCamberDraftView();
+          return true;
+        });
+    QObject::connect(dialog, &QDialog::finished, owner_,
+                     [this, dialog](int) {
+                       if (camberSplineControlPointDialog_ == dialog) {
+                         camberSplineControlPointDialog_ = nullptr;
+                       }
+                       dialog->deleteLater();
+                     });
+    dialog->open();
   }
 
   void openLoadingDraft() {
@@ -1054,7 +1369,8 @@ class XFoilCamberDesignWidget::Impl {
     if (!snapshot_.hasGeometry) {
       return Result<void>::fail(noGeometryError());
     }
-    if (activeDraft_ != nullptr) {
+    if (activeDraft_ != nullptr || camberSplineEditing_ ||
+        camberSplineControlPointDialog_ != nullptr) {
       return Result<void>::fail(draftOpenError());
     }
     std::vector<CamberDraftPoint> initial;
@@ -1112,6 +1428,11 @@ class XFoilCamberDesignWidget::Impl {
 
   void updateCamberValuesDialog() {
     if (camberValuesDialog_ == nullptr) {
+      return;
+    }
+    if (camberSplineEditing_ && camberSplineDraft_.active()) {
+      camberValuesDialog_->setAddedCamberValues(
+          camberSplineDraft_.points(), true);
       return;
     }
     camberValuesDialog_->setAddedCamberValues(
@@ -1277,6 +1598,10 @@ class XFoilCamberDesignWidget::Impl {
                      bool fitGeometry, bool fitStaging) {
     snapshot_ = snapshot;
     if (!snapshot_.hasGeometry) {
+      camberSplineDraft_.clear();
+      camberSplineEditing_ = false;
+      appliedCamberComparison_.reset();
+      setCamberDraftUi(false);
       airfoilNameLabel_->setText(QStringLiteral("none"));
       pointsValueLabel_->setText(QStringLiteral("0"));
       stateValueLabel_->setText(QStringLiteral("No airfoil"));
@@ -1308,10 +1633,23 @@ class XFoilCamberDesignWidget::Impl {
     } else {
       distributionPlot_->clear();
     }
-    addedCamberPlot_->setReport(snapshot_.staging, false);
+    if (camberSplineEditing_) {
+      addedCamberPlot_->setReport(snapshot_.staging, false);
+      refreshCamberDraftView();
+    } else {
+      addedCamberPlot_->clearDraft();
+      addedCamberPlot_->setReport(snapshot_.staging, false);
+      if (appliedCamberComparison_.has_value()) {
+        addedCamberPlot_->setAppliedComparison(
+            appliedCamberComparison_->appliedCurve,
+            appliedCamberComparison_->baselineCurve,
+            appliedCamberComparison_->controlPoints, fitStaging);
+      } else if (fitStaging) {
+        addedCamberPlot_->fitVisibleData();
+      }
+    }
     addedLoadingPlot_->setReport(snapshot_.staging, false);
     if (fitStaging) {
-      addedCamberPlot_->fitVisibleData();
       addedLoadingPlot_->fitVisibleData();
     }
     refreshActionStates();
@@ -1324,29 +1662,35 @@ class XFoilCamberDesignWidget::Impl {
     }
     const bool hasGeometry = snapshot_.hasGeometry;
     const bool staged = hasStaging(snapshot_.staging);
+    const bool editing = camberSplineEditing_;
+    const bool canOperate = hasGeometry && !busy_ && !editing;
     resetButton_->setEnabled(
-        hasGeometry && !busy_ &&
+        canOperate &&
         (snapshot_.dirty || snapshot_.staging.kind != CamberStagingKind::none ||
          !sameGeometryCoordinates(snapshot_.source,
                                   snapshot_.output.geometry)));
     showSourceCheckBox_->setEnabled(hasGeometry && !busy_);
-    addedCamberCurrentButton_->setEnabled(hasGeometry && !busy_);
-    addedCamberEditButton_->setEnabled(hasGeometry && !busy_);
+    addedCamberCurrentButton_->setEnabled(canOperate);
+    addedCamberEditButton_->setEnabled(canOperate);
+    addedCamberControlPointsButton_->setEnabled(editing && !busy_ &&
+                                                hasGeometry);
+    addedCamberApplyButton_->setEnabled(editing && !busy_);
+    addedCamberCancelButton_->setEnabled(editing && !busy_);
     addedCamberShowValuesButton_->setEnabled(hasGeometry && !busy_);
-    addedLoadingEditButton_->setEnabled(hasGeometry && !busy_);
+    addedLoadingEditButton_->setEnabled(canOperate);
     addedLoadingShowValuesButton_->setEnabled(hasGeometry && !busy_);
-    createLoadingFromAnalysisButton_->setEnabled(hasGeometry && !busy_);
-    geometryOperationCombo_->setEnabled(hasGeometry && !busy_);
-    geometryOperationStack_->setEnabled(hasGeometry && !busy_);
+    createLoadingFromAnalysisButton_->setEnabled(canOperate);
+    geometryOperationCombo_->setEnabled(canOperate);
+    geometryOperationStack_->setEnabled(canOperate);
     geometryApplyButton_->setEnabled(
-        hasGeometry && !busy_ && geometryOperation().has_value());
+        canOperate && geometryOperation().has_value());
     double ignored = 0.0;
-    stagingScaleFactorEdit_->setEnabled(hasGeometry && !busy_ && staged);
+    stagingScaleFactorEdit_->setEnabled(canOperate && staged);
     stagingScaleButton_->setEnabled(
-        hasGeometry && !busy_ && staged &&
+        canOperate && staged &&
         readDouble(stagingScaleFactorEdit_, ignored));
-    stagingClearButton_->setEnabled(hasGeometry && !busy_ && staged);
-    stagingAddButton_->setEnabled(hasGeometry && !busy_ && staged);
+    stagingClearButton_->setEnabled(canOperate && staged);
+    stagingAddButton_->setEnabled(canOperate && staged);
   }
 
   void setBusy(bool busy) {
@@ -1425,8 +1769,12 @@ class XFoilCamberDesignWidget::Impl {
   QGroupBox* addedLoadingGroup_{};
   QGroupBox* geometryGroup_{};
   QGroupBox* stagingGroup_{};
+  QStackedWidget* addedCamberActionStack_{};
   QPushButton* addedCamberCurrentButton_{};
   QPushButton* addedCamberEditButton_{};
+  QPushButton* addedCamberControlPointsButton_{};
+  QPushButton* addedCamberApplyButton_{};
+  QPushButton* addedCamberCancelButton_{};
   QPushButton* addedCamberShowValuesButton_{};
   QPushButton* createLoadingFromAnalysisButton_{};
   QPushButton* addedLoadingEditButton_{};
@@ -1456,6 +1804,10 @@ class XFoilCamberDesignWidget::Impl {
   QString activeButtonText_;
   CamberDraftDialog* activeDialog_{};
   CamberDraftDialog* activeDraft_{};
+  AddedCamberSplineDraft camberSplineDraft_;
+  bool camberSplineEditing_{false};
+  std::optional<AppliedCamberComparison> appliedCamberComparison_;
+  CamberSplineControlPointDialog* camberSplineControlPointDialog_{nullptr};
   qulonglong lastJobId_{0};
   bool busy_{false};
   bool updatingControls_{false};

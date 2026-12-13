@@ -216,6 +216,7 @@ GUI_ARCHIVE_OBJS := \
 	$(GUI_OBJ_DIR)/model/GuiPolarManager.o \
 	$(GUI_OBJ_DIR)/model/GuiResultSelectionModel.o \
 	$(GUI_OBJ_DIR)/model/GuiResultSummary.o \
+	$(GUI_OBJ_DIR)/model/AddedCamberSplineDraft.o \
 	$(GUI_OBJ_DIR)/model/FullCpDraft.o \
 	$(GUI_OBJ_DIR)/model/SelectedRegionCpDraft.o \
 	$(GUI_OBJ_DIR)/backend/GuiSessionBackend.o \
@@ -228,6 +229,7 @@ GUI_ARCHIVE_OBJS := \
 	$(GUI_OBJ_DIR)/worker/GuiInverseDesignWorker.o \
 	$(GUI_OBJ_DIR)/moc_GuiInverseDesignWorker.o \
 	$(GUI_OBJ_DIR)/CamberDraftDialog.o \
+	$(GUI_OBJ_DIR)/CamberSplineControlPointDialog.o \
 	$(GUI_OBJ_DIR)/CamberValuesDialog.o \
 	$(GUI_OBJ_DIR)/FullCpDraftDialog.o \
 	$(GUI_OBJ_DIR)/SelectedRegionCpDraftDialog.o \
@@ -301,6 +303,9 @@ GUI_TEST_OBJS := \
 	$(GUI_OBJ_DIR)/tests/CamberPlotViewTests.o \
 	$(GUI_OBJ_DIR)/tests/CamberDraftDialogTests.o \
 	$(GUI_OBJ_DIR)/tests/CamberValuesDialogTests.o \
+	$(GUI_OBJ_DIR)/tests/AddedCamberSplineDraftTests.o \
+	$(GUI_OBJ_DIR)/tests/CamberSplineControlPointDialogTests.o \
+	$(GUI_OBJ_DIR)/tests/AddedCamberSplineEditingTests.o \
 	$(GUI_OBJ_DIR)/tests/app/GuiFileAdaptersTests.o \
 	$(GUI_OBJ_DIR)/tests/app/ApplicationMetadataTests.o \
 	$(GUI_OBJ_DIR)/tests/app/MainWindowTests.o \
@@ -470,7 +475,9 @@ $(GUI_OBJ_DIR)/XFoilCamberDesignWidget.o: \
 		src/gui/XFoilCamberDesignWidget.cpp \
 		include/xfoil/gui/XFoilCamberDesignWidget.h \
 		src/gui/CamberDraftDialog.h \
+		src/gui/CamberSplineControlPointDialog.h \
 		src/gui/CamberValuesDialog.h \
+		src/gui/model/AddedCamberSplineDraft.h \
 		src/gui/plots/CamberDistributionPlotView.h \
 		src/gui/plots/CamberStagingPlotView.h \
 		src/gui/plots/GeometryDesignPlotView.h \
@@ -553,6 +560,14 @@ $(GUI_OBJ_DIR)/CamberValuesDialog.o: \
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
 
+$(GUI_OBJ_DIR)/CamberSplineControlPointDialog.o: \
+		src/gui/CamberSplineControlPointDialog.cpp \
+		src/gui/CamberSplineControlPointDialog.h \
+		include/xfoil/CamberDesignWorkspace.h \
+		include/xfoil/CamberSplineDraft.h | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
+
 $(GUI_OBJ_DIR)/moc_GuiGeometryDesignWorker.o: $(GUI_GEN_DIR)/moc_GuiGeometryDesignWorker.cpp | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
@@ -607,6 +622,14 @@ $(GUI_OBJ_DIR)/model/FullCpDraft.o: \
 		include/xfoil/InverseCpConversion.h | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/model/AddedCamberSplineDraft.o: \
+		src/gui/model/AddedCamberSplineDraft.cpp \
+		src/gui/model/AddedCamberSplineDraft.h \
+		include/xfoil/CamberDesignWorkspace.h \
+		include/xfoil/CamberSplineDraft.h | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
 
 $(GUI_OBJ_DIR)/model/SelectedRegionCpDraft.o: \
 		src/gui/model/SelectedRegionCpDraft.cpp \
@@ -664,6 +687,7 @@ $(GUI_OBJ_DIR)/plots/CamberStagingPlotView.o: \
 		src/gui/plots/CamberStagingPlotView.cpp \
 		src/gui/plots/CamberStagingPlotView.h \
 		src/gui/plots/CamberPlotStyle.h \
+		include/xfoil/CamberDesignWorkspace.h \
 		src/gui/plots/InteractivePlotController.h | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
@@ -994,6 +1018,30 @@ $(GUI_OBJ_DIR)/tests/CamberValuesDialogTests.o: \
 		tests/gui/CamberValuesDialogTests.cpp \
 		src/gui/CamberValuesDialog.h \
 		$(GUI_GEN_DIR)/CamberValuesDialogTests.moc | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/tests/AddedCamberSplineDraftTests.o: \
+		tests/gui/AddedCamberSplineDraftTests.cpp \
+		src/gui/model/AddedCamberSplineDraft.h \
+		include/xfoil/CamberSplineDraft.h \
+		$(GUI_GEN_DIR)/AddedCamberSplineDraftTests.moc | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/tests/CamberSplineControlPointDialogTests.o: \
+		tests/gui/CamberSplineControlPointDialogTests.cpp \
+		src/gui/CamberSplineControlPointDialog.h \
+		$(GUI_GEN_DIR)/CamberSplineControlPointDialogTests.moc | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/tests/AddedCamberSplineEditingTests.o: \
+		tests/gui/AddedCamberSplineEditingTests.cpp \
+		src/gui/CamberSplineControlPointDialog.h \
+		src/gui/CamberDraftDialog.h \
+		include/xfoil/gui/XFoilCamberDesignWidget.h \
+		$(GUI_GEN_DIR)/AddedCamberSplineEditingTests.moc | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
 

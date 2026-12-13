@@ -47,6 +47,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalSpy>
+#include <QStackedWidget>
 #include <QTableWidget>
 #include <QTabWidget>
 #include <QThread>
@@ -148,6 +149,13 @@ CamberDraftDialog* openDialog(XFoilCamberDesignWidget& widget,
   QDialog* dialog =
       widget.findChild<QDialog*>(QString::fromLatin1(name));
   return static_cast<CamberDraftDialog*>(dialog);
+}
+
+QStackedWidget* actionStack(QWidget& widget) {
+  auto* stack = widget.findChild<QStackedWidget*>(
+      QStringLiteral("addedCamberActionStack"));
+  Q_ASSERT(stack != nullptr);
+  return stack;
 }
 
 QString number(double value) {
@@ -259,24 +267,21 @@ class XFoilCamberDesignWidgetOpsTests : public QObject {
     XFoilCamberDesignWidget widget;
     QVERIFY(widget.setGeometry(makeNaca(2412)).isOk());
     QVERIFY(!widget.isDirty());
+    const AirfoilGeometry before = *widget.geometry();
     button(widget, "addedCamberEditButton")->click();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        openDialog(widget, "camberDraftDialog") != nullptr, 5000);
-    CamberDraftDialog* dialog = openDialog(widget, "camberDraftDialog");
-    QVERIFY(dialog != nullptr);
-    QVERIFY(dialog->isModal());
-    dialog->addButton()->click();
-    setCell(dialog->table(), 0, 0, number(0.2));
-    setCell(dialog->table(), 0, 1, number(0.01));
+    QCoreApplication::processEvents();
+    QCOMPARE(actionStack(widget)->currentIndex(), 1);
     QVERIFY(!widget.isDirty());
     QCOMPARE(labelText(widget, "stagingValueLabel"),
              QStringLiteral("None"));
-    dialog->cancelButton()->click();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        openDialog(widget, "camberDraftDialog") == nullptr, 5000);
+    QVERIFY(equalCoordinates(*widget.geometry(), before));
+    button(widget, "addedCamberCancelButton")->click();
+    QCoreApplication::processEvents();
+    QCOMPARE(actionStack(widget)->currentIndex(), 0);
     QVERIFY(!widget.isDirty());
     QCOMPARE(labelText(widget, "stagingValueLabel"),
              QStringLiteral("None"));
+    QVERIFY(equalCoordinates(*widget.geometry(), before));
   }
 
   void loadingDraftAppliesAndSummaryUpdates() {
@@ -376,12 +381,12 @@ class XFoilCamberDesignWidgetOpsTests : public QObject {
     QVERIFY(!widget.isDirty());
 
     button(widget, "addedCamberEditButton")->click();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        openDialog(widget, "camberDraftDialog") != nullptr, 5000);
+    QCoreApplication::processEvents();
     QCOMPARE(stagingTabs->currentIndex(), 0);
-    openDialog(widget, "camberDraftDialog")->reject();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        openDialog(widget, "camberDraftDialog") == nullptr, 5000);
+    QCOMPARE(actionStack(widget)->currentIndex(), 1);
+    button(widget, "addedCamberCancelButton")->click();
+    QCoreApplication::processEvents();
+    QCOMPARE(actionStack(widget)->currentIndex(), 0);
     QVERIFY(!widget.isDirty());
   }
 

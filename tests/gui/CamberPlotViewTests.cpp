@@ -26,7 +26,11 @@
 // independent y axes and linked x/c ranges for the two staging views.
 
 #include <cmath>
+#include <cstddef>
+#include <functional>
+#include <optional>
 #include <utility>
+#include <vector>
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -123,6 +127,34 @@ void sendCtrlRight(QWidget* widget, const QPoint& position) {
                       Qt::RightButton, Qt::NoButton,
                       Qt::ControlModifier);
   QApplication::sendEvent(widget, &release);
+}
+
+QPoint pixelOf(QCustomPlot* plot, double x, double y) {
+  return QPoint(static_cast<int>(plot->xAxis->coordToPixel(x)),
+                static_cast<int>(plot->yAxis->coordToPixel(y)));
+}
+
+void sendMouse(QWidget* target, QEvent::Type type, const QPoint& position,
+               Qt::MouseButton button, Qt::MouseButtons buttons,
+               Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+  QMouseEvent event(type, QPointF(position),
+                    QPointF(target->mapToGlobal(position)), button,
+                    buttons, modifiers);
+  QApplication::sendEvent(target, &event);
+}
+
+void sendCtrlLeft(QWidget* target, const QPoint& position) {
+  sendMouse(target, QEvent::MouseButtonPress, position, Qt::LeftButton,
+            Qt::LeftButton, Qt::ControlModifier);
+  sendMouse(target, QEvent::MouseButtonRelease, position, Qt::LeftButton,
+            Qt::NoButton, Qt::ControlModifier);
+}
+
+void sendAltLeft(QWidget* target, const QPoint& position) {
+  sendMouse(target, QEvent::MouseButtonPress, position, Qt::LeftButton,
+            Qt::LeftButton, Qt::AltModifier);
+  sendMouse(target, QEvent::MouseButtonRelease, position, Qt::LeftButton,
+            Qt::NoButton, Qt::AltModifier);
 }
 
 }  // namespace
@@ -235,7 +267,7 @@ class CamberPlotViewTests : public QObject {
     QCOMPARE(camber.findChild<QCustomPlot*>(
                      QStringLiteral("addedCamberPlot"))
                  ->yAxis->label(),
-             QStringLiteral("y/c"));
+             QStringLiteral("Added camber y/c"));
 
     loading.clear();
     QVERIFY(!loading.hasData());
@@ -329,6 +361,85 @@ class CamberPlotViewTests : public QObject {
     QCOMPARE(camber.xRangeUpper(), 0.8);
     QCOMPARE(loading.xRangeLower(), 0.1);
     QCOMPARE(loading.xRangeUpper(), 0.6);
+  }
+
+  void draftViewShowsBaselineEditedAndLockedNodes() {
+    CamberStagingPlotView view(
+        CamberStagingPlotView::Kind::addedCamber);
+    view.resize(640, 320);
+    view.show();
+    QCoreApplication::processEvents();
+    view.setDraft({{0.0, 0.0}, {0.5, 0.01}, {1.0, 0.0}},
+                  {{0.0, 0.0}, {0.5, 0.02}, {1.0, 0.0}},
+                  {{0.0, 0.0}, {0.4, 0.01}, {0.4, 0.02}, {1.0, 0.0}},
+                  {false, true, true, false}, 1, true);
+    QCustomPlot* plot = plotOf(view, "addedCamberPlot");
+    QVERIFY(!graphOf(plot, "addedCamberGraph")->visible());
+    QVERIFY(graphOf(plot, "addedCamberBaselineGraph")->visible());
+    QVERIFY(graphOf(plot, "addedCamberEditedGraph")->visible());
+    QCOMPARE(graphOf(plot, "addedCamberBaselineGraph")->dataCount(), 3);
+    QCOMPARE(graphOf(plot, "addedCamberEditedGraph")->dataCount(), 3);
+    QCOMPARE(graphOf(plot, "addedCamberNodeGraph")->dataCount(), 2);
+    QCOMPARE(graphOf(plot, "addedCamberSlopeBreakGraph")->dataCount(), 2);
+    QCOMPARE(graphOf(plot, "addedCamberActiveNodeGraph")->dataCount(), 1);
+    QLabel* legend =
+        view.findChild<QLabel*>(
+            QStringLiteral("addedCamberDraftLegendLabel"));
+    QVERIFY(legend != nullptr);
+    QVERIFY(legend->isVisible());
+    QVERIFY(legend->text().contains(QStringLiteral("Baseline")));
+    QVERIFY(legend->text().contains(QStringLiteral("Slope break")));
+    view.clearDraft();
+    QVERIFY(graphOf(plot, "addedCamberGraph")->visible());
+    QVERIFY(!graphOf(plot, "addedCamberBaselineGraph")->visible());
+  }
+
+  void draftViewCtrlAddAltDeleteAndAppliedComparison() {
+    CamberStagingPlotView view(
+        CamberStagingPlotView::Kind::addedCamber);
+    view.resize(640, 320);
+    view.show();
+    QCoreApplication::processEvents();
+    std::optional<double> addedX;
+    std::optional<double> addedY;
+    std::optional<std::size_t> deleted;
+    view.setDraftAddCallback(
+        [&addedX, &addedY](double x, double y) {
+          addedX = x;
+          addedY = y;
+          return true;
+        });
+    view.setDraftDeleteCallback([&deleted](std::size_t index) {
+      deleted = index;
+      return true;
+    });
+    view.setDraftEditingEnabled(true);
+    view.setDraft({{0.0, 0.0}, {0.5, 0.01}, {1.0, 0.0}},
+                  {{0.0, 0.0}, {0.5, 0.01}, {0.6, 0.02}, {1.0, 0.0}},
+                  {{0.0, 0.0}, {0.2, 0.005}, {0.5, 0.01}, {0.8, 0.005},
+                   {1.0, 0.0}},
+                  {false, false, false, false, false}, std::nullopt, true);
+    QCustomPlot* plot = plotOf(view, "addedCamberPlot");
+    sendCtrlLeft(plot, pixelOf(plot, 0.6, 0.02));
+    QVERIFY(addedX.has_value());
+    QVERIFY(addedY.has_value());
+    QVERIFY(std::abs(*addedX - 0.6) < 1.0e-2);
+    QVERIFY(std::abs(*addedY - 0.02) < 1.0e-2);
+    sendAltLeft(plot, pixelOf(plot, 0.2, 0.005));
+    QVERIFY(deleted.has_value());
+    QCOMPARE(*deleted, std::size_t{1});
+
+    view.setAppliedComparison(
+        {{0.0, 0.0}, {0.5, 0.02}, {1.0, 0.0}},
+        {{0.0, 0.0}, {0.5, 0.01}, {1.0, 0.0}},
+        {{0.0, 0.0}, {0.5, 0.02}, {1.0, 0.0}}, true);
+    QVERIFY(!graphOf(plot, "addedCamberGraph")->visible());
+    QVERIFY(graphOf(plot, "addedCamberEditedGraph")->visible());
+    QVERIFY(graphOf(plot, "addedCamberComparisonGraph")->visible());
+    QVERIFY(graphOf(plot, "addedCamberAppliedNodeGraph")->visible());
+    view.clearAppliedComparison();
+    QVERIFY(graphOf(plot, "addedCamberGraph")->visible());
+    QVERIFY(!graphOf(plot, "addedCamberComparisonGraph")->visible());
   }
 };
 

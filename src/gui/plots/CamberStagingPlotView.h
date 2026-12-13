@@ -23,19 +23,24 @@
 
 // File: src/gui/plots/CamberStagingPlotView.h
 // Added-Camber or Added-Loading plot from an owning CamberStagingReport. Each
-// view owns its full pan/zoom/fit state; no cross-plot axis link is used.
+// view owns its full pan/zoom/fit state. The Added-Camber view additionally
+// presents the local absolute spline draft and its node interaction.
 
 #pragma once
 
 #include <cstddef>
 #include <functional>
+#include <optional>
+#include <vector>
 
+#include <QPoint>
 #include <QWidget>
 
 #include "xfoil/CamberDesignWorkspace.h"
 
 class QCPGraph;
 class QCustomPlot;
+class QEvent;
 class QLabel;
 class QShowEvent;
 
@@ -49,6 +54,14 @@ class CamberStagingPlotView : public QWidget {
 
   using XRangeCallback = std::function<void(double lower, double upper)>;
   using FitCallback = std::function<void()>;
+  using DraftAddCallback = std::function<bool(double x, double y)>;
+  using DraftDeleteCallback = std::function<bool(std::size_t index)>;
+  using DraftDragStartCallback = std::function<bool(std::size_t index)>;
+  using DraftDragMoveCallback =
+      std::function<bool(std::size_t index, double x, double y)>;
+  using DraftDragEndCallback = std::function<void()>;
+  using DraftDragCancelCallback = std::function<void()>;
+  using DraftEscapeCallback = std::function<bool()>;
 
   explicit CamberStagingPlotView(Kind kind, QWidget* parent = nullptr);
   ~CamberStagingPlotView() override;
@@ -96,29 +109,105 @@ class CamberStagingPlotView : public QWidget {
     return kind_;
   }
 
+  // Absolute Added-Camber draft presentation. baseline and edited are owning
+  // public curve samples; controlPoints are the absolute draft nodes and
+  // lockedX marks the preserve-only slope-break pair. The view never mutates a
+  // workspace and contains no spline implementation.
+  void setDraft(const std::vector<AddedCamberPoint>& baseline,
+                const std::vector<AddedCamberPoint>& edited,
+                const std::vector<AddedCamberPoint>& controlPoints,
+                const std::vector<bool>& lockedX,
+                std::optional<std::size_t> active, bool fit);
+  void setAppliedComparison(
+      const std::vector<AddedCamberPoint>& applied,
+      const std::vector<AddedCamberPoint>& previousBaseline,
+      const std::vector<AddedCamberPoint>& controlPoints, bool fit);
+  void clearDraft();
+  void clearAppliedComparison();
+  void setDraftEditingEnabled(bool enabled);
+  [[nodiscard]]
+  bool draftActive() const noexcept {
+    return draftActive_;
+  }
+  [[nodiscard]]
+  bool draftEditingEnabled() const noexcept {
+    return draftEditingEnabled_;
+  }
+  [[nodiscard]]
+  bool draftDragActive() const noexcept {
+    return draggingNode_;
+  }
+  void cancelDraftDrag();
+
+  void setDraftAddCallback(DraftAddCallback callback);
+  void setDraftDeleteCallback(DraftDeleteCallback callback);
+  void setDraftDragStartCallback(DraftDragStartCallback callback);
+  void setDraftDragMoveCallback(DraftDragMoveCallback callback);
+  void setDraftDragEndCallback(DraftDragEndCallback callback);
+  void setDraftDragCancelCallback(DraftDragCancelCallback callback);
+  void setDraftEscapeCallback(DraftEscapeCallback callback);
+
   void setXRangeChangedCallback(XRangeCallback callback);
   void setFitCallback(FitCallback callback);
 
  protected:
   void showEvent(QShowEvent* event) override;
+  bool eventFilter(QObject* watched, QEvent* event) override;
 
  private:
+  void setupDraftGraphs();
   void updateEmptyHint();
   void updateSummary(const CamberStagingReport& report);
   void applySampleMarkers();
+  void applyDraftGraphs();
+  void updateDraftLegend();
+  [[nodiscard]] bool nearestNode(const QPoint& position,
+                                 std::size_t& index,
+                                 bool includeLocked) const;
+  [[nodiscard]] bool nearestCurveHit(const QPoint& position) const;
+  [[nodiscard]] double graphDistancePixels(QCPGraph* graph,
+                                           const QPoint& position) const;
+  [[nodiscard]] double curveYAt(double x) const;
+  void finishDraftDrag(bool cancelled);
+  [[nodiscard]] std::vector<QCPGraph*> visibleCurveGraphs() const;
 
   Kind kind_{Kind::addedCamber};
   QCustomPlot* plot_{};
   QLabel* emptyHint_{};
   QLabel* summaryLabel_{};
+  QLabel* draftLegend_{};
   QCPGraph* graph_{};
+  QCPGraph* baselineGraph_{};
+  QCPGraph* editedGraph_{};
+  QCPGraph* nodeGraph_{};
+  QCPGraph* lockedNodeGraph_{};
+  QCPGraph* activeNodeGraph_{};
+  QCPGraph* appliedNodeGraph_{};
+  QCPGraph* comparisonGraph_{};
   InteractivePlotController* interaction_{};
   XRangeCallback xRangeChanged_;
   FitCallback fitCallback_;
+  DraftAddCallback draftAddCallback_;
+  DraftDeleteCallback draftDeleteCallback_;
+  DraftDragStartCallback draftDragStartCallback_;
+  DraftDragMoveCallback draftDragMoveCallback_;
+  DraftDragEndCallback draftDragEndCallback_;
+  DraftDragCancelCallback draftDragCancelCallback_;
+  DraftEscapeCallback draftEscapeCallback_;
+  std::vector<AddedCamberPoint> draftBaseline_;
+  std::vector<AddedCamberPoint> draftEdited_;
+  std::vector<AddedCamberPoint> draftControl_;
+  std::vector<bool> draftLocked_;
+  std::optional<std::size_t> activeNode_;
   bool hasData_{false};
   bool hasSummary_{false};
   bool sampleMarkersEnabled_{false};
   bool firstShow_{true};
+  bool draftActive_{false};
+  bool appliedComparisonActive_{false};
+  bool draftEditingEnabled_{false};
+  bool draggingNode_{false};
+  std::size_t dragIndex_{0};
 };
 
 }  // namespace xfoil::gui
