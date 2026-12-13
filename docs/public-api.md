@@ -491,6 +491,59 @@ definitions, private CAMB state, checkpoint and dirty state unchanged. A
 numerically neutral but explicitly staged definition is still a valid ADD
 input.
 
+### Canonical evaluation grid and pure spline-draft evaluators
+
+```cpp
+struct xfoil::CamberEvaluationGrid {
+  std::vector<double> x;       // canonical CAMB XCAM grid
+  double xOrigin{};            // CAMB XCAM origin (affine mapping)
+  double xChord{};             // CAMB XBCH scale
+  double momentReference{};    // CAMB XCMREF, currently 0.25
+};
+
+xfoil::CamberEvaluationGrid camberEvaluationGrid() const;
+```
+
+```cpp
+#include "xfoil/CamberSplineDraft.h"
+
+inline constexpr double xfoil::camberSplineDraftMinimumSpacing = 1.0e-5;
+
+Result<std::vector<xfoil::AddedCamberPoint>>
+xfoil::evaluateAddedCamberSplineDraft(
+    std::span<const xfoil::AddedCamberPoint> controlPoints,
+    const xfoil::CamberEvaluationGrid& grid);
+
+struct xfoil::AddedLoadingDraftEvaluation {
+  std::vector<xfoil::AddedLoadingPoint> loading;
+  std::vector<xfoil::AddedCamberPoint> addedCamber;
+  xfoil::AddedLoadingSummary summary;
+};
+
+Result<xfoil::AddedLoadingDraftEvaluation>
+xfoil::evaluateAddedLoadingSplineDraft(
+    std::span<const xfoil::AddedLoadingPoint> controlPoints,
+    const xfoil::CamberEvaluationGrid& grid);
+```
+
+`camberEvaluationGrid()` is an owning, read-only snapshot of the canonical CAMB
+XCAM sampling and the affine mapping that relates it to public normalized
+x/c,y/c values. It contains no spline or derivative arrays, is empty without
+geometry and never changes dirty or checkpoint state. The grid is the single
+grid later live spline previews use; a preview and the workspace Apply path
+therefore share the same canonical kernel and sampling.
+
+The two `evaluate...SplineDraft()` functions are pure, GUI- and
+workspace-independent value operations. They apply the canonical SEGSPL
+preprocessing, use the shared `camberFromLoading` and trapezoidal Delta CL /
+Delta CM kernels, and return owning public x/c,y/c values. They validate the
+public station contract, preserve canonical inner slope-break duplicates, do no
+file I/O and perform no workspace mutation.
+`camberSplineDraftMinimumSpacing` is a semantically own interactive-node
+conditioning constant; it is not the inverse-Cp spacing, a grid-comparison
+tolerance or a pixel radius. CDES-SPL-1 introduces the evaluators and grid only;
+it does not add graphical node editing.
+
 ### TFAC, TSET and HIGH
 
 ```cpp
@@ -2537,9 +2590,11 @@ The compact upper header shows the airfoil name, working point count,
 `Loading`), reset and the source overlay option. Four compact operation groups
 expose the existing workspace API:
 
-- Added Camber: `SETC` and a modal local Added-Camber draft for `INPC`;
-- Added Loading: a modal local Added-Loading draft for `INPP`, with the
-  explicit `Delta Cp = Cp lower - Cp upper` sign convention;
+- Added Camber: `SETC`, the modal local Added-Camber draft for `INPC`, and the
+  read-only `Show Added Camber Values…` viewer;
+- Added Loading: the modal local Added-Loading draft for `INPP` with the
+  explicit `Delta Cp = Cp lower - Cp upper` sign convention, the read-only
+  `Show Loading Values…` viewer, and `Create from Analysis Cp…`;
 - Geometry: `TFAC`, `TSET` and `HIGH`;
 - Apply Added Camber: `Scale Added Camber`, `Clear Added Camber` and
   `Apply to Working Geometry` for `SCAL`, `CLR` and `ADD`.
@@ -2569,20 +2624,21 @@ status is reported through `statusMessageChanged()` and `statusMessage()` so
 the host can show it in its own status bar; the widget has no internal footer
 label. Successful operations refit the affected plot axes: staging operations
 refit the Added Camber/Added Loading pair, and Geometry operations refit the
-working geometry plus the Thickness/Camber report. The lower result area
-keeps four views visible at the same time: Geometry on the left,
-Thickness/Camber at the upper right, Added Camber and Added Loading at the
-lower right. Geometry reuses the GDES source/working plot convention.
-Thickness/Camber is derived only from `CamberThicknessReport`; the plotted
-`Half thickness` is the GETCAM half-thickness, not the TSET full maximum. The
-Added Camber/Loading plots consume only `CamberStagingReport`; the Added Loading view shows
-the existing `Delta CL`/`Delta CM` summary when present. Added Camber and
-Added Loading share only their x/c range; their y ranges remain independent.
-The Geometry view header provides the same view-only `Proportional` /
-`Maximum Y scale` selector as Geometry Design. It changes only the plot axis
-scaling and never the workspace or dirty state. All right-hand plots support
-Ctrl+right-click to toggle sample markers without changing the axes or
-workspace; right-click without Ctrl still fits.
+working geometry plus the Thickness/Camber report. The lower result area shows
+Geometry on the left, Thickness/Camber at the upper right, and a
+`stagingTabs` widget with `Added Camber` and `Added Loading` tabs at the lower
+right. Only the active staging plot is visible and it receives the full former
+staging height; each tab keeps its own pan/zoom/fit state. A tab change does
+not fit, transfer axes, mutate the workspace or change dirty state. Geometry
+reuses the GDES source/working plot convention. Thickness/Camber is derived
+only from `CamberThicknessReport`; the plotted `Half thickness` is the GETCAM
+half-thickness, not the TSET full maximum. The Added Camber/Loading plots
+consume only `CamberStagingReport`; the Added Loading view shows the existing
+`Delta CL`/`Delta CM` summary when present. The Geometry view header provides
+the same view-only `Proportional` / `Maximum Y scale` selector as Geometry
+Design. It changes only the plot axis scaling and never the workspace or dirty
+state. All right-hand plots support Ctrl+right-click to toggle sample markers
+without changing the axes or workspace; right-click without Ctrl still fits.
 
 CDES-6 adds explicit host coordination for the three production workflow
 pages `Analysis`, `Geometry Design` and `Camber Design`. MainWindow owns the
@@ -2613,6 +2669,23 @@ change the workspace; Cancel preserves old staging; Apply uses the normal
 `setAddedLoadingFromPoints()` worker path. No automatic geometry adoption,
 loading apply, ADD, analysis start or file I/O is performed. CDES-6 adds no
 MDES/QDES, cursor operation, preview, undo/redo or packaging.
+
+CDES-SPL-1 replaces the two permanently simultaneous staging plots with the
+`stagingTabs` widget and adds the read-only `CamberValuesDialog` viewers for
+Added Camber and Loading. Both viewers show canonical workspace values outside
+a draft and reserve a draft mode that reports `Draft values — not yet applied`;
+they have no editable cells, add/delete/sort actions, apply action or file I/O.
+The Analysis operating-point chooser is now one internal shared component used
+by both Inverse Design and the Camber `Create from Analysis Cp…` action; the
+Camber workflow keeps its own last-selection memory and its existing
+nonconvergence, geometry-mismatch and staging-replacement confirmations, and it
+does not add a viscous-Cp warning. The existing modal Added-Camber/Loading edit
+dialogs remain functional in this foundation slice. The worker snapshot carries
+the owning `CamberEvaluationGrid`, and the public pure
+`evaluateAddedCamberSplineDraft()` / `evaluateAddedLoadingSplineDraft()`
+functions use the same canonical kernels and grid for later live previews.
+CDES-SPL-1 adds no graphical node editing, no Apply/Cancel graphical draft UI,
+no automatic ADD or analysis start and no new file I/O.
 
 GDES-6 adds explicit host transfer between Analysis and Geometry Design. The
 host takes an owning `output()` snapshot, rejects a transfer while Analysis is

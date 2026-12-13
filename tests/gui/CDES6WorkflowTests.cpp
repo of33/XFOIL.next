@@ -34,6 +34,7 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QGuiApplication>
 #include <QLabel>
@@ -47,6 +48,7 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest/QTest>
 
 #include "app/MainWindow.h"
@@ -126,6 +128,27 @@ AirfoilGeometry ellipse(std::string name, std::size_t count) {
 
 QString nameOf(const AirfoilGeometry& geometry) {
   return QString::fromStdString(std::string{geometry.name()});
+}
+
+void acceptCamberPicker(int index) {
+  QTimer::singleShot(0, [index]() {
+    QWidget* modal = QApplication::activeModalWidget();
+    auto* combo = modal == nullptr
+                      ? nullptr
+                      : modal->findChild<QComboBox*>(
+                            QStringLiteral("camberCpOperatingPointCombo"));
+    auto* buttons = modal == nullptr
+                        ? nullptr
+                        : modal->findChild<QDialogButtonBox*>();
+    if (combo != nullptr && index >= 0) {
+      combo->setCurrentIndex(index);
+    }
+    if (buttons != nullptr) {
+      if (QPushButton* ok = buttons->button(QDialogButtonBox::Ok)) {
+        ok->click();
+      }
+    }
+  });
 }
 
 class Harness {
@@ -661,6 +684,7 @@ class CDES6WorkflowTests : public QObject {
     auto* create = button(*camber, "createLoadingFromAnalysisButton");
     QVERIFY(create != nullptr);
     QVERIFY(create->isEnabled());
+    acceptCamberPicker(-1);
     QTest::mouseClick(create, Qt::LeftButton);
     QVERIFY(harness.confirmNames.isEmpty());
     QTRY_VERIFY_WITH_TIMEOUT(
@@ -692,6 +716,7 @@ class CDES6WorkflowTests : public QObject {
     QVERIFY(!camber->hasStagedAddition());
     QVERIFY(!camber->isDirty());
 
+    acceptCamberPicker(-1);
     QTest::mouseClick(create, Qt::LeftButton);
     QTRY_VERIFY_WITH_TIMEOUT(
         camber->findChild<QDialog*>(
@@ -747,6 +772,7 @@ class CDES6WorkflowTests : public QObject {
 
     auto* create = button(*camber, "createLoadingFromAnalysisButton");
     harness.answers = {false};
+    acceptCamberPicker(-1);
     QTest::mouseClick(create, Qt::LeftButton);
     QCOMPARE(harness.confirmNames,
              QStringList{QStringLiteral("cdesStagingReplaceDialog")});
@@ -755,6 +781,7 @@ class CDES6WorkflowTests : public QObject {
     QCOMPARE(nameOf(camber->output().geometry), before);
 
     harness.answers = {true};
+    acceptCamberPicker(-1);
     QTest::mouseClick(create, Qt::LeftButton);
     QTRY_VERIFY_WITH_TIMEOUT(
         camber->findChild<QDialog*>(
@@ -798,6 +825,7 @@ class CDES6WorkflowTests : public QObject {
     auto* create = button(*camber, "createLoadingFromAnalysisButton");
 
     harness.answers = {false};
+    acceptCamberPicker(-1);
     QTest::mouseClick(create, Qt::LeftButton);
     QCOMPARE(harness.confirmNames,
              QStringList{QStringLiteral("cdesNonconvergedDialog")});
@@ -808,6 +836,7 @@ class CDES6WorkflowTests : public QObject {
 
     harness.confirmNames.clear();
     harness.answers = {true, false};
+    acceptCamberPicker(-1);
     QTest::mouseClick(create, Qt::LeftButton);
     QCOMPARE(harness.confirmNames,
              QStringList({QStringLiteral("cdesNonconvergedDialog"),
@@ -817,6 +846,7 @@ class CDES6WorkflowTests : public QObject {
 
     harness.confirmNames.clear();
     harness.answers = {true, true, false};
+    acceptCamberPicker(-1);
     QTest::mouseClick(create, Qt::LeftButton);
     QCOMPARE(harness.confirmNames,
              QStringList({QStringLiteral("cdesNonconvergedDialog"),
@@ -827,6 +857,7 @@ class CDES6WorkflowTests : public QObject {
 
     harness.confirmNames.clear();
     harness.answers = {true, true, true};
+    acceptCamberPicker(-1);
     QTest::mouseClick(create, Qt::LeftButton);
     QCOMPARE(harness.confirmNames.size(), 3);
     QTRY_VERIFY_WITH_TIMEOUT(

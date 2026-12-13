@@ -180,6 +180,10 @@ class MainWindow : public QMainWindow {
   // selection has moved elsewhere; it falls back to the current selection
   // when that point is no longer present.
   std::optional<std::pair<double, double>> lastInverseCpOperatingPoint_;
+  // Last operating point used by "Create from Analysis Cp…" in Camber Design.
+  // Kept workflow-local and instance-only; it never falls back to the Inverse
+  // selection.
+  std::optional<std::pair<double, double>> lastCamberCpOperatingPoint_;
   QPushButton* editInGeometryDesignButton_{};
   QPushButton* editInCamberDesignButton_{};
   QPushButton* useInAnalysisButton_{};

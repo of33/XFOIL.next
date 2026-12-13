@@ -22,8 +22,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // File: src/gui/plots/CamberStagingPlotView.h
-// Added-Camber or Added-Loading plot from an owning CamberStagingReport.
-// The axis link keeps only the x/c ranges of the two staging plots together.
+// Added-Camber or Added-Loading plot from an owning CamberStagingReport. Each
+// view owns its full pan/zoom/fit state; no cross-plot axis link is used.
 
 #pragma once
 
@@ -42,7 +42,6 @@ class QShowEvent;
 namespace xfoil::gui {
 
 class InteractivePlotController;
-class CamberStagingPlotView;
 
 class CamberStagingPlotView : public QWidget {
  public:
@@ -120,26 +119,6 @@ class CamberStagingPlotView : public QWidget {
   bool hasSummary_{false};
   bool sampleMarkersEnabled_{false};
   bool firstShow_{true};
-};
-
-class CamberStagingAxisLink {
- public:
-  CamberStagingAxisLink(CamberStagingPlotView* first,
-                        CamberStagingPlotView* second);
-  ~CamberStagingAxisLink();
-
-  CamberStagingAxisLink(const CamberStagingAxisLink&) = delete;
-  CamberStagingAxisLink& operator=(const CamberStagingAxisLink&) = delete;
-
-  void fitBoth();
-
- private:
-  void propagate(CamberStagingPlotView* target, double lower,
-                 double upper);
-
-  CamberStagingPlotView* first_{};
-  CamberStagingPlotView* second_{};
-  bool syncing_{false};
 };
 
 }  // namespace xfoil::gui

@@ -1123,6 +1123,24 @@ CamberDesignWorkspace::camberThicknessReport() const {
   return makeThicknessCamberReport(impl_->state.design);
 }
 
+CamberEvaluationGrid CamberDesignWorkspace::camberEvaluationGrid() const {
+  CamberEvaluationGrid grid;
+  if (impl_ == nullptr || !impl_->state.hasSource) {
+    return grid;
+  }
+  const core::geometry_design::CamberSession& session = impl_->state.camber;
+  if (session.xcam.size() != session.ncam || session.ncam < 2 ||
+      !finite(session.xbch) || !(session.xbch > 0.0) ||
+      !finite(session.xcmref)) {
+    return grid;
+  }
+  grid.xOrigin = session.xcam.front();
+  grid.xChord = session.xbch;
+  grid.momentReference = session.xcmref;
+  grid.x = session.xcam;
+  return grid;
+}
+
 CamberStagingReport CamberDesignWorkspace::camberStagingReport() const {
   if (impl_ == nullptr) {
     return {};

@@ -55,11 +55,13 @@
 #include <QSizePolicy>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QTabWidget>
 #include <QThread>
 #include <QVBoxLayout>
 #include <QWidget>
 
 #include "CamberDraftDialog.h"
+#include "CamberValuesDialog.h"
 #include "xfoil/CamberDesignConversion.h"
 #include "plots/CamberDistributionPlotView.h"
 #include "plots/CamberStagingPlotView.h"
@@ -223,9 +225,6 @@ class XFoilCamberDesignWidget::Impl {
     mainSplitter_->setSizes({180, 620});
     outer->addWidget(mainSplitter_, 1);
 
-    stagingLink_ = std::make_unique<CamberStagingAxisLink>(
-        addedCamberPlot_, addedLoadingPlot_);
-
     QObject::connect(showSourceCheckBox_, &QCheckBox::toggled, owner_,
                      [this](bool checked) {
                        if (!updatingControls_) {
@@ -279,40 +278,31 @@ class XFoilCamberDesignWidget::Impl {
         QStringLiteral("color: #4b4b4b;"));
     thicknessHeaderLayout_->addWidget(distributionLegend_);
 
-    stagedSplitter_ = new QSplitter(Qt::Vertical,
-                                    distributionsSplitter_);
-    stagedSplitter_->setObjectName(QStringLiteral("stagedSplitter"));
-    stagedSplitter_->setChildrenCollapsible(false);
+    stagingTabs_ = new QTabWidget(distributionsSplitter_);
+    stagingTabs_->setObjectName(QStringLiteral("stagingTabs"));
+    stagingTabs_->setMinimumHeight(220);
 
     addedCamberPlot_ = new CamberStagingPlotView(
-        CamberStagingPlotView::Kind::addedCamber, stagedSplitter_);
+        CamberStagingPlotView::Kind::addedCamber, stagingTabs_);
     addedCamberPlot_->setObjectName(
         QStringLiteral("addedCamberView"));
-    addedCamberPanel_ =
-        makePanel(QStringLiteral("addedCamberPanel"),
-                  QStringLiteral("Added Camber"),
-                  addedCamberPlot_, stagedSplitter_);
+    addedCamberPlot_->setMinimumHeight(180);
+    stagingTabs_->addTab(addedCamberPlot_,
+                         QStringLiteral("Added Camber"));
 
     addedLoadingPlot_ = new CamberStagingPlotView(
-        CamberStagingPlotView::Kind::addedLoading, stagedSplitter_);
+        CamberStagingPlotView::Kind::addedLoading, stagingTabs_);
     addedLoadingPlot_->setObjectName(
         QStringLiteral("addedLoadingView"));
-    addedLoadingPanel_ =
-        makePanel(QStringLiteral("addedLoadingPanel"),
-                  QStringLiteral("Added Loading"),
-                  addedLoadingPlot_, stagedSplitter_);
+    addedLoadingPlot_->setMinimumHeight(180);
+    stagingTabs_->addTab(addedLoadingPlot_,
+                         QStringLiteral("Added Loading"));
 
     distributionsSplitter_->addWidget(thicknessCamberPanel_);
-    distributionsSplitter_->addWidget(stagedSplitter_);
+    distributionsSplitter_->addWidget(stagingTabs_);
     distributionsSplitter_->setStretchFactor(0, 1);
     distributionsSplitter_->setStretchFactor(1, 1);
     distributionsSplitter_->setSizes({260, 260});
-
-    stagedSplitter_->addWidget(addedCamberPanel_);
-    stagedSplitter_->addWidget(addedLoadingPanel_);
-    stagedSplitter_->setStretchFactor(0, 1);
-    stagedSplitter_->setStretchFactor(1, 1);
-    stagedSplitter_->setSizes({130, 130});
 
     resultSplitter_->addWidget(geometryPanel_);
     resultSplitter_->addWidget(distributionsSplitter_);
@@ -454,12 +444,22 @@ class XFoilCamberDesignWidget::Impl {
         QStringLiteral("addedCamberCurrentButton"));
     addedCamberCurrentButton_->setMaximumHeight(22);
     addedCamberEditButton_ = new QPushButton(
-        QStringLiteral("Edit added camber\u2026"), addedCamberGroup_);
+        QStringLiteral("Edit Added Camber"), addedCamberGroup_);
     addedCamberEditButton_->setObjectName(
         QStringLiteral("addedCamberEditButton"));
     addedCamberEditButton_->setMaximumHeight(22);
+    addedCamberEditButton_->setToolTip(
+        QStringLiteral("Edit the current Added Camber point definition."));
+    addedCamberShowValuesButton_ = new QPushButton(
+        QStringLiteral("Show Added Camber Values\u2026"), addedCamberGroup_);
+    addedCamberShowValuesButton_->setObjectName(
+        QStringLiteral("addedCamberShowValuesButton"));
+    addedCamberShowValuesButton_->setMaximumHeight(22);
+    addedCamberShowValuesButton_->setToolTip(
+        QStringLiteral("Show the current Added Camber values read-only."));
     addedCamberLayout->addWidget(addedCamberCurrentButton_);
     addedCamberLayout->addWidget(addedCamberEditButton_);
+    addedCamberLayout->addWidget(addedCamberShowValuesButton_);
 
     addedLoadingGroup_ = makeOperationGroup(
         QStringLiteral("addedLoadingGroup"),
@@ -484,11 +484,21 @@ class XFoilCamberDesignWidget::Impl {
     createLoadingFromAnalysisButton_->setMaximumHeight(22);
     addedLoadingLayout->addWidget(createLoadingFromAnalysisButton_);
     addedLoadingEditButton_ = new QPushButton(
-        QStringLiteral("Edit loading\u2026"), addedLoadingGroup_);
+        QStringLiteral("Edit Loading"), addedLoadingGroup_);
     addedLoadingEditButton_->setObjectName(
         QStringLiteral("addedLoadingEditButton"));
     addedLoadingEditButton_->setMaximumHeight(22);
+    addedLoadingEditButton_->setToolTip(
+        QStringLiteral("Edit the current Added Loading point definition."));
+    addedLoadingShowValuesButton_ = new QPushButton(
+        QStringLiteral("Show Loading Values\u2026"), addedLoadingGroup_);
+    addedLoadingShowValuesButton_->setObjectName(
+        QStringLiteral("addedLoadingShowValuesButton"));
+    addedLoadingShowValuesButton_->setMaximumHeight(22);
+    addedLoadingShowValuesButton_->setToolTip(
+        QStringLiteral("Show the current Added Loading values read-only."));
     addedLoadingLayout->addWidget(addedLoadingEditButton_);
+    addedLoadingLayout->addWidget(addedLoadingShowValuesButton_);
     addedLoadingLayout->addStretch(1);
 
     buildGeometryGroup();
@@ -677,8 +687,12 @@ class XFoilCamberDesignWidget::Impl {
                      });
     QObject::connect(addedCamberEditButton_, &QPushButton::clicked,
                      owner_, [this]() { openCamberDraft(); });
+    QObject::connect(addedCamberShowValuesButton_, &QPushButton::clicked,
+                     owner_, [this]() { showAddedCamberValues(); });
     QObject::connect(addedLoadingEditButton_, &QPushButton::clicked,
                      owner_, [this]() { openLoadingDraft(); });
+    QObject::connect(addedLoadingShowValuesButton_, &QPushButton::clicked,
+                     owner_, [this]() { showLoadingValues(); });
     QObject::connect(scaleModeCombo_, QOverload<int>::of(
                          &QComboBox::currentIndexChanged),
                      owner_, [this](int index) {
@@ -988,6 +1002,7 @@ class XFoilCamberDesignWidget::Impl {
     if (busy_ || !snapshot_.hasGeometry || activeDraft_ != nullptr) {
       return;
     }
+    stagingTabs_->setCurrentIndex(0);
     std::vector<CamberDraftPoint> initial;
     if (snapshot_.staging.kind == CamberStagingKind::addedCamber) {
       initial.reserve(snapshot_.staging.addedCamber.size());
@@ -1022,6 +1037,7 @@ class XFoilCamberDesignWidget::Impl {
   void openLoadingDraftWithPoints(
       const std::vector<CamberDraftPoint>& initial,
       const QString& originHint) {
+    stagingTabs_->setCurrentIndex(1);
     auto* dialog = new CamberDraftDialog(
         CamberDraftDialog::Kind::addedLoading, owner_);
     dialog->setInitialPoints(initial);
@@ -1048,6 +1064,72 @@ class XFoilCamberDesignWidget::Impl {
     }
     openLoadingDraftWithPoints(initial, originHint);
     return Result<void>::ok();
+  }
+
+  void showAddedCamberValues() {
+    if (!snapshot_.hasGeometry) {
+      return;
+    }
+    stagingTabs_->setCurrentIndex(0);
+    if (camberValuesDialog_ == nullptr) {
+      camberValuesDialog_ = new CamberValuesDialog(
+          CamberValuesDialog::Kind::addedCamber, owner_);
+      QObject::connect(camberValuesDialog_, &QDialog::finished, owner_,
+                       [this]() {
+                         if (camberValuesDialog_ != nullptr) {
+                           camberValuesDialog_->deleteLater();
+                           camberValuesDialog_ = nullptr;
+                         }
+                       });
+    }
+    updateCamberValuesDialog();
+    camberValuesDialog_->show();
+    camberValuesDialog_->raise();
+    camberValuesDialog_->activateWindow();
+  }
+
+  void showLoadingValues() {
+    if (!snapshot_.hasGeometry) {
+      return;
+    }
+    stagingTabs_->setCurrentIndex(1);
+    if (loadingValuesDialog_ == nullptr) {
+      loadingValuesDialog_ = new CamberValuesDialog(
+          CamberValuesDialog::Kind::addedLoading, owner_);
+      QObject::connect(loadingValuesDialog_, &QDialog::finished, owner_,
+                       [this]() {
+                         if (loadingValuesDialog_ != nullptr) {
+                           loadingValuesDialog_->deleteLater();
+                           loadingValuesDialog_ = nullptr;
+                         }
+                       });
+    }
+    updateLoadingValuesDialog();
+    loadingValuesDialog_->show();
+    loadingValuesDialog_->raise();
+    loadingValuesDialog_->activateWindow();
+  }
+
+  void updateCamberValuesDialog() {
+    if (camberValuesDialog_ == nullptr) {
+      return;
+    }
+    camberValuesDialog_->setAddedCamberValues(
+        snapshot_.staging.addedCamber, false);
+  }
+
+  void updateLoadingValuesDialog() {
+    if (loadingValuesDialog_ == nullptr) {
+      return;
+    }
+    loadingValuesDialog_->setLoadingValues(
+        snapshot_.staging.addedLoading, snapshot_.staging.loadingSummary,
+        false);
+  }
+
+  void refreshValuesDialogs() {
+    updateCamberValuesDialog();
+    updateLoadingValuesDialog();
   }
 
   Result<void> markTransferredClean() {
@@ -1204,6 +1286,7 @@ class XFoilCamberDesignWidget::Impl {
       addedCamberPlot_->clear();
       addedLoadingPlot_->clear();
       refreshActionStates();
+      refreshValuesDialogs();
       return;
     }
 
@@ -1228,9 +1311,11 @@ class XFoilCamberDesignWidget::Impl {
     addedCamberPlot_->setReport(snapshot_.staging, false);
     addedLoadingPlot_->setReport(snapshot_.staging, false);
     if (fitStaging) {
-      stagingLink_->fitBoth();
+      addedCamberPlot_->fitVisibleData();
+      addedLoadingPlot_->fitVisibleData();
     }
     refreshActionStates();
+    refreshValuesDialogs();
   }
 
   void refreshActionStates() {
@@ -1247,7 +1332,9 @@ class XFoilCamberDesignWidget::Impl {
     showSourceCheckBox_->setEnabled(hasGeometry && !busy_);
     addedCamberCurrentButton_->setEnabled(hasGeometry && !busy_);
     addedCamberEditButton_->setEnabled(hasGeometry && !busy_);
+    addedCamberShowValuesButton_->setEnabled(hasGeometry && !busy_);
     addedLoadingEditButton_->setEnabled(hasGeometry && !busy_);
+    addedLoadingShowValuesButton_->setEnabled(hasGeometry && !busy_);
     createLoadingFromAnalysisButton_->setEnabled(hasGeometry && !busy_);
     geometryOperationCombo_->setEnabled(hasGeometry && !busy_);
     geometryOperationStack_->setEnabled(hasGeometry && !busy_);
@@ -1309,23 +1396,18 @@ class XFoilCamberDesignWidget::Impl {
     const int distributionTop = std::max(1, lower / 2);
     distributionsSplitter_->setSizes(
         {distributionTop, std::max(1, lower - distributionTop)});
-    const int stagedTop = std::max(1, (lower / 2) / 2);
-    stagedSplitter_->setSizes(
-        {stagedTop, std::max(1, (lower / 2) - stagedTop)});
   }
 
   XFoilCamberDesignWidget* owner_{};
   QSplitter* mainSplitter_{};
   QSplitter* resultSplitter_{};
   QSplitter* distributionsSplitter_{};
-  QSplitter* stagedSplitter_{};
+  QTabWidget* stagingTabs_{};
   QFrame* workspacePanel_{};
   QFrame* operationsPanel_{};
   QFrame* transferHost_{nullptr};
   QFrame* geometryPanel_{};
   QFrame* thicknessCamberPanel_{};
-  QFrame* addedCamberPanel_{};
-  QFrame* addedLoadingPanel_{};
   GeometryDesignPlotView* geometryPlot_{};
   CamberDistributionPlotView* distributionPlot_{};
   CamberStagingPlotView* addedCamberPlot_{};
@@ -1345,8 +1427,10 @@ class XFoilCamberDesignWidget::Impl {
   QGroupBox* stagingGroup_{};
   QPushButton* addedCamberCurrentButton_{};
   QPushButton* addedCamberEditButton_{};
+  QPushButton* addedCamberShowValuesButton_{};
   QPushButton* createLoadingFromAnalysisButton_{};
   QPushButton* addedLoadingEditButton_{};
+  QPushButton* addedLoadingShowValuesButton_{};
   QComboBox* geometryOperationCombo_{};
   QStackedWidget* geometryOperationStack_{};
   QLineEdit* thicknessFactorEdit_{};
@@ -1361,7 +1445,8 @@ class XFoilCamberDesignWidget::Impl {
   QPushButton* stagingClearButton_{};
   QPushButton* stagingAddButton_{};
   QHBoxLayout* thicknessHeaderLayout_{};
-  std::unique_ptr<CamberStagingAxisLink> stagingLink_;
+  CamberValuesDialog* camberValuesDialog_{nullptr};
+  CamberValuesDialog* loadingValuesDialog_{nullptr};
   CamberDesignWorkerSnapshot snapshot_;
   QString statusText_{QStringLiteral("No airfoil")};
   QString statusCode_;

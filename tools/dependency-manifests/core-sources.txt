@@ -101,6 +101,8 @@ src/core/geometry_design/GeometryDesignBuffer.cpp
 src/core/geometry_design/ThicknessCamberOps.cpp
 include/xfoil/core/geometry_design/GeometryDesignOps.h
 src/core/geometry_design/GeometryDesignOps.cpp
+include/xfoil/core/geometry_design/CamberLoading.h
+src/core/geometry_design/CamberLoading.cpp
 include/xfoil/core/geometry_design/CamberSession.h
 src/core/geometry_design/CamberSession.cpp
 include/xfoil/core/geometry_design/PlotFrame.h

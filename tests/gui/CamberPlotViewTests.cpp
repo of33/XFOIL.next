@@ -51,7 +51,6 @@ using xfoil::CamberStagingReport;
 using xfoil::CamberThicknessReport;
 using xfoil::ThicknessDistributionPoint;
 using xfoil::gui::CamberDistributionPlotView;
-using xfoil::gui::CamberStagingAxisLink;
 using xfoil::gui::CamberStagingPlotView;
 
 CamberThicknessReport exampleReport() {
@@ -111,22 +110,6 @@ QString labelText(QWidget& widget, const char* name) {
 
 QPoint centerOf(QCustomPlot* plot) {
   return plot->axisRect()->rect().center();
-}
-
-void sendWheel(QWidget* widget, const QPoint& position, int delta) {
-  QWheelEvent event(QPointF(position),
-                    QPointF(widget->mapToGlobal(position)),
-                    QPoint(0, 0), QPoint(0, delta), Qt::NoButton,
-                    Qt::NoModifier, Qt::NoScrollPhase, false);
-  QApplication::sendEvent(widget, &event);
-}
-
-void sendMouse(QWidget* widget, QEvent::Type type, const QPoint& position,
-               Qt::MouseButton button, Qt::MouseButtons buttons) {
-  QMouseEvent event(type, QPointF(position),
-                    QPointF(widget->mapToGlobal(position)), button,
-                    buttons, Qt::NoModifier);
-  QApplication::sendEvent(widget, &event);
 }
 
 void sendCtrlRight(QWidget* widget, const QPoint& position) {
@@ -327,79 +310,25 @@ class CamberPlotViewTests : public QObject {
              QCPScatterStyle::ssNone);
   }
 
-  void stagingAxisLinkSynchronizesXOnlyAndFitsBoth() {
+  void stagingViewsKeepIndependentXRange() {
     CamberStagingPlotView camber(
         CamberStagingPlotView::Kind::addedCamber);
     CamberStagingPlotView loading(
         CamberStagingPlotView::Kind::addedLoading);
-    CamberStagingAxisLink link(&camber, &loading);
     camber.setReport(camberReport(), false);
     loading.setReport(loadingReport(), false);
-
-    link.fitBoth();
-    QCOMPARE(camber.xRangeLower(), loading.xRangeLower());
-    QCOMPARE(camber.xRangeUpper(), loading.xRangeUpper());
-    QVERIFY(camber.yRangeLower() != loading.yRangeLower() ||
-            camber.yRangeUpper() != loading.yRangeUpper());
-
-    const double previousUpper = loading.xRangeUpper();
     camber.setXRange(0.2, 0.8);
     QCoreApplication::processEvents();
-    QCOMPARE(loading.xRangeLower(), 0.2);
-    QCOMPARE(loading.xRangeUpper(), 0.8);
-    QVERIFY(loading.xRangeUpper() != previousUpper ||
-            loading.xRangeLower() == 0.2);
-
-    camber.resize(420, 260);
-    loading.resize(420, 260);
-    camber.show();
-    loading.show();
+    QCOMPARE(camber.xRangeLower(), 0.2);
+    QCOMPARE(camber.xRangeUpper(), 0.8);
+    QVERIFY(loading.xRangeLower() != 0.2 ||
+            loading.xRangeUpper() != 0.8);
+    loading.setXRange(0.1, 0.6);
     QCoreApplication::processEvents();
-    const double beforeZoomLower = loading.xRangeLower();
-    const double beforeZoomUpper = loading.xRangeUpper();
-    sendWheel(camber.findChild<QCustomPlot*>(
-                  QStringLiteral("addedCamberPlot")),
-              centerOf(camber.findChild<QCustomPlot*>(
-                  QStringLiteral("addedCamberPlot"))),
-              120);
-    QCoreApplication::processEvents();
-    QCOMPARE(loading.xRangeLower(), camber.xRangeLower());
-    QCOMPARE(loading.xRangeUpper(), camber.xRangeUpper());
-    QVERIFY(camber.xRangeLower() != beforeZoomLower ||
-            camber.xRangeUpper() != beforeZoomUpper);
-
-    const double beforePanLower = camber.xRangeLower();
-    const double beforePanUpper = camber.xRangeUpper();
-    QCustomPlot* plot = camber.findChild<QCustomPlot*>(
-        QStringLiteral("addedCamberPlot"));
-    const QPoint center = centerOf(plot);
-    sendMouse(plot, QEvent::MouseButtonPress, center, Qt::LeftButton,
-              Qt::LeftButton);
-    sendMouse(plot, QEvent::MouseMove, center + QPoint(30, 0),
-              Qt::NoButton, Qt::LeftButton);
-    sendMouse(plot, QEvent::MouseButtonRelease, center + QPoint(30, 0),
-              Qt::LeftButton, Qt::NoButton);
-    QCoreApplication::processEvents();
-    QCOMPARE(loading.xRangeLower(), camber.xRangeLower());
-    QCOMPARE(loading.xRangeUpper(), camber.xRangeUpper());
-    QVERIFY(camber.xRangeLower() != beforePanLower ||
-            camber.xRangeUpper() != beforePanUpper);
-  }
-
-  void stagingLinkFollowsOnlyThePlotWithData() {
-    CamberStagingPlotView camber(
-        CamberStagingPlotView::Kind::addedCamber);
-    CamberStagingPlotView loading(
-        CamberStagingPlotView::Kind::addedLoading);
-    CamberStagingAxisLink link(&camber, &loading);
-    camber.setReport(camberReport(), false);
-    link.fitBoth();
-
-    QCOMPARE(camber.xRangeLower(), loading.xRangeLower());
-    QCOMPARE(camber.xRangeUpper(), loading.xRangeUpper());
-    QVERIFY(!loading.findChild<QLabel*>(
-                    QStringLiteral("addedLoadingEmptyHint"))
-                 ->isHidden());
+    QCOMPARE(camber.xRangeLower(), 0.2);
+    QCOMPARE(camber.xRangeUpper(), 0.8);
+    QCOMPARE(loading.xRangeLower(), 0.1);
+    QCOMPARE(loading.xRangeUpper(), 0.6);
   }
 };
 

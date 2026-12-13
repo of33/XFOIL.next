@@ -228,6 +228,7 @@ GUI_ARCHIVE_OBJS := \
 	$(GUI_OBJ_DIR)/worker/GuiInverseDesignWorker.o \
 	$(GUI_OBJ_DIR)/moc_GuiInverseDesignWorker.o \
 	$(GUI_OBJ_DIR)/CamberDraftDialog.o \
+	$(GUI_OBJ_DIR)/CamberValuesDialog.o \
 	$(GUI_OBJ_DIR)/FullCpDraftDialog.o \
 	$(GUI_OBJ_DIR)/SelectedRegionCpDraftDialog.o \
 	$(GUI_OBJ_DIR)/InverseDesignDialogs.o \
@@ -246,6 +247,7 @@ GUI_ARCHIVE_OBJS := \
 	$(GUI_OBJ_DIR)/qcustomplot.o
 GUI_APP_MAIN_OBJ := $(GUI_OBJ_DIR)/app/main.o
 GUI_APP_COMMON_OBJS := \
+	$(GUI_OBJ_DIR)/app/AnalysisCpPointPicker.o \
 	$(GUI_OBJ_DIR)/app/AppIcon.o \
 	$(GUI_OBJ_DIR)/app/ApplicationMetadata.o \
 	$(GUI_OBJ_DIR)/app/MainWindow.o \
@@ -298,6 +300,7 @@ GUI_TEST_OBJS := \
 	$(GUI_OBJ_DIR)/tests/InverseCpPlotViewTests.o \
 	$(GUI_OBJ_DIR)/tests/CamberPlotViewTests.o \
 	$(GUI_OBJ_DIR)/tests/CamberDraftDialogTests.o \
+	$(GUI_OBJ_DIR)/tests/CamberValuesDialogTests.o \
 	$(GUI_OBJ_DIR)/tests/app/GuiFileAdaptersTests.o \
 	$(GUI_OBJ_DIR)/tests/app/ApplicationMetadataTests.o \
 	$(GUI_OBJ_DIR)/tests/app/MainWindowTests.o \
@@ -467,6 +470,7 @@ $(GUI_OBJ_DIR)/XFoilCamberDesignWidget.o: \
 		src/gui/XFoilCamberDesignWidget.cpp \
 		include/xfoil/gui/XFoilCamberDesignWidget.h \
 		src/gui/CamberDraftDialog.h \
+		src/gui/CamberValuesDialog.h \
 		src/gui/plots/CamberDistributionPlotView.h \
 		src/gui/plots/CamberStagingPlotView.h \
 		src/gui/plots/GeometryDesignPlotView.h \
@@ -539,6 +543,13 @@ $(GUI_OBJ_DIR)/SelectedRegionCpDraftDialog.o: \
 $(GUI_OBJ_DIR)/CamberDraftDialog.o: \
 		src/gui/CamberDraftDialog.cpp \
 		src/gui/CamberDraftDialog.h | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/CamberValuesDialog.o: \
+		src/gui/CamberValuesDialog.cpp \
+		src/gui/CamberValuesDialog.h \
+		include/xfoil/CamberDesignWorkspace.h | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
 
@@ -979,6 +990,13 @@ $(GUI_OBJ_DIR)/tests/CamberDraftDialogTests.o: \
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
 
+$(GUI_OBJ_DIR)/tests/CamberValuesDialogTests.o: \
+		tests/gui/CamberValuesDialogTests.cpp \
+		src/gui/CamberValuesDialog.h \
+		$(GUI_GEN_DIR)/CamberValuesDialogTests.moc | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
+
 $(GUI_OBJ_DIR)/tests/app/GuiFileAdaptersTests.o: \
 		tests/gui/app/GuiFileAdaptersTests.cpp \
 		$(GUI_GEN_DIR)/GuiFileAdaptersTests.moc | $(GUI_STAMP)
@@ -1035,10 +1053,18 @@ $(GUI_OBJ_DIR)/app/ApplicationMetadata.o: \
 
 $(GUI_OBJ_DIR)/app/MainWindow.o: src/gui/app/MainWindow.cpp \
 		src/gui/app/MainWindow.h src/gui/app/AppIcon.h \
+		src/gui/app/AnalysisCpPointPicker.h \
 		src/gui/app/GuiFileAdapters.h \
 		include/xfoil/gui/XFoilAnalysisWidget.h | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/app/AnalysisCpPointPicker.o: \
+		src/gui/app/AnalysisCpPointPicker.cpp \
+		src/gui/app/AnalysisCpPointPicker.h \
+		include/xfoil/AnalysisData.h | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
 
 $(GUI_OBJ_DIR)/app/GuiFileAdapters.o: src/gui/app/GuiFileAdapters.cpp \
 		src/gui/app/GuiFileAdapters.h | $(GUI_STAMP)

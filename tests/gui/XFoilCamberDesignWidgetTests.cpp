@@ -147,7 +147,10 @@ class XFoilCamberDesignWidgetTests : public QObject {
     QVERIFY(widget.showSourceAirfoil());
     QVERIFY(widget.findChild<QMainWindow*>() == nullptr);
     QCOMPARE(widget.findChildren<QThread*>().size(), 1);
-    QVERIFY(widget.findChild<QTabWidget*>() == nullptr);
+    QTabWidget* stagingTabs =
+        widget.findChild<QTabWidget*>(QStringLiteral("stagingTabs"));
+    QVERIFY(stagingTabs != nullptr);
+    QCOMPARE(stagingTabs->count(), 2);
     QVERIFY(widget.findChild<QScrollArea*>() == nullptr);
     QCOMPARE(widget.findChildren<QGroupBox*>().size(), 4);
     QCOMPARE(resetButton(widget)->text(),
@@ -414,27 +417,26 @@ class XFoilCamberDesignWidgetTests : public QObject {
     QVERIFY(distributionsSplitter->sizes().at(0) > 0);
     QVERIFY(distributionsSplitter->sizes().at(1) > 0);
 
-    QSplitter* stagedSplitter =
-        widget.findChild<QSplitter*>(QStringLiteral("stagedSplitter"));
-    QVERIFY(stagedSplitter != nullptr);
-    QCOMPARE(stagedSplitter->orientation(), Qt::Vertical);
-    QCOMPARE(stagedSplitter->count(), 2);
-    QVERIFY(stagedSplitter->sizes().at(0) > 0);
-    QVERIFY(stagedSplitter->sizes().at(1) > 0);
+    QVERIFY(widget.findChild<QSplitter*>(
+                QStringLiteral("stagedSplitter")) == nullptr);
+
+    QTabWidget* stagingTabs =
+        widget.findChild<QTabWidget*>(QStringLiteral("stagingTabs"));
+    QVERIFY(stagingTabs != nullptr);
+    QCOMPARE(stagingTabs->count(), 2);
+    QCOMPARE(stagingTabs->tabText(0), QStringLiteral("Added Camber"));
+    QCOMPARE(stagingTabs->tabText(1), QStringLiteral("Added Loading"));
+    QCOMPARE(stagingTabs->currentIndex(), 0);
+    QVERIFY(stagingTabs->height() > 0);
 
     QVERIFY(widget.findChild<QWidget*>(
                 QStringLiteral("geometryPanel"))->isVisible());
     QVERIFY(widget.findChild<QWidget*>(
                 QStringLiteral("thicknessCamberPanel"))->isVisible());
-    QVERIFY(widget.findChild<QWidget*>(
-                QStringLiteral("addedCamberPanel"))->isVisible());
-    QVERIFY(widget.findChild<QWidget*>(
-                QStringLiteral("addedLoadingPanel"))->isVisible());
     QVERIFY(plotOf(widget, "geometryDesignPlot")->isVisible());
     QVERIFY(plotOf(widget, "camberThicknessPlot")->isVisible());
     QVERIFY(plotOf(widget, "addedCamberPlot")->isVisible());
-    QVERIFY(plotOf(widget, "addedLoadingPlot")->isVisible());
-    QVERIFY(widget.findChild<QTabWidget*>() == nullptr);
+    QVERIFY(!plotOf(widget, "addedLoadingPlot")->isVisible());
     QVERIFY(widget.findChild<QScrollArea*>() == nullptr);
 
     widget.close();

@@ -70,6 +70,9 @@ struct CamberDesignWorkerSnapshot {
   CamberDesignOutput output;
   CamberThicknessReport thicknessCamber;
   CamberStagingReport staging;
+  // Canonical CAMB evaluation grid owned by the worker snapshot. It contains
+  // no spline or derivative arrays and is the only grid later live drafts use.
+  CamberEvaluationGrid camberEvaluationGrid;
   bool dirty{false};
   std::size_t pointCount{0};
   std::string name;

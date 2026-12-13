@@ -58,6 +58,7 @@ CamberDesignWorkerSnapshot GuiCamberDesignWorker::snapshot() const {
   result.pointCount = result.output.geometry.pointCount();
   result.name = std::string{result.output.geometry.name()};
   result.staging = workspace_.camberStagingReport();
+  result.camberEvaluationGrid = workspace_.camberEvaluationGrid();
   const Result<CamberThicknessReport> report =
       workspace_.camberThicknessReport();
   if (report.isOk()) {

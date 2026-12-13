@@ -32,6 +32,7 @@
 #include <vector>
 
 #include <QAbstractButton>
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -210,7 +211,10 @@ class XFoilCamberDesignWidgetOpsTests : public QObject {
              QStringLiteral("camberWorkerThread"));
     QVERIFY(threads.front()->isRunning());
     QCOMPARE(widget.findChildren<QGroupBox*>().size(), 4);
-    QVERIFY(widget.findChild<QTabWidget*>() == nullptr);
+    QTabWidget* stagingTabs =
+        widget.findChild<QTabWidget*>(QStringLiteral("stagingTabs"));
+    QVERIFY(stagingTabs != nullptr);
+    QCOMPARE(stagingTabs->count(), 2);
     QVERIFY(widget.findChild<QScrollArea*>() == nullptr);
     QVERIFY(!widget.isBusy());
     QVERIFY(!widget.hasGeometry());
@@ -280,6 +284,10 @@ class XFoilCamberDesignWidgetOpsTests : public QObject {
     QVERIFY(widget.setGeometry(makeNaca(2412)).isOk());
     const AirfoilGeometry before = *widget.geometry();
     stageLoading(widget);
+    auto* stagingTabs =
+        widget.findChild<QTabWidget*>(QStringLiteral("stagingTabs"));
+    QVERIFY(stagingTabs != nullptr);
+    QCOMPARE(stagingTabs->currentIndex(), 1);
     QCOMPARE(labelText(widget, "stagingValueLabel"),
              QStringLiteral("Loading"));
     QCOMPARE(widget.statusMessage(),
@@ -299,6 +307,104 @@ class XFoilCamberDesignWidgetOpsTests : public QObject {
     QVERIFY(summary != nullptr);
     QVERIFY(!summary->isHidden());
     QVERIFY(summary->text().contains(QStringLiteral("CL")));
+  }
+
+  void showValuesDialogsAreReadOnlyAndKeepWorkspace() {
+    XFoilCamberDesignWidget widget;
+    QVERIFY(widget.setGeometry(makeNaca(2412)).isOk());
+    stageLoading(widget);
+    QVERIFY(widget.isDirty());
+    const AirfoilGeometry before = *widget.geometry();
+
+    button(widget, "addedLoadingShowValuesButton")->click();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        widget.findChild<QDialog*>(
+            QStringLiteral("loadingValuesDialog")) != nullptr,
+        5000);
+    auto* loadingDialog = widget.findChild<QDialog*>(
+        QStringLiteral("loadingValuesDialog"));
+    QVERIFY(loadingDialog != nullptr);
+    auto* loadingTable = loadingDialog->findChild<QTableWidget*>(
+        QStringLiteral("loadingValuesTable"));
+    QVERIFY(loadingTable != nullptr);
+    QCOMPARE(loadingTable->rowCount(), 3);
+    QCOMPARE(loadingTable->editTriggers(),
+             QAbstractItemView::NoEditTriggers);
+    auto* summary = loadingDialog->findChild<QLabel*>(
+        QStringLiteral("loadingValuesSummaryLabel"));
+    QVERIFY(summary != nullptr);
+    QVERIFY(!summary->isHidden());
+    QVERIFY(equalCoordinates(*widget.geometry(), before));
+    QVERIFY(widget.isDirty());
+    loadingDialog->close();
+
+    button(widget, "addedCamberShowValuesButton")->click();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        widget.findChild<QDialog*>(
+            QStringLiteral("camberValuesDialog")) != nullptr,
+        5000);
+    auto* camberDialog = widget.findChild<QDialog*>(
+        QStringLiteral("camberValuesDialog"));
+    QVERIFY(camberDialog != nullptr);
+    auto* camberTable = camberDialog->findChild<QTableWidget*>(
+        QStringLiteral("camberValuesTable"));
+    QVERIFY(camberTable != nullptr);
+    QVERIFY(camberTable->rowCount() > 0);
+    QCOMPARE(camberTable->editTriggers(),
+             QAbstractItemView::NoEditTriggers);
+    QVERIFY(!widget.isBusy());
+    QVERIFY(equalCoordinates(*widget.geometry(), before));
+    QVERIFY(widget.isDirty());
+    camberDialog->close();
+  }
+
+  void editActionsActivateMatchingTab() {
+    XFoilCamberDesignWidget widget;
+    QVERIFY(widget.setGeometry(makeNaca(2412)).isOk());
+    auto* stagingTabs =
+        widget.findChild<QTabWidget*>(QStringLiteral("stagingTabs"));
+    QVERIFY(stagingTabs != nullptr);
+    QCOMPARE(stagingTabs->currentIndex(), 0);
+
+    button(widget, "addedLoadingEditButton")->click();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        openDialog(widget, "loadingDraftDialog") != nullptr, 5000);
+    QCOMPARE(stagingTabs->currentIndex(), 1);
+    openDialog(widget, "loadingDraftDialog")->reject();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        openDialog(widget, "loadingDraftDialog") == nullptr, 5000);
+    QVERIFY(!widget.isDirty());
+
+    button(widget, "addedCamberEditButton")->click();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        openDialog(widget, "camberDraftDialog") != nullptr, 5000);
+    QCOMPARE(stagingTabs->currentIndex(), 0);
+    openDialog(widget, "camberDraftDialog")->reject();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        openDialog(widget, "camberDraftDialog") == nullptr, 5000);
+    QVERIFY(!widget.isDirty());
+  }
+
+  void tabSwitchKeepsViewsAndWorkspaceState() {
+    XFoilCamberDesignWidget widget;
+    QVERIFY(widget.setGeometry(makeNaca(2412)).isOk());
+    stageLoading(widget);
+    auto* stagingTabs =
+        widget.findChild<QTabWidget*>(QStringLiteral("stagingTabs"));
+    QVERIFY(stagingTabs != nullptr);
+    QCOMPARE(stagingTabs->currentIndex(), 1);
+    QCustomPlot* camberPlot = plotOf(widget, "addedCamberPlot");
+    QCustomPlot* loadingPlot = plotOf(widget, "addedLoadingPlot");
+    const QCPRange camberRange = camberPlot->xAxis->range();
+    const QCPRange loadingRange = loadingPlot->xAxis->range();
+    stagingTabs->setCurrentIndex(0);
+    QCoreApplication::processEvents();
+    QCOMPARE(stagingTabs->currentIndex(), 0);
+    QCOMPARE(camberPlot->xAxis->range().lower, camberRange.lower);
+    QCOMPARE(camberPlot->xAxis->range().upper, camberRange.upper);
+    QCOMPARE(loadingPlot->xAxis->range().lower, loadingRange.lower);
+    QCOMPARE(loadingPlot->xAxis->range().upper, loadingRange.upper);
+    QVERIFY(widget.isDirty());
   }
 
   void scaleClearAndAddFollowStagingLifecycle() {

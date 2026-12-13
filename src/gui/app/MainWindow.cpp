@@ -57,6 +57,7 @@
 #include <QVBoxLayout>
 #include <QTimer>
 
+#include "app/AnalysisCpPointPicker.h"
 #include "app/AppIcon.h"
 #include "app/GuiFileAdapters.h"
 #include "app/ProductInfo.h"
@@ -240,69 +241,24 @@ QString surfaceKindText(xfoil::SurfaceDistributionKind kind) {
              : QStringLiteral("inviscid");
 }
 
-QString operatingPointLabel(const xfoil::OperatingPointData& point) {
-  QString label = QStringLiteral("alpha %1\u00b0   CL %2")
-                      .arg(point.alpha.value, 0, 'f', 3)
-                      .arg(point.liftCoefficient, 0, 'f', 4);
-  if (point.convergence == xfoil::ConvergenceStatus::unconverged) {
-    label += QStringLiteral("   (not converged)");
-  } else if (point.convergence == xfoil::ConvergenceStatus::notRun) {
-    label += QStringLiteral("   (not run)");
-  }
-  if (point.surface.has_value() &&
-      point.surface->kind == xfoil::SurfaceDistributionKind::viscous) {
-    label += QStringLiteral("   (viscous)");
-  }
-  return label;
+AnalysisCpPointPickerOptions inverseCpPickerOptions() {
+  AnalysisCpPointPickerOptions options;
+  options.title = QStringLiteral("Create Cp from different operating point");
+  options.prompt = QStringLiteral(
+      "Choose an Analysis result for the new Current / Target Cp:");
+  options.dialogObjectName = QStringLiteral("inverseCpOperatingPointDialog");
+  options.comboObjectName = QStringLiteral("inverseCpOperatingPointCombo");
+  return options;
 }
 
-std::optional<xfoil::OperatingPointData> chooseAnalysisCpPoint(
-    QWidget* parent, const std::vector<xfoil::OperatingPointData>& points,
-    const std::optional<xfoil::OperatingPointData>& preferred) {
-  if (points.empty()) {
-    return std::nullopt;
-  }
-  QDialog dialog(parent);
-  dialog.setObjectName(QStringLiteral("inverseCpOperatingPointDialog"));
-  dialog.setWindowTitle(
-      QStringLiteral("Create Cp from different operating point"));
-  auto* layout = new QVBoxLayout(&dialog);
-  auto* prompt = new QLabel(
-      QStringLiteral("Choose an Analysis result for the new Current / "
-                     "Target Cp:"),
-      &dialog);
-  prompt->setWordWrap(true);
-  layout->addWidget(prompt);
-  auto* combo = new QComboBox(&dialog);
-  combo->setObjectName(QStringLiteral("inverseCpOperatingPointCombo"));
-  int preferredIndex = 0;
-  for (int index = 0; index < static_cast<int>(points.size()); ++index) {
-    combo->addItem(operatingPointLabel(points[static_cast<std::size_t>(index)]));
-    if (preferred.has_value() &&
-        points[static_cast<std::size_t>(index)].alpha.value ==
-            preferred->alpha.value &&
-        points[static_cast<std::size_t>(index)].liftCoefficient ==
-            preferred->liftCoefficient) {
-      preferredIndex = index;
-    }
-  }
-  combo->setCurrentIndex(preferredIndex);
-  layout->addWidget(combo);
-  auto* buttons = new QDialogButtonBox(
-      QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-  layout->addWidget(buttons);
-  QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog,
-                   &QDialog::accept);
-  QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog,
-                   &QDialog::reject);
-  if (dialog.exec() != QDialog::Accepted) {
-    return std::nullopt;
-  }
-  const int index = combo->currentIndex();
-  if (index < 0 || index >= static_cast<int>(points.size())) {
-    return std::nullopt;
-  }
-  return points[static_cast<std::size_t>(index)];
+AnalysisCpPointPickerOptions camberCpPickerOptions() {
+  AnalysisCpPointPickerOptions options;
+  options.title = QStringLiteral("Create Loading Draft");
+  options.prompt = QStringLiteral(
+      "Choose an Analysis result for the loading draft:");
+  options.dialogObjectName = QStringLiteral("camberCpOperatingPointDialog");
+  options.comboObjectName = QStringLiteral("camberCpOperatingPointCombo");
+  return options;
 }
 
 QString viscousCpTransferPrompt() {
@@ -1678,7 +1634,7 @@ void MainWindow::createCpTargetFromAnalysis() {
     }
   }
   const std::optional<OperatingPointData> chosen =
-      chooseAnalysisCpPoint(this, points, preferred);
+      chooseAnalysisCpPoint(this, points, preferred, inverseCpPickerOptions());
   if (!chosen.has_value()) {
     statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
     return;
@@ -1810,21 +1766,37 @@ void MainWindow::createLoadingDraftFromAnalysis() {
               QStringLiteral("Analysis has no airfoil geometry."));
     return;
   }
-  const std::optional<OperatingPointData> selected =
-      widget_->selectedOperatingPoint();
-  if (!selected.has_value()) {
+  const std::vector<OperatingPointData> points = widget_->operatingPoints();
+  if (points.empty()) {
     showError(QStringLiteral("Create Loading Draft"),
               QStringLiteral("Select an Analysis operating point first."));
     return;
   }
-  if (!selected->surface.has_value()) {
+  std::optional<OperatingPointData> preferred =
+      widget_->selectedOperatingPoint();
+  if (lastCamberCpOperatingPoint_.has_value()) {
+    for (const OperatingPointData& point : points) {
+      if (point.alpha.value == lastCamberCpOperatingPoint_->first &&
+          point.liftCoefficient == lastCamberCpOperatingPoint_->second) {
+        preferred = point;
+        break;
+      }
+    }
+  }
+  const std::optional<OperatingPointData> chosen =
+      chooseAnalysisCpPoint(this, points, preferred, camberCpPickerOptions());
+  if (!chosen.has_value()) {
+    statusBar()->showMessage(QStringLiteral("Transfer cancelled"));
+    return;
+  }
+  if (!chosen->surface.has_value()) {
     showError(QStringLiteral("Create Loading Draft"),
               QStringLiteral("The selected operating point has no pressure "
                              "distribution."));
     return;
   }
-  const SurfaceDistribution& surface = *selected->surface;
-  if (selected->convergence == ConvergenceStatus::unconverged &&
+  const SurfaceDistribution& surface = *chosen->surface;
+  if (chosen->convergence == ConvergenceStatus::unconverged &&
       !confirmNamed(
           QStringLiteral("Use Unconverged Pressure Distribution"),
           QStringLiteral("The selected operating point did not converge.\n"
@@ -1871,6 +1843,8 @@ void MainWindow::createLoadingDraftFromAnalysis() {
               QString::fromStdString(opened.error().message));
     return;
   }
+  lastCamberCpOperatingPoint_ =
+      std::make_pair(chosen->alpha.value, chosen->liftCoefficient);
   statusBar()->showMessage(
       QStringLiteral("Loading draft created from Analysis Cp"));
 }

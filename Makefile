@@ -136,6 +136,7 @@ SESSION_SRCS := \
 	src/core/XFoilFacade.cpp \
 	src/session/Analyze.cpp \
 	src/session/CamberDesignConversion.cpp \
+	src/session/CamberSplineDraft.cpp \
 	src/session/InverseCpConversion.cpp \
 	src/session/InverseCpDraft.cpp \
 	src/session/InverseCpSampling.cpp \
@@ -204,6 +205,7 @@ BOUNDARY_LAYER_SOLVER_SRCS := \
 
 # 0-based core: geometry-design kernels (GDES/CAMB sub-paths).
 GEOMETRY_DESIGN_SRCS := \
+	src/core/geometry_design/CamberLoading.cpp \
 	src/core/geometry_design/CamberSession.cpp \
 	src/core/geometry_design/CamberThickness.cpp \
 	src/core/geometry_design/GeometryDesignOps.cpp \
@@ -353,6 +355,7 @@ CORE_TEST_SRCS := \
 	tests/core/SessionOpsHeaderProbe.cpp \
 	tests/core/XFoilSessionHeaderProbe.cpp \
 	tests/core/CamberDesignConversionHeaderProbe.cpp \
+	tests/core/CamberSplineDraftHeaderProbe.cpp \
 	tests/core/InverseCpConversionHeaderProbe.cpp \
 	tests/core/InverseCpDraftHeaderProbe.cpp \
 	tests/core/CamberDesignWorkspaceHeaderProbe.cpp \
@@ -447,6 +450,7 @@ TEST_SRCS := \
 	tests/unit/CliFortranTextTests.cpp \
 	tests/unit/ProductInfoTests.cpp \
 	tests/unit/CamberDesignConversionTests.cpp \
+	tests/unit/CamberSplineDraftTests.cpp \
 	tests/unit/InverseCpConversionTests.cpp \
 	tests/unit/InverseCpDraftTests.cpp \
 	tests/unit/InverseCpDraftAdapterTests.cpp \

@@ -25,10 +25,10 @@
 // Public owning Camber Design workspace. It contains the source geometry, an
 // independent working geometry, the private CAMB staging state and the clean
 // checkpoint. It exposes the CAMB SETC/INPC/INPP/SCAL/CLR/ADD contract,
-// owning thickness/camber and staging reports, and the shared TFAC/TSET/HIGH
-// geometry operations as ordinary value operations; it exposes no raw CAMB
-// arrays, active-prefix lengths, internal spline state, file I/O, console I/O
-// or GUI state.
+// owning thickness/camber and staging reports, the canonical read-only CAMB
+// evaluation grid, and the shared TFAC/TSET/HIGH geometry operations as
+// ordinary value operations; it exposes no mutable raw CAMB arrays, active-
+// prefix lengths, internal spline state, file I/O, console I/O or GUI state.
 //
 // The workspace is independent of GeometryDesignWorkspace, XFoilSession and
 // the optional Qt widgets.
@@ -110,6 +110,19 @@ struct CamberThicknessReport {
   std::vector<CamberDistributionPoint> camber;
   CamberExtremum maximumHalfThickness;
   CamberExtremum maximumCamber;
+};
+
+// Owning read-only evaluation grid of the canonical CAMB Added-Camber
+// sampling. x is the private XCAM grid in CAMB coordinates. xOrigin and
+// xChord are the CAMB affine mapping used to convert public normalized x/c,
+// y/c values into that coordinate system; momentReference is the CAMB XCMREF
+// value used by the canonical Added-Loading integrals. The struct contains no
+// spline or derivative arrays and never exposes mutable internal state.
+struct CamberEvaluationGrid {
+  std::vector<double> x;
+  double xOrigin{};
+  double xChord{};
+  double momentReference{0.25};
 };
 
 // Active public staging identity.
@@ -238,6 +251,14 @@ class XFOIL_API CamberDesignWorkspace {
   // workspace is destroyed or moved.
   [[nodiscard]]
   Result<CamberThicknessReport> camberThicknessReport() const;
+
+  // Owning read-only evaluation grid of the canonical CAMB Added-Camber
+  // sampling and the affine mapping that relates it to public normalized
+  // x/c,y/c values. It is empty when no geometry has been adopted. The
+  // operation does not change dirty or checkpoint state and returns no
+  // spline or derivative arrays.
+  [[nodiscard]]
+  CamberEvaluationGrid camberEvaluationGrid() const;
 
   // Owning atomic snapshot of the active staging identity and definitions.
   [[nodiscard]]

@@ -620,6 +620,7 @@ SESSION_ALLOWED_PUBLIC_HEADERS = (
     "xfoil/Limits.h",
     "xfoil/geometry/AirfoilGeometry.h",
     "xfoil/CamberDesignConversion.h",
+    "xfoil/CamberSplineDraft.h",
     "xfoil/InverseCpConversion.h",
     "xfoil/InverseCpDraft.h",
     "xfoil/CamberDesignWorkspace.h",

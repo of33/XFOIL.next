@@ -54,6 +54,7 @@
 #include "xfoil/core/Limits.h"
 #include "xfoil/core/Result.h"
 #include "xfoil/core/geometry/LeadingEdge.h"
+#include "xfoil/core/geometry_design/CamberLoading.h"
 #include "xfoil/core/geometry_design/GeometryDesignBuffer.h"
 
 namespace xfoil::core::geometry_design {
@@ -67,12 +68,6 @@ inline constexpr std::size_t kNcamMax = 201;
 struct CamberInputPoint {
   double x{0.0};
   double y{0.0};
-};
-
-// Integrals of the added loading (CAMB 514-522: CLX, CMX via XCMREF).
-struct LoadingIntegrals {
-  double clx{0.0};
-  double cmx{0.0};
 };
 
 // CAMB session state (CR19 + CAMB-local). All vectors are length-equal to ncam or

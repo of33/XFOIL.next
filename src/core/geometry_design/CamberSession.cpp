@@ -74,16 +74,8 @@ void truncateToActive(std::size_t count, std::vector<double>& x,
 }
 
 // CAMB 514-522/623-632: CLX/CMX the Added Loading (Trapezoid via XCAM).
-LoadingIntegrals loadingIntegrals(const CamberSession& s) {
-  LoadingIntegrals out;
-  for (std::size_t k = 0; k + 1 < s.ncam; ++k) {
-    const double dx = s.xcam[k + 1] - s.xcam[k];
-    const double xa = 0.5 * (s.xcam[k + 1] + s.xcam[k]);
-    const double pa = 0.5 * (s.pcam[k + 1] + s.pcam[k]);
-    out.clx = out.clx + pa * dx;
-    out.cmx = out.cmx + pa * dx * (s.xcmref - xa);
-  }
-  return out;
+LoadingIntegrals sessionLoadingIntegrals(const CamberSession& s) {
+  return loadingIntegrals(s.xcam, s.pcam, s.xcmref);
 }
 
 // CAMB 85-106: geometry reference and dense XCAM grid from the buffer.
@@ -258,7 +250,7 @@ LoadingIntegrals inputAddedLoadingPoints(
   session.ycamp = r.dydx;
   session.ldCplot = true;
   // CAMB 513-523: CLX/CMX.
-  return loadingIntegrals(session);
+  return sessionLoadingIntegrals(session);
 }
 
 RdacCamberStatus readAddedCamber(CamberSession& session,
@@ -336,7 +328,7 @@ LoadingIntegrals scaleAddedCamber(CamberSession& session, double scal) {
     session.pcamp[i] = session.pcamp[i] * scal;
   }
   // CAMB 623-633: CLX/CMX (Fortran prints only for!= 0).
-  return loadingIntegrals(session);
+  return sessionLoadingIntegrals(session);
 }
 
 LoadingIntegrals scaleAddedCamberAllActive(CamberSession& session,
@@ -365,7 +357,7 @@ LoadingIntegrals scaleAddedCamberAllActive(CamberSession& session,
     session.pcamp[i] = session.pcamp[i] * scal;
   }
 
-  return loadingIntegrals(session);
+  return sessionLoadingIntegrals(session);
 }
 
 Result<AddedCamberResult> applyAddedCamber(CamberSession& session,
