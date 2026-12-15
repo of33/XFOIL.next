@@ -4,6 +4,39 @@ All notable changes to XFOIL.next are documented here. The format follows
 a plain release log; this project does not advertise a strict
 keep-a-changelog layout.
 
+## 2.3.0 — 2026-12-16
+
+- Added shared owning inverse-design data models for target distributions,
+  operating snapshots, iteration progress, execution control, diagnostics and
+  results.
+- Added the public `xfoil::FullInverseDesignWorkspace` for Cp-based full
+  inverse design, including design-input and compiled-state tracking,
+  operating specifications, target-segment operations, execution and
+  perturbation.
+- Added the public `xfoil::MixedInverseDesignWorkspace` for selected-region
+  inverse design, including target distributions, segment mapping, restore
+  checkpoints and execution.
+- Added synchronous cancellation and iteration progress to both inverse
+  workspaces, with completed non-converged results reported as valid results.
+- Added public Cp-to-Q and Q-to-Cp conversion, inverse Cp target models,
+  stagnation-anchor handling and full-profile/selected-region Cp adapters.
+- Added pure full-profile and selected-region Cp draft evaluation with smooth
+  control-point editing contracts and minimum-spacing rules.
+- Added the Cp-primary Inverse Design workflow with `Full cp-Distribution` and
+  `Selected cp-Region` modes, current/target/difference Cp views, geometry and
+  result views, and explicit execution controls.
+- Added full-profile and selected-region Cp editing, including graphical and
+  numeric control-point editing, explicit Apply/Cancel, and no automatic
+  execute or geometry transfer.
+- Added explicit Analysis-to-Inverse and Inverse-to-host workflow transfers,
+  with owning result-only transfers and no automatic tab-change execution.
+- Added interactive Added-Camber and Added-Loading spline editing, control-node
+  editing, live Added Camber previews and ΔCL/ΔCM summaries.
+- Added read-only Added Camber and Added Loading value viewers and the shared
+  Analysis operating-point picker.
+- Added the Windows-only Theme A visual refinement.
+- Added the XFOIL.next 2.3.0 library manual and public API reference.
+
 ## 2.2.0 — 2026-12-04
 
 - Added the owning `xfoil::CamberDesignWorkspace` for non-interactive Added

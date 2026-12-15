@@ -1,8 +1,8 @@
 # Public C++ API
 
 The separate [XFOIL.next Library User Manual](../XFOIL.next-Library-Manual.pdf)
-documents the 2.2.0 library baseline. This page is the current public API
-reference and includes the 2.0.0, 2.1.0, 2.2.0 and 2.3.0 additions.
+documents the 2.3.0 library baseline. This page is the current public API
+reference and includes the earlier public API additions.
 
 The public API is a small, value-typed, session-based interface under the
 `xfoil` namespace. It exposes no raw pointers, no public solver arrays, no
@@ -542,11 +542,11 @@ public station contract, preserve canonical inner slope-break duplicates, do no
 file I/O and perform no workspace mutation.
 `camberSplineDraftMinimumSpacing` is a semantically own interactive-node
 conditioning constant; it is not the inverse-Cp spacing, a grid-comparison
-tolerance or a pixel radius. CDES-SPL-2 uses these evaluators and the worker
+tolerance or a pixel radius. The graphical Added-Camber editor uses these evaluators and the worker
 snapshot grid for the graphical absolute Added-Camber editor. `loading` is the
 canonical control-point definition, `loadingCurve` samples the canonical
 Loading spline on the same grid, and `addedCamber` is derived from that sampled
-Loading. CDES-SPL-3 uses the same values for graphical Added-Loading editing,
+Loading. The graphical Added-Loading editor uses the same values,
 so the displayed Loading curve is the spline rather than straight control-point
 segments.
 
@@ -637,7 +637,7 @@ camberDesign.internal
 
 The workspace performs no file I/O, console I/O or GUI I/O. It does not depend
 on Qt or on an analysis session. It has no widget, workflow tab, transfer, ADD,
-analysis-Cp conversion or file-based CAMB operation. Those are separate slices.
+analysis-Cp conversion or file-based CAMB operation. Those are separate API areas.
 
 ## `xfoil::addedLoadingFromSurfaceDistribution`
 
@@ -900,7 +900,7 @@ grid and its output distribution are validated separately against
 capacity; that is not a cap on the Cp target side point counts. Workspace
 adapters that build the sampling grid from a Full or Mixed Inverse workspace,
 QDES segment selection, analysis/host integration, file import and any Cp GUI
-are later slices. Analysis busy/convergence/viscous/geometry-mismatch warnings
+are outside the adapter scope. Analysis busy/convergence/viscous/geometry-mismatch warnings
 are host concerns and are not part of this conversion.
 
 ## `xfoil::InverseCpDraft`
@@ -1242,7 +1242,7 @@ to the existing `progress.callbackFailure` error at the public boundary. The
 `CancellationToken` is non-owning and must stay alive for the synchronous call.
 
 The data models are owning values, are independent of Qt and the session and
-core layers, and perform no file, console or GUI I/O. This slice introduces no
+core layers, and perform no file, console or GUI I/O. This API introduces no
 workspace, no widget, no automatic Full/Mixed target transfer, no resampling
 between the two point grids and no analysis-Cp-to-target conversion.
 
@@ -1399,7 +1399,7 @@ dirty, result, CN and mapping state, owns all data and uses the explicit Mach
 context.
 
 `setCpDesignTarget` validates the workspace and the Cp target, converts it to
-signed incompressible Q on the canonical sampling grid with the INV-Cp1
+signed incompressible Q on the canonical sampling grid with the public Cp conversion
 contract, preserves the current operating kind and one to five operating
 values, and compiles through the same atomic path as `setDesignDefinition`.
 The canonical Cp spline is used unchanged, preserving exact reproduction. Only
@@ -1414,7 +1414,7 @@ success the design input state is `active`, the result and diagnostics are
 invalidated, the derived/effective columns are regenerated and dirty is
 re-evaluated. It does not execute, transfer geometry, edit a GUI draft or touch
 file state. The target must reach the stagnation Cp at the canonical anchor
-(INV-Cp1); a mismatch or an invalid target is atomic. The existing Q-based
+(public Cp conversion contract); a mismatch or an invalid target is atomic. The existing Q-based
 `useEffectiveOperatingDistributionAsDesign` remains the only explicit
 derived-to-design adoption; there is no automatic Cp-to-design path.
 
@@ -1549,9 +1549,10 @@ exceptions. Error codes use the stable `fullInverse.*` prefix (for example
 
 The workspace performs no file, console or GUI I/O, depends on no Qt type and
 uses no global mutable state. It exposes no raw circle arrays, mapping
-coefficients, session state or file paths. No Mixed Inverse (QDES) API,
-cancellation, widget, worker or host transfer is part of this type. The source
-geometry and the owning result value carry no analysis configuration,
+coefficients, session state or file paths. No Mixed Inverse API, widget,
+worker or host transfer is part of this type; cancellation and progress are
+provided only through the explicit execution controls described above. The
+source geometry and the owning result value carry no analysis configuration,
 comparison polars or panelling of the result.
 
 ## `xfoil::MixedInverseDesignWorkspace`
@@ -1718,7 +1719,7 @@ endpoints fail with `mixedInverse.invalidRegion`.
 outside the resolved segment and uses the target only inside it. It resamples
 the current and target Cp on the canonical mixed sampling grid, composes the
 selected-region Cp with the current Cp elsewhere, converts the composite with
-the INV-Cp1 contract and atomically applies the target distribution and the
+the public Cp conversion contract and atomically applies the target distribution and the
 resolved segment to one candidate QDES state. Outside the segment the target Q
 is bit-exact `QGAMM`; no panel point is created. Stagnation in the resolved
 segment fails with `mixedInverse.stagnationInTarget`; an invalid Cp target, a
@@ -2649,8 +2650,8 @@ Design. It changes only the plot axis scaling and never the workspace or dirty
 state. All right-hand plots support Ctrl+right-click to toggle sample markers
 without changing the axes or workspace; right-click without Ctrl still fits.
 
-CDES-6 adds explicit host coordination for the three production workflow
-pages `Analysis`, `Geometry Design` and `Camber Design`. MainWindow owns the
+The public host workflow adds explicit coordination for the product workflow
+pages `Analysis`, `Geometry Design`, `Camber Design` and `Inverse Design`. MainWindow owns the
 non-owning page pointers and performs only explicit, owning transfers:
 Analysis or Geometry Design to Camber Design, and Camber Design to Analysis
 or Geometry Design. Transfers reject busy source/target workflows, confirm a
@@ -2676,10 +2677,10 @@ passes the owning draft to `openAddedLoadingDraft()`, which starts the
 graphical Added-Loading draft directly. Opening the draft does not change the
 workspace; Cancel preserves old staging; `Finish editing` uses the normal
 `setAddedLoadingFromPoints()` worker path. No automatic geometry adoption,
-loading apply, ADD, analysis start or file I/O is performed. CDES-6 adds no
-MDES/QDES, cursor operation, preview, undo/redo or packaging.
+loading apply, ADD, analysis start or file I/O is performed. The public host workflow adds no cursor operation, preview, undo/redo or
+packaging.
 
-CDES-SPL-1 replaces the two permanently simultaneous staging plots with the
+The public staging view replaces the two permanently simultaneous staging plots with the
 `stagingTabs` widget and adds the read-only `CamberValuesDialog` viewers for
 Added Camber and Loading. Both viewers show canonical workspace values outside
 a draft and reserve a draft mode that reports `Draft values — not yet applied`;
@@ -2689,15 +2690,14 @@ by both Inverse Design and the Camber `Create from Analysis Cp…` action; the
 Camber workflow keeps its own last-selection memory and its existing
 nonconvergence, geometry-mismatch and staging-replacement confirmations, and it
 does not add a viscous-Cp warning. The old Added-Loading modal table editor is
-replaced by the graphical editor in CDES-SPL-3; the numeric
+replaced by the graphical Added-Loading editor; the numeric
 `Control points…` dialog remains a local sub-editor of that draft. The worker
 snapshot carries the owning `CamberEvaluationGrid`, and the public pure
 `evaluateAddedCamberSplineDraft()` / `evaluateAddedLoadingSplineDraft()`
 functions use the same canonical kernels and grid for later live previews.
-CDES-SPL-1 adds no graphical node editing, no finish/cancel graphical draft UI,
-no automatic ADD or analysis start and no new file I/O.
+The public staging view adds no automatic ADD or analysis start and no new file I/O.
 
-CDES-SPL-2 adds the graphical absolute Added-Camber editor. `Edit Added Camber`
+The graphical absolute Added-Camber editor provides the interactive draft. `Edit Added Camber`
 starts from explicit `(0,0)`/`(1,0)` points for `None`, the canonical Added
 Camber definition for `addedCamber`, or the generated line for `addedLoading`
 after a No/Yes confirmation that editing replaces the Loading definition only
@@ -2716,7 +2716,7 @@ matches Apply. `Control points…` edits the same absolute draft numerically;
 `Cancel` discards the local draft. The read-only viewer shows the draft control
 points with `Draft values — not yet applied` until the edit is finished.
 
-CDES-SPL-3 adds the corresponding graphical absolute Added-Loading editor.
+The graphical absolute Added-Loading editor provides the corresponding draft.
 `Edit Loading` starts from the current canonical Loading definition, a neutral
 `(0,0)`/`(1,0)` distribution, or a neutral distribution after the explicit
 Added-Camber-to-Loading confirmation. The x/c = 0 and x/c = 1 endpoints are
@@ -2737,7 +2737,7 @@ to the Added Camber tab after the worker finishes. `Finish editing` uses
 `setAddedLoadingFromPoints()` and never calls ADD; `Cancel` discards only the
 local draft. No automatic analysis start or file I/O is added.
 
-GDES-6 adds explicit host transfer between Analysis and Geometry Design. The
+The public host transfer adds explicit transfer between Analysis and Geometry Design. The
 host takes an owning `output()` snapshot, rejects a transfer while Analysis is
 busy, preserves comparison polars, repanels with the current Analysis options,
 and only calls `markTransferredClean()` after the atomic Analysis replacement
@@ -2745,13 +2745,13 @@ succeeds. Analysis input is limited to 596 unpaneled points; a larger GDES
 geometry returns `analysis.geometryCapacityExceeded` without changing either
 workflow. Hinge metadata remains a GDES value and is not transferred. The
 host preserves the exact GDES name. No transfer starts automatically.
-CAMB/MDES/QDES, preview/undo, cursor operations, file I/O and packaging remain
-outside this slice. Construction, host integration, widget tutorials and
-file/dialog adapters remain outside the public library documentation. The
-library and session API above remains the supported non-GUI embedding
-surface.
+The Geometry Design transfer contract does not include inverse execution,
+preview/undo, cursor operations, file I/O or packaging. Construction, host
+integration, widget tutorials and file/dialog adapters remain outside the
+public library documentation. The library and session API above remains the
+supported non-GUI embedding surface.
 
-### `xfoil::gui::XFoilInverseDesignWidget` (INV-4)
+### `xfoil::gui::XFoilInverseDesignWidget`
 
 `xfoil::gui::XFoilInverseDesignWidget` is the optional embeddable Inverse
 Design shell for the public Full Inverse and Mixed Inverse workspaces:
@@ -2865,11 +2865,11 @@ Empty states are `No airfoil loaded`, `No Cp data`, `No inverse data` and
 `No inverse result`. The Cp snapshots are refreshed after setup, reset, target
 changes, FILT/SYMM/PERT, QSET/SMOO, execute, restore and every relevant state
 commit; a snapshot failure keeps the last valid Cp snapshot visible and leaves
-the workspace unchanged. INV-Cp5 adds no Cp control-point editing, no
+the workspace unchanged. The public Cp widget adds no Cp control-point editing, no
 `setCpDesignTarget` or `setCpTargetRegion` call, no draft application, no
 execute from a plot action, no host transfer and no file I/O.
 
-#### Full Cp target editing (INV-Cp6)
+#### Full Cp target editing
 
 `Edit Cp Target` starts a local GUI draft from the currently effective Full
 target Cp (`FullInverseCpSnapshot::effectiveTarget`) and the canonical
@@ -2953,9 +2953,9 @@ Apply errors such as `inverseCp.stagnationMismatch`,
 `inverseCp.cpOutOfRange` or `inverseCp.invalidMach` keep the draft editable and
 the workspace unchanged. No Full Cp editing exists in the Selected
 cp-Region mode; Analysis-Cp import, file I/O, automatic execute and host
-transfers remain outside this slice.
+transfers remain outside this widget contract.
 
-#### Selected cp-Region editing (INV-Cp7)
+#### Selected cp-Region editing
 
 The `Selected cp-Region`/Mixed `Cp Design` page exposes `Select Cp Region`,
 `Set Cp Region…`, `Control points…`, `Apply Cp Region`, `Cancel` and
@@ -3026,7 +3026,7 @@ execute retains target and segment and therefore does not release the lock;
 the user must reset explicitly. Expert remains available and after apply shows
 the updated target Q/segment without automatic tab switching or execute.
 
-#### Full Inverse operations (INV-5)
+#### Full Inverse operations
 
 The widget owns one private `QThread` and one internal
 `GuiInverseDesignWorker`; that worker alone owns the canonical Full Inverse
@@ -3058,7 +3058,7 @@ partial result. A complete not-converged run remains visible with a red
 `Not converged` state and the iteration diagnostics. The Coefficient overview
 is read-only and changes no workspace or dirty state.
 
-#### Mixed Inverse operations (INV-6)
+#### Mixed Inverse operations
 
 The Mixed Inverse page uses the same worker and busy contract. Its groups are:
 
@@ -3089,7 +3089,7 @@ or restore checkpoint.
 No host transfer, analysis start, file I/O, READ/DUMP export, MainWindow tab,
 general undo/redo or packaging is part of the Mixed operation surface.
 
-#### Host workflow integration (INV-7)
+#### Host workflow integration
 
 The application host exposes four productive tabs in this order: `Analysis`,
 `Geometry Design`, `Camber Design`, `Inverse Design`. Analysis remains the
