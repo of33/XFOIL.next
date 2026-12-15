@@ -59,6 +59,7 @@
 #include <QTimer>
 #include <QtTest/QTest>
 
+#include "GuiTheme.h"
 #include "xfoil/gui/XFoilAnalysisWidget.h"
 
 namespace {
@@ -156,7 +157,7 @@ class XFoilAnalysisWidgetG2Tests : public QObject {
         widget.findChild<QWidget*>(QStringLiteral("definitionsFrame"));
     QVERIFY(definitionsFrame != nullptr);
     QCOMPARE(definitionsFrame->palette().color(QPalette::Window),
-             QColor(QStringLiteral("#ececec")));
+             xfoil::gui::theme::workspaceBackgroundColor());
     for (const QString& name :
          {QStringLiteral("geometryGroup"),
           QStringLiteral("panelingGroup"),
@@ -166,7 +167,7 @@ class XFoilAnalysisWidgetG2Tests : public QObject {
       QVERIFY2(group != nullptr, qPrintable(name));
       QVERIFY(group->autoFillBackground());
       QCOMPARE(group->palette().color(QPalette::Window),
-               QColor(QStringLiteral("#fbfbfb")));
+               xfoil::gui::theme::groupBackgroundColor());
     }
     QVERIFY(widget.findChild<QLabel*>("definitionsPlaceholder") == nullptr);
     QVERIFY(widget.findChild<QLabel*>("geometryPlaceholder") == nullptr);

@@ -59,6 +59,7 @@
 #include <QVBoxLayout>
 
 #include "FullCpDraftDialog.h"
+#include "GuiTheme.h"
 #include "SelectedRegionCpDraftDialog.h"
 #include "InverseDesignDialogs.h"
 #include "model/FullCpDraft.h"
@@ -197,10 +198,7 @@ QFrame* makePanel(const QString& objectName, const QString& title,
   auto* panel = new QFrame(parent);
   panel->setObjectName(objectName);
   panel->setFrameShape(QFrame::StyledPanel);
-  panel->setStyleSheet(
-      QStringLiteral("QFrame#%1 { background-color: #f4f4f4; "
-                     "border: 1px solid #b8b8b8; }")
-          .arg(objectName));
+  panel->setStyleSheet(theme::frameStyle(objectName));
 
   auto* layout = new QVBoxLayout(panel);
   layout->setContentsMargins(4, 3, 4, 4);
@@ -706,10 +704,7 @@ void XFoilInverseDesignWidget::Impl::buildPage(
   const QString barName = prefix + QStringLiteral("WorkspaceBar");
   page.workspaceBar->setObjectName(barName);
   page.workspaceBar->setFrameShape(QFrame::StyledPanel);
-  page.workspaceBar->setStyleSheet(
-      QStringLiteral("QFrame#%1 { background-color: #f4f4f4; "
-                     "border: 1px solid #b8b8b8; }")
-          .arg(barName));
+  page.workspaceBar->setStyleSheet(theme::frameStyle(barName));
   page.workspaceBar->setFixedHeight(36);
   auto* barLayout = new QHBoxLayout(page.workspaceBar);
   barLayout->setContentsMargins(6, 4, 6, 4);
@@ -793,9 +788,7 @@ void XFoilInverseDesignWidget::Impl::buildPage(
   page.transferHost->setObjectName(prefix + QStringLiteral("TransferHost"));
   page.transferHost->setFrameShape(QFrame::StyledPanel);
   page.transferHost->setStyleSheet(
-      QStringLiteral("QFrame#%1 { background-color: #f4f4f4; "
-                     "border: 1px solid #b8b8b8; }")
-          .arg(prefix + QStringLiteral("TransferHost")));
+      theme::frameStyle(prefix + QStringLiteral("TransferHost")));
   page.transferHost->setFixedHeight(36);
   auto* transferLayout = new QHBoxLayout(page.transferHost);
   transferLayout->setContentsMargins(2, 0, 2, 0);

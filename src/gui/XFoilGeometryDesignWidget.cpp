@@ -64,6 +64,7 @@
 #include <QVBoxLayout>
 #include <QVector>
 
+#include "GuiTheme.h"
 #include "plots/GeometryDesignPlotView.h"
 #include "plots/GeometryDesignReportPlotView.h"
 #include "worker/GuiGeometryDesignWorker.h"
@@ -178,10 +179,11 @@ QLabel* addReportValue(QFormLayout* form, const QString& label,
   value->setObjectName(objectName);
   value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
   value->setFrameShape(QFrame::NoFrame);
-  value->setStyleSheet(QStringLiteral(
-      "QLabel { background-color: #f4f4f4; "
-      "border: 1px solid #b8b8b8; border-radius: 2px; "
-      "padding: 1px 4px; }"));
+  value->setStyleSheet(
+      QStringLiteral(
+          "QLabel { background-color: %1; border: 1px solid %2; "
+          "border-radius: 2px; padding: 1px 4px; }")
+          .arg(theme::panelBackground(), theme::border()));
   value->setTextInteractionFlags(Qt::TextSelectableByMouse);
   form->addRow(label, value);
   return value;
@@ -247,7 +249,8 @@ class XFoilGeometryDesignWidget::Impl {
     workspacePanel_->setFrameShape(QFrame::StyledPanel);
     workspacePanel_->setMinimumHeight(215);
     QPalette workspacePalette = workspacePanel_->palette();
-    workspacePalette.setColor(QPalette::Window, QColor(QStringLiteral("#ececec")));
+    workspacePalette.setColor(QPalette::Window,
+                              theme::workspaceBackgroundColor());
     workspacePanel_->setPalette(workspacePalette);
     workspacePanel_->setAutoFillBackground(true);
     workspacePanel_->setSizePolicy(QSizePolicy::Preferred,
@@ -263,12 +266,11 @@ class XFoilGeometryDesignWidget::Impl {
     operationsPanel_->setFrameShape(QFrame::StyledPanel);
     QPalette operationsPalette = operationsPanel_->palette();
     operationsPalette.setColor(QPalette::Window,
-                               QColor(QStringLiteral("#f4f4f4")));
+                               theme::panelBackgroundColor());
     operationsPanel_->setPalette(operationsPalette);
     operationsPanel_->setAutoFillBackground(true);
-    operationsPanel_->setStyleSheet(QStringLiteral(
-        "QFrame#geometryOperationsPanel { background-color: #f4f4f4; "
-        "border: 1px solid #b8b8b8; }"));
+    operationsPanel_->setStyleSheet(
+        theme::frameStyle(QStringLiteral("geometryOperationsPanel")));
     auto* operationsPanelLayout = new QVBoxLayout(operationsPanel_);
     operationsPanelLayout->setContentsMargins(3, 3, 3, 3);
     operationsPanelLayout->setSpacing(0);
@@ -317,12 +319,14 @@ class XFoilGeometryDesignWidget::Impl {
     reportTabs_->setDocumentMode(true);
     reportLayout->addWidget(reportTabs_, 1);
     reportPanel_->setAutoFillBackground(true);
-    reportPanel_->setStyleSheet(QStringLiteral(
-        "QFrame#reportPanel { background-color: #f4f4f4; "
-        "border: 1px solid #b8b8b8; } "
-        "QTabWidget#reportTabs::pane { background-color: #ffffff; "
-        "border: 1px solid #b8b8b8; } "
-        "QTabWidget#reportTabs QWidget { background-color: #ffffff; }"));
+    reportPanel_->setStyleSheet(
+        QStringLiteral(
+            "QFrame#reportPanel { background-color: %1; "
+            "border: 1px solid %2; } "
+            "QTabWidget#reportTabs::pane { background-color: #ffffff; "
+            "border: 1px solid %2; }")
+            .arg(theme::panelBackground(), theme::border()) +
+        theme::reportTabsPageRule());
     resultSplitter_->addWidget(reportPanel_);
     resultSplitter_->setStretchFactor(0, 7);
     resultSplitter_->setStretchFactor(1, 3);
@@ -354,8 +358,7 @@ class XFoilGeometryDesignWidget::Impl {
     nameTitle->setObjectName(QStringLiteral("airfoilNameTitle"));
     nameTitle->setFrameShape(QFrame::StyledPanel);
     nameTitle->setStyleSheet(
-        QStringLiteral("QFrame#airfoilNameTitle { background-color: #f4f4f4; "
-                       "border: 1px solid #b8b8b8; }"));
+        theme::frameStyle(QStringLiteral("airfoilNameTitle")));
     nameTitle->setFixedHeight(36);
     auto* nameRow = new QHBoxLayout(nameTitle);
     nameRow->setContentsMargins(4, 2, 4, 2);
@@ -432,9 +435,7 @@ class XFoilGeometryDesignWidget::Impl {
     transferHost_->setObjectName(QStringLiteral("geometryTransferHost"));
     transferHost_->setFrameShape(QFrame::StyledPanel);
     transferHost_->setStyleSheet(
-        QStringLiteral("QFrame#geometryTransferHost { "
-                       "background-color: #f4f4f4; "
-                       "border: 1px solid #b8b8b8; }"));
+        theme::frameStyle(QStringLiteral("geometryTransferHost")));
     transferHost_->setFixedHeight(36);
     auto* hostLayout = new QHBoxLayout(transferHost_);
     hostLayout->setContentsMargins(2, 0, 2, 0);
@@ -472,7 +473,8 @@ class XFoilGeometryDesignWidget::Impl {
     page->setObjectName(QStringLiteral("operationFrame"));
     page->setMinimumWidth(160);
     QPalette framePalette = page->palette();
-    framePalette.setColor(QPalette::Window, QColor(QStringLiteral("#fbfbfb")));
+    framePalette.setColor(QPalette::Window,
+                          theme::groupBackgroundColor());
     page->setPalette(framePalette);
     page->setAutoFillBackground(true);
     page->setSizePolicy(QSizePolicy::Expanding,

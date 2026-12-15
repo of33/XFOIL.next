@@ -63,6 +63,7 @@
 #include "CamberDraftDialog.h"
 #include "CamberSplineControlPointDialog.h"
 #include "CamberValuesDialog.h"
+#include "GuiTheme.h"
 #include "model/AddedCamberSplineDraft.h"
 #include "model/AddedLoadingSplineDraft.h"
 #include "xfoil/CamberDesignConversion.h"
@@ -226,7 +227,7 @@ class XFoilCamberDesignWidget::Impl {
     workspacePanel_->setFrameShape(QFrame::StyledPanel);
     QPalette workspacePalette = workspacePanel_->palette();
     workspacePalette.setColor(QPalette::Window,
-                              QColor(QStringLiteral("#ececec")));
+                              theme::workspaceBackgroundColor());
     workspacePanel_->setPalette(workspacePalette);
     workspacePanel_->setAutoFillBackground(true);
     workspacePanel_->setSizePolicy(QSizePolicy::Preferred,
@@ -357,8 +358,7 @@ class XFoilCamberDesignWidget::Impl {
     header->setObjectName(QStringLiteral("camberHeader"));
     header->setFrameShape(QFrame::StyledPanel);
     header->setStyleSheet(
-        QStringLiteral("QFrame#camberHeader { background-color: #f4f4f4; "
-                       "border: 1px solid #b8b8b8; }"));
+        theme::frameStyle(QStringLiteral("camberHeader")));
     header->setFixedHeight(36);
     auto* row = new QHBoxLayout(header);
     row->setContentsMargins(4, 2, 4, 2);
@@ -431,9 +431,7 @@ class XFoilCamberDesignWidget::Impl {
     transferHost_->setObjectName(QStringLiteral("camberTransferHost"));
     transferHost_->setFrameShape(QFrame::StyledPanel);
     transferHost_->setStyleSheet(
-        QStringLiteral("QFrame#camberTransferHost { "
-                       "background-color: #f4f4f4; "
-                       "border: 1px solid #b8b8b8; }"));
+        theme::frameStyle(QStringLiteral("camberTransferHost")));
     transferHost_->setFixedHeight(36);
     auto* hostLayout = new QHBoxLayout(transferHost_);
     hostLayout->setContentsMargins(2, 0, 2, 0);
@@ -449,12 +447,11 @@ class XFoilCamberDesignWidget::Impl {
     operationsPanel_->setFrameShape(QFrame::StyledPanel);
     QPalette operationsPalette = operationsPanel_->palette();
     operationsPalette.setColor(QPalette::Window,
-                               QColor(QStringLiteral("#f4f4f4")));
+                               theme::panelBackgroundColor());
     operationsPanel_->setPalette(operationsPalette);
     operationsPanel_->setAutoFillBackground(true);
-    operationsPanel_->setStyleSheet(QStringLiteral(
-        "QFrame#camberOperationsPanel { background-color: #f4f4f4; "
-        "border: 1px solid #b8b8b8; }"));
+    operationsPanel_->setStyleSheet(
+        theme::frameStyle(QStringLiteral("camberOperationsPanel")));
     auto* operationsPanelLayout = new QVBoxLayout(operationsPanel_);
     operationsPanelLayout->setContentsMargins(3, 3, 3, 3);
     operationsPanelLayout->setSpacing(0);
@@ -784,7 +781,7 @@ class XFoilCamberDesignWidget::Impl {
     group->setMinimumWidth(170);
     QPalette groupPalette = group->palette();
     groupPalette.setColor(QPalette::Window,
-                          QColor(QStringLiteral("#fbfbfb")));
+                          theme::groupBackgroundColor());
     group->setPalette(groupPalette);
     group->setAutoFillBackground(true);
     group->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
@@ -993,10 +990,7 @@ class XFoilCamberDesignWidget::Impl {
     auto* panel = new QFrame(parent);
     panel->setObjectName(objectName);
     panel->setFrameShape(QFrame::StyledPanel);
-    panel->setStyleSheet(
-        QStringLiteral("QFrame#%1 { background-color: #f4f4f4; "
-                       "border: 1px solid #b8b8b8; }")
-            .arg(objectName));
+    panel->setStyleSheet(theme::frameStyle(objectName));
 
     auto* layout = new QVBoxLayout(panel);
     layout->setContentsMargins(4, 3, 4, 4);

@@ -54,6 +54,7 @@
 #include <QTimer>
 #include <QtTest/QTest>
 
+#include "GuiTheme.h"
 #include "qcustomplot.h"
 #include "xfoil/core/geometry/Naca.h"
 #include "xfoil/geometry/AirfoilGeometry.h"
@@ -265,11 +266,11 @@ class XFoilGeometryDesignWidgetG5Tests : public QObject {
     QFrame* workspacePanel = child<QFrame>(widget, "workspacePanel");
     QVERIFY(workspacePanel->autoFillBackground());
     QCOMPARE(workspacePanel->palette().color(QPalette::Window),
-             QColor(QStringLiteral("#ececec")));
+             xfoil::gui::theme::workspaceBackgroundColor());
     for (QGroupBox* frame : frames) {
       QVERIFY(frame->autoFillBackground());
       QCOMPARE(frame->palette().color(QPalette::Window),
-               QColor(QStringLiteral("#fbfbfb")));
+               xfoil::gui::theme::groupBackgroundColor());
     }
     QVERIFY(field(widget, "translateDxEdit")->maximumWidth() <= 95);
     QVERIFY(button(widget, "transformApplyButton")->maximumWidth() <= 64);
@@ -282,10 +283,10 @@ class XFoilGeometryDesignWidgetG5Tests : public QObject {
     }
     QVERIFY(child<QFrame>(widget, "reportPanel")
                 ->styleSheet()
-                .contains(QStringLiteral("#f4f4f4")));
+                .contains(xfoil::gui::theme::panelBackground()));
     QVERIFY(child<QLabel>(widget, "centerTopXValue")
                 ->styleSheet()
-                .contains(QStringLiteral("#f4f4f4")));
+                .contains(xfoil::gui::theme::panelBackground()));
     QVERIFY(!button(widget, "transformApplyButton")->isEnabled());
     QVERIFY(!button(widget, "reportCalculateButton")->isEnabled());
     QVERIFY(pageIsEmpty(widget, "centerPointReportEmpty"));

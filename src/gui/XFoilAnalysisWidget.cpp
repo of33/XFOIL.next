@@ -85,6 +85,7 @@
 #include <QTimer>
 #include <QSvgGenerator>
 
+#include "GuiTheme.h"
 #include "model/GuiDefinitionModel.h"
 #include "model/GuiPolarManager.h"
 #include "model/GuiResultSelectionModel.h"
@@ -686,8 +687,8 @@ class XFoilAnalysisWidget::Impl {
       widget->setPalette(palette);
       widget->setAutoFillBackground(true);
     };
-    const QColor canvas(QStringLiteral("#ececec"));
-    const QColor group(QStringLiteral("#fbfbfb"));
+    const QColor canvas = theme::workspaceBackgroundColor();
+    const QColor group = theme::groupBackgroundColor();
     paint(ui.definitionsFrame, canvas, true);
     paint(ui.definitionsRow, canvas, true);
     paint(ui.definitionsScrollArea->viewport(), canvas, true);
@@ -3267,9 +3268,7 @@ class XFoilAnalysisWidget::Impl {
     nameFrame->setObjectName(QStringLiteral("analysisWorkspaceHeader"));
     nameFrame->setFrameShape(QFrame::StyledPanel);
     nameFrame->setStyleSheet(
-        QStringLiteral("QFrame#analysisWorkspaceHeader { "
-                       "background-color: #f4f4f4; "
-                       "border: 1px solid #b8b8b8; }"));
+        theme::frameStyle(QStringLiteral("analysisWorkspaceHeader")));
     nameFrame->setFixedHeight(36);
     auto* nameRow = new QHBoxLayout(nameFrame);
     nameRow->setContentsMargins(4, 2, 4, 2);
@@ -3298,9 +3297,7 @@ class XFoilAnalysisWidget::Impl {
     transferHost_->setObjectName(QStringLiteral("analysisTransferHost"));
     transferHost_->setFrameShape(QFrame::StyledPanel);
     transferHost_->setStyleSheet(
-        QStringLiteral("QFrame#analysisTransferHost { "
-                       "background-color: #f4f4f4; "
-                       "border: 1px solid #b8b8b8; }"));
+        theme::frameStyle(QStringLiteral("analysisTransferHost")));
     transferHost_->setFixedHeight(36);
     auto* hostLayout = new QHBoxLayout(transferHost_);
     hostLayout->setContentsMargins(2, 0, 2, 0);

@@ -266,6 +266,7 @@ GUI_APP_EXE := $(if $(filter release,$(GUI_MODE)),$(GUI_RELEASE_EXE),$(GUI_DEBUG
 GUI_TEST_BIN := $(GUI_TEST_DIR)/$(GUI_VARIANT)/xfoil_gui_tests$(GUI_EXE_SUFFIX)
 GUI_TEST_OBJS := \
 	$(GUI_OBJ_DIR)/tests/GuiTestMain.o \
+	$(GUI_OBJ_DIR)/tests/GuiThemeTests.o \
 	$(GUI_OBJ_DIR)/tests/QCustomPlotSmoke.o \
 	$(GUI_OBJ_DIR)/tests/GeometryPlotViewTests.o \
 	$(GUI_OBJ_DIR)/tests/GuiDefinitionModelTests.o \
@@ -777,6 +778,17 @@ endif
 $(GUI_OBJ_DIR)/tests/GuiTestMain.o: tests/gui/GuiTestMain.cpp | $(GUI_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(GUI_FLAGS) -MMD -MP -c $< -o $@
+
+$(GUI_OBJ_DIR)/tests/GuiThemeTests.o: \
+		tests/gui/GuiThemeTests.cpp \
+		src/gui/GuiTheme.h \
+		include/xfoil/gui/XFoilAnalysisWidget.h \
+		include/xfoil/gui/XFoilCamberDesignWidget.h \
+		include/xfoil/gui/XFoilGeometryDesignWidget.h \
+		include/xfoil/gui/XFoilInverseDesignWidget.h \
+		$(GUI_GEN_DIR)/GuiThemeTests.moc | $(GUI_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(GUI_FLAGS) $(QCP_WARNINGS) -I$(QCP_DIR) -MMD -MP -c $< -o $@
 
 $(GUI_OBJ_DIR)/tests/QCustomPlotSmoke.o: tests/gui/QCustomPlotSmoke.cpp \
 		$(GUI_GEN_DIR)/QCustomPlotSmoke.moc | $(GUI_STAMP)

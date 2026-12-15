@@ -27,6 +27,7 @@
 
 #include <QApplication>
 
+int runGuiThemeTests(int argc, char** argv);
 int runQCustomPlotSmoke(int argc, char** argv);
 int runGeometryPlotViewTests(int argc, char** argv);
 int runGuiDefinitionModelTests(int argc, char** argv);
@@ -79,6 +80,7 @@ int main(int argc, char** argv) {
   QApplication application(argc, argv);
 
   int failures = 0;
+  failures += runGuiThemeTests(argc, argv);
   failures += runQCustomPlotSmoke(argc, argv);
   failures += runGeometryPlotViewTests(argc, argv);
   failures += runGuiDefinitionModelTests(argc, argv);

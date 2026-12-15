@@ -52,6 +52,7 @@
 #include <QVBoxLayout>
 #include <QVector>
 
+#include "GuiTheme.h"
 #include "plots/InteractivePlotController.h"
 #include "plots/PlotStyle.h"
 #include "qcustomplot.h"
@@ -174,7 +175,7 @@ class ViscousLegendWidget final : public QWidget {
     painter.setRenderHint(QPainter::Antialiasing, true);
     const QRectF background =
         QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    painter.setPen(QPen(QColor(QStringLiteral("#b8b8b8")), 1.0));
+    painter.setPen(QPen(theme::borderColor(), 1.0));
     painter.setBrush(QColor(255, 255, 255, 235));
     painter.drawRect(background);
 

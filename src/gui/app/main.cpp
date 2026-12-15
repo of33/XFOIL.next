@@ -27,12 +27,19 @@
 
 #include <QApplication>
 
+#include "GuiTheme.h"
+
 #include "app/AppIcon.h"
 #include "app/ApplicationMetadata.h"
 #include "app/MainWindow.h"
 
 int main(int argc, char** argv) {
   QApplication application(argc, argv);
+  const QString styleSheet =
+      xfoil::gui::theme::applicationStyleSheet();
+  if (!styleSheet.isEmpty()) {
+    application.setStyleSheet(styleSheet);
+  }
   application.setWindowIcon(xfoil::gui::app::applicationIcon());
   xfoil::gui::app::configureApplicationMetadata();
 

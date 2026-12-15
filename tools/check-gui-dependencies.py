@@ -142,6 +142,7 @@ SOURCE_FORBIDDEN_TEXT = (
 )
 
 APP_ALLOWED_INCLUDE_EXACT = {
+    "GuiTheme.h",
     "qcustomplot.h",
     "xfoil/AnalysisData.h",
     "xfoil/CamberDesignConversion.h",
