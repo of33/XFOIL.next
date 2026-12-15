@@ -90,6 +90,31 @@ bool AddedCamberSplineDraft::begin(std::vector<AddedCamberPoint> baseline,
   return true;
 }
 
+bool AddedCamberSplineDraft::beginSeedless(
+    std::vector<AddedCamberPoint> baseline, CamberEvaluationGrid grid,
+    std::string& error) {
+  clear();
+  std::stable_sort(baseline.begin(), baseline.end(), pointLess);
+  if (!validateBaseline(baseline, error)) {
+    clear();
+    return false;
+  }
+  baseline_ = std::move(baseline);
+  points_.clear();
+  grid_ = std::move(grid);
+  preservedPairX_.clear();
+  lockedX_.clear();
+  active_ = true;
+  seedless_ = true;
+  activeNode_.reset();
+  if (!evaluateBaseline(error)) {
+    clear();
+    return false;
+  }
+  evaluated_ = evaluatedBaseline_;
+  return true;
+}
+
 bool AddedCamberSplineDraft::beginNeutral(CamberEvaluationGrid grid,
                                           std::string& error) {
   return begin({AddedCamberPoint{0.0, 0.0}, AddedCamberPoint{1.0, 0.0}},
@@ -98,6 +123,7 @@ bool AddedCamberSplineDraft::beginNeutral(CamberEvaluationGrid grid,
 
 void AddedCamberSplineDraft::clear() {
   active_ = false;
+  seedless_ = false;
   baseline_.clear();
   points_.clear();
   evaluated_.clear();
@@ -126,6 +152,9 @@ bool AddedCamberSplineDraft::evaluateBaseline(std::string& error) {
 }
 
 bool AddedCamberSplineDraft::evaluateEdited(std::string& error) {
+  if (seedless_) {
+    return evaluateSeedlessEdited(error);
+  }
   const Result<std::vector<AddedCamberPoint>> result =
       evaluateAddedCamberSplineDraft(points_, grid_);
   if (result.isErr()) {
@@ -133,6 +162,43 @@ bool AddedCamberSplineDraft::evaluateEdited(std::string& error) {
     return false;
   }
   evaluated_ = result.value();
+  return true;
+}
+
+bool AddedCamberSplineDraft::evaluateSeedlessEdited(
+    std::string& error) {
+  if (points_.empty()) {
+    evaluated_ = evaluatedBaseline_;
+    return true;
+  }
+  std::vector<AddedCamberPoint> deltaControls{
+      AddedCamberPoint{0.0, 0.0}};
+  deltaControls.reserve(points_.size() + 2);
+  for (const AddedCamberPoint& point : points_) {
+    deltaControls.push_back(AddedCamberPoint{
+        point.x, point.y - baselineYAt(point.x)});
+  }
+  deltaControls.push_back(AddedCamberPoint{1.0, 0.0});
+  const Result<std::vector<AddedCamberPoint>> delta =
+      evaluateAddedCamberSplineDraft(deltaControls, grid_);
+  if (delta.isErr()) {
+    error = delta.error().message;
+    return false;
+  }
+  if (delta.value().size() != evaluatedBaseline_.size()) {
+    error = "The Added-Camber draft evaluation grids are inconsistent.";
+    return false;
+  }
+  evaluated_.resize(evaluatedBaseline_.size());
+  for (std::size_t index = 0; index < evaluated_.size(); ++index) {
+    if (delta.value()[index].x != evaluatedBaseline_[index].x) {
+      error = "The Added-Camber draft evaluation grids are inconsistent.";
+      return false;
+    }
+    evaluated_[index] = AddedCamberPoint{
+        evaluatedBaseline_[index].x,
+        evaluatedBaseline_[index].y + delta.value()[index].y};
+  }
   return true;
 }
 
@@ -209,6 +275,63 @@ bool AddedCamberSplineDraft::validateEdited(
   return true;
 }
 
+bool AddedCamberSplineDraft::validateSeedlessPoints(
+    const std::vector<AddedCamberPoint>& points,
+    std::string& error) const {
+  for (std::size_t index = 0; index < points.size(); ++index) {
+    const AddedCamberPoint& point = points[index];
+    if (!finite(point.x) || !finite(point.y)) {
+      error = "Control-point values must be finite.";
+      return false;
+    }
+    if (!(point.x > 0.0 && point.x < 1.0)) {
+      error = "Draft control-point x/c must lie strictly inside (0,1).";
+      return false;
+    }
+    if (point.x < camberSplineDraftMinimumSpacing ||
+        1.0 - point.x < camberSplineDraftMinimumSpacing) {
+      error = "Draft control-point x/c is too close to an endpoint.";
+      return false;
+    }
+    if (index > 0) {
+      const double spacing = point.x - points[index - 1].x;
+      if (spacing < 0.0) {
+        error = "Control-point x/c rows must be sorted.";
+        return false;
+      }
+      if (belowMinimumSpacing(spacing)) {
+        error = "Control-point x/c spacing is below the draft minimum.";
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+double AddedCamberSplineDraft::baselineYAt(double x) const noexcept {
+  if (evaluatedBaseline_.empty() || !finite(x)) {
+    return 0.0;
+  }
+  if (x <= evaluatedBaseline_.front().x) {
+    return evaluatedBaseline_.front().y;
+  }
+  if (x >= evaluatedBaseline_.back().x) {
+    return evaluatedBaseline_.back().y;
+  }
+  const auto upper = std::lower_bound(
+      evaluatedBaseline_.begin(), evaluatedBaseline_.end(), x,
+      [](const AddedCamberPoint& point, double value) {
+        return point.x < value;
+      });
+  const AddedCamberPoint& high = *upper;
+  const AddedCamberPoint& low = *(upper - 1);
+  const double span = high.x - low.x;
+  if (!(span > 0.0)) {
+    return high.y;
+  }
+  return low.y + (x - low.x) / span * (high.y - low.y);
+}
+
 std::vector<double> AddedCamberSplineDraft::preservedPairXValues() const {
   std::vector<double> result;
   for (std::size_t index = 0; index < baseline_.size();) {
@@ -231,6 +354,9 @@ bool AddedCamberSplineDraft::isPreservedPairX(double x) const noexcept {
 
 void AddedCamberSplineDraft::rebuildLockedX() {
   lockedX_.assign(points_.size(), false);
+  if (seedless_) {
+    return;
+  }
   for (std::size_t index = 0; index < points_.size(); ++index) {
     lockedX_[index] = isPreservedPairX(points_[index].x);
   }
@@ -241,6 +367,50 @@ bool AddedCamberSplineDraft::addNode(double x, double y,
   if (!active_) {
     error = "No Added-Camber draft is active.";
     return false;
+  }
+  if (seedless_) {
+    if (!finite(x) || !finite(y) || !(x > 0.0 && x < 1.0)) {
+      error = "The new control point must be finite with x/c in (0,1).";
+      return false;
+    }
+    std::size_t seedlessPosition = 0;
+    while (seedlessPosition < points_.size() &&
+           points_[seedlessPosition].x < x) {
+      ++seedlessPosition;
+    }
+    if (seedlessPosition < points_.size() &&
+        points_[seedlessPosition].x == x) {
+      error = "A control point already exists at this x/c.";
+      return false;
+    }
+    if (x < camberSplineDraftMinimumSpacing ||
+        1.0 - x < camberSplineDraftMinimumSpacing) {
+      error = "There is no valid interval for a new control point.";
+      return false;
+    }
+    if (seedlessPosition > 0 &&
+        belowMinimumSpacing(x - points_[seedlessPosition - 1].x)) {
+      error = "There is no valid interval for a new control point.";
+      return false;
+    }
+    if (seedlessPosition < points_.size() &&
+        belowMinimumSpacing(points_[seedlessPosition].x - x)) {
+      error = "There is no valid interval for a new control point.";
+      return false;
+    }
+    const std::vector<AddedCamberPoint> previousPoints = points_;
+    points_.insert(
+        points_.begin() + static_cast<std::ptrdiff_t>(seedlessPosition),
+        AddedCamberPoint{x, y});
+    rebuildLockedX();
+    if (!evaluateEdited(error)) {
+      points_ = previousPoints;
+      lockedX_.assign(points_.size(), false);
+      return false;
+    }
+    activeNode_ = seedlessPosition;
+    clearDragUndo();
+    return true;
   }
   if (!finite(x) || !finite(y) || x < 0.0 || x > 1.0) {
     error = "The new control point must be finite with x/c in [0,1].";
@@ -290,6 +460,28 @@ bool AddedCamberSplineDraft::removeNode(std::size_t index,
     error = "The selected control point no longer exists.";
     return false;
   }
+  if (seedless_) {
+    const std::vector<AddedCamberPoint> previousPoints = points_;
+    points_.erase(points_.begin() + static_cast<std::ptrdiff_t>(index));
+    lockedX_.assign(points_.size(), false);
+    if (!evaluateEdited(error)) {
+      points_ = previousPoints;
+      lockedX_.assign(points_.size(), false);
+      return false;
+    }
+    if (activeNode_.has_value()) {
+      if (*activeNode_ == index) {
+        activeNode_ = points_.empty()
+                          ? std::nullopt
+                          : std::optional<std::size_t>(
+                                std::min(index, points_.size() - 1));
+      } else if (*activeNode_ > index) {
+        *activeNode_ = *activeNode_ - 1;
+      }
+    }
+    clearDragUndo();
+    return true;
+  }
   if (lockedX_[index]) {
     error = "Slope-break control points cannot be removed individually.";
     return false;
@@ -331,12 +523,13 @@ double AddedCamberSplineDraft::clampedNodeX(std::size_t index,
     return points_[index].x;
   }
   const double lower =
-      index > 0 ? points_[index - 1].x + camberSplineDraftMinimumSpacing
-                : 0.0;
+      index > 0
+          ? points_[index - 1].x + camberSplineDraftMinimumSpacing
+          : (seedless_ ? camberSplineDraftMinimumSpacing : 0.0);
   const double upper =
       index + 1 < points_.size()
           ? points_[index + 1].x - camberSplineDraftMinimumSpacing
-          : 1.0;
+          : (seedless_ ? 1.0 - camberSplineDraftMinimumSpacing : 1.0);
   if (!(lower <= upper)) {
     return points_[index].x;
   }
@@ -384,6 +577,23 @@ bool AddedCamberSplineDraft::setControlPoints(
     error = "No Added-Camber draft is active.";
     return false;
   }
+  if (seedless_) {
+    std::stable_sort(points.begin(), points.end(), pointLess);
+    if (!validateSeedlessPoints(points, error)) {
+      return false;
+    }
+    const std::vector<AddedCamberPoint> previousPoints = points_;
+    points_ = std::move(points);
+    lockedX_.assign(points_.size(), false);
+    if (!evaluateEdited(error)) {
+      points_ = previousPoints;
+      lockedX_.assign(points_.size(), false);
+      return false;
+    }
+    activeNode_.reset();
+    clearDragUndo();
+    return true;
+  }
   if (!validateEdited(points, error)) {
     return false;
   }
@@ -415,7 +625,13 @@ bool AddedCamberSplineDraft::slopeBreakLocked(
 }
 
 bool AddedCamberSplineDraft::canRemove(std::size_t index) const noexcept {
-  return index < points_.size() && !lockedX_[index] && points_.size() > 2;
+  if (index >= points_.size()) {
+    return false;
+  }
+  if (seedless_) {
+    return true;
+  }
+  return !lockedX_[index] && points_.size() > 2;
 }
 
 double AddedCamberSplineDraft::curveYAt(double x) const noexcept {

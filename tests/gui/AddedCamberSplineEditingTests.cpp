@@ -25,6 +25,7 @@
 // CDES-SPL-2 graphical Added-Camber editing lifecycle and interaction.
 
 #include <cmath>
+#include <limits>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
@@ -51,7 +52,6 @@
 #include <QWidget>
 #include <QtTest/QTest>
 
-#include "CamberDraftDialog.h"
 #include "CamberSplineControlPointDialog.h"
 #include "qcustomplot.h"
 #include "xfoil/CamberDesignConversion.h"
@@ -63,7 +63,6 @@ namespace {
 
 using xfoil::Point2D;
 using xfoil::geometry::AirfoilGeometry;
-using xfoil::gui::CamberDraftDialog;
 using xfoil::gui::CamberSplineControlPointDialog;
 using xfoil::gui::XFoilCamberDesignWidget;
 
@@ -152,28 +151,44 @@ void setCell(QTableWidget* table, int row, int column,
   table->item(row, column)->setText(text);
 }
 
-CamberDraftDialog* openDialog(XFoilCamberDesignWidget& widget,
-                              const char* name) {
-  QDialog* dialog =
-      widget.findChild<QDialog*>(QString::fromLatin1(name));
-  return static_cast<CamberDraftDialog*>(dialog);
-}
 
 void stageLoading(XFoilCamberDesignWidget& widget) {
   button(widget, "addedLoadingEditButton")->click();
+  QCoreApplication::processEvents();
+  auto* stack = widget.findChild<QStackedWidget*>(
+      QStringLiteral("addedLoadingActionStack"));
+  QVERIFY(stack != nullptr);
+  QCOMPARE(stack->currentIndex(), 1);
+  button(widget, "addedLoadingControlPointsButton")->click();
   QTRY_VERIFY_WITH_TIMEOUT(
-      openDialog(widget, "loadingDraftDialog") != nullptr, 5000);
-  CamberDraftDialog* dialog =
-      openDialog(widget, "loadingDraftDialog");
+      widget.findChild<QDialog*>(
+          QStringLiteral("camberSplineControlPointDialog")) != nullptr,
+      5000);
+  auto* dialog = widget.findChild<QDialog*>(
+      QStringLiteral("camberSplineControlPointDialog"));
   QVERIFY(dialog != nullptr);
-  QTableWidget* table = dialog->table();
-  dialog->addButton()->click();
-  setCell(table, 2, 0, number(0.5));
-  setCell(table, 2, 1, number(0.8));
-  button(*dialog, "draftApplyButton")->click();
-  QTRY_VERIFY_WITH_TIMEOUT(!widget.isBusy(), 5000);
+  auto* table = dialog->findChild<QTableWidget*>(
+      QStringLiteral("camberSplineControlPointTable"));
+  QVERIFY(table != nullptr);
+  auto* add = dialog->findChild<QPushButton*>(
+      QStringLiteral("camberSplineControlPointAddButton"));
+  QVERIFY(add != nullptr);
+  add->click();
+  const int row = table->currentRow();
+  QVERIFY(row >= 0);
+  setCell(table, row, 0, number(0.5));
+  setCell(table, row, 1, number(0.8));
+  auto* ok = dialog->findChild<QPushButton*>(
+      QStringLiteral("camberSplineControlPointApplyButton"));
+  QVERIFY(ok != nullptr);
+  ok->click();
   QTRY_VERIFY_WITH_TIMEOUT(
-      openDialog(widget, "loadingDraftDialog") == nullptr, 5000);
+      widget.findChild<QDialog*>(
+          QStringLiteral("camberSplineControlPointDialog")) == nullptr,
+      5000);
+  button(widget, "addedLoadingApplyButton")->click();
+  QTRY_VERIFY_WITH_TIMEOUT(!widget.isBusy(), 5000);
+  QTRY_COMPARE(stack->currentIndex(), 0);
 }
 
 void clickNextMessageBox(QMessageBox::StandardButton choice,
@@ -195,6 +210,20 @@ void clickNextMessageBox(QMessageBox::StandardButton choice,
 QPoint pixelOf(QCustomPlot* plot, double x, double y) {
   return QPoint(static_cast<int>(plot->xAxis->coordToPixel(x)),
                 static_cast<int>(plot->yAxis->coordToPixel(y)));
+}
+
+double graphYAt(QCPGraph* graph, double x) {
+  double bestDistance = std::numeric_limits<double>::infinity();
+  double value = 0.0;
+  for (auto it = graph->data()->constBegin();
+       it != graph->data()->constEnd(); ++it) {
+    const double distance = std::abs(it->key - x);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      value = it->value;
+    }
+  }
+  return value;
 }
 
 void sendMouse(QWidget* target, QEvent::Type type, const QPoint& position,
@@ -298,6 +327,47 @@ class AddedCamberSplineEditingTests : public QObject {
     QVERIFY(equalCoordinates(*widget.geometry(), before));
     QVERIFY(graphOf(plot, "addedCamberGraph")->visible());
     QVERIFY(!graphOf(plot, "addedCamberBaselineGraph")->visible());
+  }
+
+  void currentCamberlineStartsSeedlessAndAcceptsNode() {
+    XFoilCamberDesignWidget widget;
+    QVERIFY(widget.setGeometry(makeNaca(2412)).isOk());
+    widget.resize(1200, 800);
+    widget.show();
+    QCoreApplication::processEvents();
+    button(widget, "addedCamberCurrentButton")->click();
+    QTRY_VERIFY_WITH_TIMEOUT(!widget.isBusy(), 5000);
+    QTRY_COMPARE(labelText(widget, "stagingValueLabel"),
+                 QStringLiteral("Camber"));
+    const bool dirtyBefore = widget.isDirty();
+    button(widget, "addedCamberEditButton")->click();
+    QCoreApplication::processEvents();
+    QCOMPARE(actionStack(widget)->currentIndex(), 1);
+    QCustomPlot* plot = plotOf(widget, "addedCamberPlot");
+    QCPGraph* nodes = graphOf(plot, "addedCamberNodeGraph");
+    QCPGraph* edited = graphOf(plot, "addedCamberEditedGraph");
+    QCOMPARE(nodes->dataCount(), 0);
+    QVERIFY(!nodes->visible());
+    QCOMPARE(edited->scatterStyle().shape(), QCPScatterStyle::ssNone);
+    QVERIFY(edited->dataCount() > 1);
+    const double target = 0.5;
+    const double y = graphYAt(edited, target);
+    ctrlClick(plot, pixelOf(plot, target, y));
+    QCoreApplication::processEvents();
+    QCOMPARE(nodes->dataCount(), 1);
+    QVERIFY(hasNode(nodes, target, y, 2.0e-2));
+    const QPoint from = pixelOf(plot, target, y);
+    const QPoint to = pixelOf(plot, target, y + 0.03);
+    sendMouse(plot, QEvent::MouseButtonPress, from, Qt::LeftButton,
+              Qt::LeftButton);
+    sendMouse(plot, QEvent::MouseMove, to, Qt::NoButton,
+              Qt::LeftButton);
+    sendMouse(plot, QEvent::MouseButtonRelease, to, Qt::LeftButton,
+              Qt::NoButton);
+    QCoreApplication::processEvents();
+    QVERIFY(hasNode(nodes, target, y + 0.03, 2.0e-2));
+    QCOMPARE(widget.isDirty(), dirtyBefore);
+    button(widget, "addedCamberCancelButton")->click();
   }
 
   void ctrlAddAltDeleteAndWorkspaceUnchanged() {

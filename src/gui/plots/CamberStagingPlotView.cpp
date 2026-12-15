@@ -95,6 +95,20 @@ bool insideAxes(QCustomPlot* plot, const QPoint& position) {
          plot->axisRect()->rect().contains(position);
 }
 
+AddedCamberPoint asPlotPoint(const AddedLoadingPoint& point) {
+  return AddedCamberPoint{point.x, point.deltaCp};
+}
+
+std::vector<AddedCamberPoint> asPlotPoints(
+    const std::vector<AddedLoadingPoint>& points) {
+  std::vector<AddedCamberPoint> result;
+  result.reserve(points.size());
+  for (const AddedLoadingPoint& point : points) {
+    result.push_back(asPlotPoint(point));
+  }
+  return result;
+}
+
 }  // namespace
 
 CamberStagingPlotView::CamberStagingPlotView(Kind kind, QWidget* parent)
@@ -114,21 +128,23 @@ CamberStagingPlotView::CamberStagingPlotView(Kind kind, QWidget* parent)
     summaryLabel_->setFont(summaryFont);
     summaryLabel_->setVisible(false);
     outer->addWidget(summaryLabel_);
-  } else {
-    draftLegend_ = new QLabel(this);
-    draftLegend_->setObjectName(
-        QStringLiteral("addedCamberDraftLegendLabel"));
-    draftLegend_->setTextFormat(Qt::RichText);
-    draftLegend_->setWordWrap(true);
-    draftLegend_->setStyleSheet(
-        QStringLiteral("color: #4b4b4b; padding: 1px 3px;"));
-    draftLegend_->setAttribute(Qt::WA_TransparentForMouseEvents);
-    QFont legendFont = draftLegend_->font();
-    legendFont.setPointSizeF(std::max(7.5, legendFont.pointSizeF() - 1.0));
-    draftLegend_->setFont(legendFont);
-    draftLegend_->setVisible(false);
-    outer->addWidget(draftLegend_);
   }
+
+  draftLegend_ = new QLabel(this);
+  draftLegend_->setObjectName(
+      kind_ == Kind::addedLoading
+          ? QStringLiteral("addedLoadingDraftLegendLabel")
+          : QStringLiteral("addedCamberDraftLegendLabel"));
+  draftLegend_->setTextFormat(Qt::RichText);
+  draftLegend_->setWordWrap(true);
+  draftLegend_->setStyleSheet(
+      QStringLiteral("color: #4b4b4b; padding: 1px 3px;"));
+  draftLegend_->setAttribute(Qt::WA_TransparentForMouseEvents);
+  QFont legendFont = draftLegend_->font();
+  legendFont.setPointSizeF(std::max(7.5, legendFont.pointSizeF() - 1.0));
+  draftLegend_->setFont(legendFont);
+  draftLegend_->setVisible(false);
+  outer->addWidget(draftLegend_);
 
   auto* plotHost = new QWidget(this);
   auto* layout = new QGridLayout(plotHost);
@@ -161,9 +177,7 @@ CamberStagingPlotView::CamberStagingPlotView(Kind kind, QWidget* parent)
   graph_->setScatterStyle(QCPScatterStyle::ssNone);
   graph_->setAdaptiveSampling(false);
 
-  if (kind_ == Kind::addedCamber) {
-    setupDraftGraphs();
-  }
+  setupDraftGraphs();
 
   layout->addWidget(plot_, 0, 0);
 
@@ -212,14 +226,22 @@ CamberStagingPlotView::CamberStagingPlotView(Kind kind, QWidget* parent)
 CamberStagingPlotView::~CamberStagingPlotView() = default;
 
 void CamberStagingPlotView::setupDraftGraphs() {
+  const bool loading = kind_ == Kind::addedLoading;
+  const QString prefix = loading ? QStringLiteral("addedLoading")
+                                 : QStringLiteral("addedCamber");
+  const auto graphName = [&prefix](const char* suffix) {
+    return prefix + QString::fromLatin1(suffix);
+  };
   const QColor baselineColor(128, 128, 128);
   const QColor nodeColor(32, 78, 121);
   const QColor lockedColor(178, 106, 0);
+  const QColor endpointColor(32, 121, 78);
   const QColor activeColor(213, 94, 0);
+  const QColor curveColor =
+      loading ? addedLoadingColor() : camberCurveColor();
 
   baselineGraph_ = plot_->addGraph(plot_->xAxis, plot_->yAxis);
-  baselineGraph_->setObjectName(
-      QStringLiteral("addedCamberBaselineGraph"));
+  baselineGraph_->setObjectName(graphName("BaselineGraph"));
   baselineGraph_->setName(QStringLiteral("Baseline"));
   baselineGraph_->setPen(QPen(baselineColor, 1.0, Qt::DashLine));
   baselineGraph_->setLineStyle(QCPGraph::lsLine);
@@ -228,18 +250,17 @@ void CamberStagingPlotView::setupDraftGraphs() {
   baselineGraph_->setVisible(false);
 
   editedGraph_ = plot_->addGraph(plot_->xAxis, plot_->yAxis);
-  editedGraph_->setObjectName(QStringLiteral("addedCamberEditedGraph"));
+  editedGraph_->setObjectName(graphName("EditedGraph"));
   editedGraph_->setName(QStringLiteral("Edited"));
   editedGraph_->setPen(
-      QPen(camberCurveColor(), kCamberPrimaryLineWidth, Qt::SolidLine));
+      QPen(curveColor, kCamberPrimaryLineWidth, Qt::SolidLine));
   editedGraph_->setLineStyle(QCPGraph::lsLine);
   editedGraph_->setScatterStyle(QCPScatterStyle::ssNone);
   editedGraph_->setAdaptiveSampling(false);
   editedGraph_->setVisible(false);
 
   comparisonGraph_ = plot_->addGraph(plot_->xAxis, plot_->yAxis);
-  comparisonGraph_->setObjectName(
-      QStringLiteral("addedCamberComparisonGraph"));
+  comparisonGraph_->setObjectName(graphName("ComparisonGraph"));
   comparisonGraph_->setName(QStringLiteral("Previous baseline"));
   comparisonGraph_->setPen(QPen(baselineColor, 1.0, Qt::DashLine));
   comparisonGraph_->setLineStyle(QCPGraph::lsLine);
@@ -248,7 +269,7 @@ void CamberStagingPlotView::setupDraftGraphs() {
   comparisonGraph_->setVisible(false);
 
   nodeGraph_ = plot_->addGraph(plot_->xAxis, plot_->yAxis);
-  nodeGraph_->setObjectName(QStringLiteral("addedCamberNodeGraph"));
+  nodeGraph_->setObjectName(graphName("NodeGraph"));
   nodeGraph_->setName(QStringLiteral("Control points"));
   nodeGraph_->setLineStyle(QCPGraph::lsNone);
   nodeGraph_->setScatterStyle(QCPScatterStyle(
@@ -258,8 +279,7 @@ void CamberStagingPlotView::setupDraftGraphs() {
   nodeGraph_->setVisible(false);
 
   lockedNodeGraph_ = plot_->addGraph(plot_->xAxis, plot_->yAxis);
-  lockedNodeGraph_->setObjectName(
-      QStringLiteral("addedCamberSlopeBreakGraph"));
+  lockedNodeGraph_->setObjectName(graphName("SlopeBreakGraph"));
   lockedNodeGraph_->setName(QStringLiteral("Slope break"));
   lockedNodeGraph_->setLineStyle(QCPGraph::lsNone);
   lockedNodeGraph_->setScatterStyle(QCPScatterStyle(
@@ -268,9 +288,18 @@ void CamberStagingPlotView::setupDraftGraphs() {
   lockedNodeGraph_->setAdaptiveSampling(false);
   lockedNodeGraph_->setVisible(false);
 
+  endpointNodeGraph_ = plot_->addGraph(plot_->xAxis, plot_->yAxis);
+  endpointNodeGraph_->setObjectName(graphName("EndpointGraph"));
+  endpointNodeGraph_->setName(QStringLiteral("LE/TE"));
+  endpointNodeGraph_->setLineStyle(QCPGraph::lsNone);
+  endpointNodeGraph_->setScatterStyle(QCPScatterStyle(
+      QCPScatterStyle::ssSquare, QPen(endpointColor, 1.0),
+      QBrush(endpointColor), 8.0));
+  endpointNodeGraph_->setAdaptiveSampling(false);
+  endpointNodeGraph_->setVisible(false);
+
   activeNodeGraph_ = plot_->addGraph(plot_->xAxis, plot_->yAxis);
-  activeNodeGraph_->setObjectName(
-      QStringLiteral("addedCamberActiveNodeGraph"));
+  activeNodeGraph_->setObjectName(graphName("ActiveNodeGraph"));
   activeNodeGraph_->setName(QStringLiteral("Active node"));
   activeNodeGraph_->setLineStyle(QCPGraph::lsNone);
   activeNodeGraph_->setScatterStyle(QCPScatterStyle(
@@ -280,8 +309,7 @@ void CamberStagingPlotView::setupDraftGraphs() {
   activeNodeGraph_->setVisible(false);
 
   appliedNodeGraph_ = plot_->addGraph(plot_->xAxis, plot_->yAxis);
-  appliedNodeGraph_->setObjectName(
-      QStringLiteral("addedCamberAppliedNodeGraph"));
+  appliedNodeGraph_->setObjectName(graphName("AppliedNodeGraph"));
   appliedNodeGraph_->setName(QStringLiteral("Applied control points"));
   appliedNodeGraph_->setLineStyle(QCPGraph::lsNone);
   appliedNodeGraph_->setScatterStyle(QCPScatterStyle(
@@ -334,6 +362,7 @@ void CamberStagingPlotView::setReport(const CamberStagingReport& report,
       comparisonGraph_->setVisible(false);
       nodeGraph_->setVisible(false);
       lockedNodeGraph_->setVisible(false);
+      endpointNodeGraph_->setVisible(false);
       activeNodeGraph_->setVisible(false);
       appliedNodeGraph_->setVisible(false);
     }
@@ -341,7 +370,9 @@ void CamberStagingPlotView::setReport(const CamberStagingReport& report,
       draftLegend_->setVisible(false);
     }
   }
-  updateSummary(report);
+  if (!draftActive_) {
+    updateSummary(report);
+  }
   updateEmptyHint();
   if (fit) {
     fitVisibleData();
@@ -366,6 +397,8 @@ void CamberStagingPlotView::setDraft(
   if (draftLocked_.size() != draftControl_.size()) {
     draftLocked_.assign(draftControl_.size(), false);
   }
+  draftEndpoint_.assign(draftControl_.size(), false);
+  draftNotice_.clear();
   activeNode_ = active;
   draftActive_ = true;
   appliedComparisonActive_ = false;
@@ -390,6 +423,8 @@ void CamberStagingPlotView::setAppliedComparison(
   draftEdited_ = applied;
   draftControl_ = controlPoints;
   draftLocked_.assign(draftControl_.size(), false);
+  draftEndpoint_.assign(draftControl_.size(), false);
+  draftNotice_.clear();
   activeNode_.reset();
   draftActive_ = false;
   appliedComparisonActive_ = true;
@@ -429,6 +464,7 @@ void CamberStagingPlotView::setAppliedComparison(
   appliedNodeGraph_->setVisible(!nodeX.isEmpty());
   nodeGraph_->setVisible(false);
   lockedNodeGraph_->setVisible(false);
+  endpointNodeGraph_->setVisible(false);
   activeNodeGraph_->setVisible(false);
 
   hasData_ = !applied.empty();
@@ -441,10 +477,162 @@ void CamberStagingPlotView::setAppliedComparison(
   }
 }
 
-void CamberStagingPlotView::clearDraft() {
+void CamberStagingPlotView::setLoadingDraft(
+    const std::vector<AddedLoadingPoint>& baseline,
+    const std::vector<AddedLoadingPoint>& editedCurve,
+    const std::vector<AddedLoadingPoint>& controlPoints,
+    const std::vector<bool>& lockedX,
+    const std::vector<bool>& endpoint,
+    std::optional<std::size_t> active,
+    const AddedLoadingSummary& summary, bool fit) {
+  if (kind_ != Kind::addedLoading) {
+    return;
+  }
+  draftBaseline_ = asPlotPoints(baseline);
+  draftEdited_ = asPlotPoints(editedCurve);
+  draftControl_ = asPlotPoints(controlPoints);
+  draftLocked_ = lockedX;
+  if (draftLocked_.size() != draftControl_.size()) {
+    draftLocked_.assign(draftControl_.size(), false);
+  }
+  draftEndpoint_ = endpoint;
+  if (draftEndpoint_.size() != draftControl_.size()) {
+    draftEndpoint_.assign(draftControl_.size(), false);
+  }
+  draftNotice_.clear();
+  activeNode_ = active;
+  draftActive_ = true;
+  appliedComparisonActive_ = false;
+  applyDraftGraphs();
+  setLoadingDraftSummary(summary);
+  updateDraftLegend();
+  updateEmptyHint();
+  if (fit) {
+    fitVisibleData();
+  } else {
+    plot_->replot();
+  }
+}
+
+void CamberStagingPlotView::setLoadingAppliedComparison(
+    const std::vector<AddedLoadingPoint>& appliedCurve,
+    const std::vector<AddedLoadingPoint>& previousBaseline,
+    const std::vector<AddedLoadingPoint>& controlPoints,
+    const AddedLoadingSummary& summary, bool fit) {
+  if (kind_ != Kind::addedLoading) {
+    return;
+  }
+  draftBaseline_ = asPlotPoints(previousBaseline);
+  draftEdited_ = asPlotPoints(appliedCurve);
+  draftControl_ = asPlotPoints(controlPoints);
+  draftLocked_.assign(draftControl_.size(), false);
+  draftEndpoint_.assign(draftControl_.size(), false);
+  draftNotice_.clear();
+  activeNode_.reset();
+  draftActive_ = false;
+  appliedComparisonActive_ = true;
+  draftEditingEnabled_ = false;
+  draggingNode_ = false;
+  interaction_->setPanEnabled(true);
+  plot_->setCursor(Qt::CrossCursor);
+
+  graph_->setVisible(false);
+  baselineGraph_->setVisible(false);
+  const auto setCurve = [](QCPGraph* graph,
+                           const std::vector<AddedCamberPoint>& points,
+                           bool visible) {
+    QVector<double> x;
+    QVector<double> y;
+    x.reserve(static_cast<int>(points.size()));
+    y.reserve(static_cast<int>(points.size()));
+    for (const AddedCamberPoint& point : points) {
+      x.push_back(point.x);
+      y.push_back(point.y);
+    }
+    graph->setData(x, y, true);
+    graph->setVisible(visible && !x.isEmpty());
+  };
+  setCurve(editedGraph_, draftEdited_, true);
+  setCurve(comparisonGraph_, draftBaseline_, true);
+
+  QVector<double> nodeX;
+  QVector<double> nodeY;
+  nodeX.reserve(static_cast<int>(draftControl_.size()));
+  nodeY.reserve(static_cast<int>(draftControl_.size()));
+  for (const AddedCamberPoint& point : draftControl_) {
+    nodeX.push_back(point.x);
+    nodeY.push_back(point.y);
+  }
+  appliedNodeGraph_->setData(nodeX, nodeY, true);
+  appliedNodeGraph_->setVisible(!nodeX.isEmpty());
+  nodeGraph_->setVisible(false);
+  lockedNodeGraph_->setVisible(false);
+  endpointNodeGraph_->setVisible(false);
+  activeNodeGraph_->setVisible(false);
+
+  hasData_ = !draftEdited_.empty();
+  setLoadingDraftSummary(summary);
+  updateDraftLegend();
+  updateEmptyHint();
+  if (fit) {
+    fitVisibleData();
+  } else {
+    plot_->replot();
+  }
+}
+
+void CamberStagingPlotView::setDerivedCamberDraft(
+    const std::vector<AddedCamberPoint>& baseline,
+    const std::vector<AddedCamberPoint>& edited,
+    const QString& notice, bool fit) {
   if (kind_ != Kind::addedCamber) {
     return;
   }
+  draftBaseline_ = baseline;
+  draftEdited_ = edited;
+  draftControl_.clear();
+  draftLocked_.clear();
+  draftEndpoint_.clear();
+  draftNotice_ = notice;
+  activeNode_.reset();
+  draftActive_ = true;
+  appliedComparisonActive_ = false;
+  draftEditingEnabled_ = false;
+  draggingNode_ = false;
+  interaction_->setPanEnabled(true);
+  plot_->setCursor(Qt::ArrowCursor);
+  applyDraftGraphs();
+  updateDraftLegend();
+  updateEmptyHint();
+  if (fit) {
+    fitVisibleData();
+  } else {
+    plot_->replot();
+  }
+}
+
+void CamberStagingPlotView::clearDerivedCamberDraft() {
+  if (kind_ == Kind::addedCamber && draftActive_ &&
+      draftControl_.empty()) {
+    clearDraft();
+  }
+}
+
+void CamberStagingPlotView::clearLoadingDraft() {
+  if (kind_ == Kind::addedLoading && draftActive_) {
+    clearDraft();
+  }
+}
+
+void CamberStagingPlotView::setLoadingDraftSummary(
+    const AddedLoadingSummary& summary) {
+  if (kind_ != Kind::addedLoading) {
+    return;
+  }
+  showSummary(std::optional<AddedLoadingSummary>{summary});
+}
+
+void CamberStagingPlotView::clearDraft() {
   draftActive_ = false;
   appliedComparisonActive_ = false;
   draftEditingEnabled_ = false;
@@ -454,6 +642,8 @@ void CamberStagingPlotView::clearDraft() {
   draftEdited_.clear();
   draftControl_.clear();
   draftLocked_.clear();
+  draftEndpoint_.clear();
+  draftNotice_.clear();
   interaction_->setPanEnabled(true);
   plot_->setCursor(Qt::CrossCursor);
   if (baselineGraph_ != nullptr) {
@@ -462,10 +652,13 @@ void CamberStagingPlotView::clearDraft() {
     comparisonGraph_->setVisible(false);
     nodeGraph_->setVisible(false);
     lockedNodeGraph_->setVisible(false);
+    endpointNodeGraph_->setVisible(false);
     activeNodeGraph_->setVisible(false);
     appliedNodeGraph_->setVisible(false);
   }
   graph_->setVisible(true);
+  sampleMarkersEnabled_ = false;
+  applySampleMarkers();
   hasData_ = graph_->dataCount() > 0;
   if (draftLegend_ != nullptr) {
     draftLegend_->setVisible(false);
@@ -475,12 +668,13 @@ void CamberStagingPlotView::clearDraft() {
 }
 
 void CamberStagingPlotView::clearAppliedComparison() {
-  if (kind_ != Kind::addedCamber || !appliedComparisonActive_) {
+  if (!appliedComparisonActive_) {
     return;
   }
   appliedComparisonActive_ = false;
   comparisonGraph_->setVisible(false);
   appliedNodeGraph_->setVisible(false);
+  endpointNodeGraph_->setVisible(false);
   editedGraph_->setVisible(false);
   graph_->setVisible(true);
   hasData_ = graph_->dataCount() > 0;
@@ -492,10 +686,6 @@ void CamberStagingPlotView::clearAppliedComparison() {
 }
 
 void CamberStagingPlotView::setDraftEditingEnabled(bool enabled) {
-  if (kind_ != Kind::addedCamber) {
-    draftEditingEnabled_ = false;
-    return;
-  }
   draftEditingEnabled_ = enabled;
   if (enabled) {
     plot_->setFocusPolicy(Qt::StrongFocus);
@@ -511,7 +701,7 @@ void CamberStagingPlotView::setDraftEditingEnabled(bool enabled) {
 }
 
 void CamberStagingPlotView::cancelDraftDrag() {
-  if (kind_ != Kind::addedCamber || !draggingNode_) {
+  if (!draggingNode_) {
     return;
   }
   finishDraftDrag(true);
@@ -580,10 +770,17 @@ void CamberStagingPlotView::applyDraftGraphs() {
   QVector<double> nodeY;
   QVector<double> lockedX;
   QVector<double> lockedY;
+  QVector<double> endpointX;
+  QVector<double> endpointY;
   for (std::size_t index = 0; index < draftControl_.size(); ++index) {
     const bool locked =
         index < draftLocked_.size() && draftLocked_[index];
-    if (locked) {
+    const bool endpoint =
+        index < draftEndpoint_.size() && draftEndpoint_[index];
+    if (endpoint) {
+      endpointX.push_back(draftControl_[index].x);
+      endpointY.push_back(draftControl_[index].y);
+    } else if (locked) {
       lockedX.push_back(draftControl_[index].x);
       lockedY.push_back(draftControl_[index].y);
     } else {
@@ -595,6 +792,8 @@ void CamberStagingPlotView::applyDraftGraphs() {
   nodeGraph_->setVisible(!nodeX.isEmpty());
   lockedNodeGraph_->setData(lockedX, lockedY, true);
   lockedNodeGraph_->setVisible(!lockedX.isEmpty());
+  endpointNodeGraph_->setData(endpointX, endpointY, true);
+  endpointNodeGraph_->setVisible(!endpointX.isEmpty());
 
   if (activeNode_.has_value() &&
       *activeNode_ < draftControl_.size()) {
@@ -618,15 +817,33 @@ void CamberStagingPlotView::updateDraftLegend() {
     return;
   }
   if (draftActive_) {
-    draftLegend_->setText(
-        QStringLiteral(
-            "<span style='color:#808080'>\u2014 \u2014</span> Baseline"
-            "&nbsp;&nbsp;&nbsp;"
-            "<span style='color:#d55e00'>\u2014</span> Edited"
-            "&nbsp;&nbsp;&nbsp;"
-            "<span style='color:#1f5f99'>\u25cf</span> Node"
-            "&nbsp;&nbsp;&nbsp;"
-            "<span style='color:#b26a00'>\u25c6</span> Slope break"));
+    const QString baselineEdited = QStringLiteral(
+        "<span style='color:#808080'>\u2014 \u2014</span> Baseline"
+        "&nbsp;&nbsp;&nbsp;"
+        "<span style='color:#d55e00'>\u2014</span> Edited");
+    if (!draftNotice_.isEmpty()) {
+      draftLegend_->setText(
+          draftNotice_.toHtmlEscaped() + QStringLiteral("<br/>") +
+          baselineEdited);
+    } else if (kind_ == Kind::addedLoading) {
+      draftLegend_->setText(
+          baselineEdited +
+          QStringLiteral(
+              "&nbsp;&nbsp;&nbsp;"
+              "<span style='color:#1f5f99'>\u25cf</span> Node"
+              "&nbsp;&nbsp;&nbsp;"
+              "<span style='color:#20794e'>\u25a0</span> LE/TE"
+              "&nbsp;&nbsp;&nbsp;"
+              "<span style='color:#b26a00'>\u25c6</span> Slope break"));
+    } else {
+      draftLegend_->setText(
+          baselineEdited +
+          QStringLiteral(
+              "&nbsp;&nbsp;&nbsp;"
+              "<span style='color:#1f5f99'>\u25cf</span> Node"
+              "&nbsp;&nbsp;&nbsp;"
+              "<span style='color:#b26a00'>\u25c6</span> Slope break"));
+    }
     draftLegend_->setVisible(true);
     return;
   }
@@ -672,12 +889,21 @@ void CamberStagingPlotView::setSampleMarkersEnabled(bool enabled) {
 }
 
 void CamberStagingPlotView::applySampleMarkers() {
-  graph_->setScatterStyle(
-      sampleMarkersEnabled_
-          ? QCPScatterStyle(QCPScatterStyle::ssCircle,
-                            QPen(graph_->pen().color(), 1.0),
-                            Qt::NoBrush, kCamberMarkerSize)
-          : QCPScatterStyle::ssNone);
+  const auto apply = [this](QCPGraph* graph) {
+    if (graph == nullptr) {
+      return;
+    }
+    graph->setScatterStyle(
+        sampleMarkersEnabled_
+            ? QCPScatterStyle(QCPScatterStyle::ssCircle,
+                              QPen(graph->pen().color(), 1.0),
+                              Qt::NoBrush, kCamberMarkerSize)
+            : QCPScatterStyle::ssNone);
+  };
+  apply(graph_);
+  apply(baselineGraph_);
+  apply(editedGraph_);
+  apply(comparisonGraph_);
   plot_->replot();
 }
 
@@ -689,6 +915,7 @@ void CamberStagingPlotView::clear() {
     comparisonGraph_->data()->clear();
     nodeGraph_->data()->clear();
     lockedNodeGraph_->data()->clear();
+    endpointNodeGraph_->data()->clear();
     activeNodeGraph_->data()->clear();
     appliedNodeGraph_->data()->clear();
     baselineGraph_->setVisible(false);
@@ -696,6 +923,7 @@ void CamberStagingPlotView::clear() {
     comparisonGraph_->setVisible(false);
     nodeGraph_->setVisible(false);
     lockedNodeGraph_->setVisible(false);
+    endpointNodeGraph_->setVisible(false);
     activeNodeGraph_->setVisible(false);
     appliedNodeGraph_->setVisible(false);
   }
@@ -711,6 +939,8 @@ void CamberStagingPlotView::clear() {
   draftEdited_.clear();
   draftControl_.clear();
   draftLocked_.clear();
+  draftEndpoint_.clear();
+  draftNotice_.clear();
   if (summaryLabel_ != nullptr) {
     summaryLabel_->clear();
     summaryLabel_->setVisible(false);
@@ -757,6 +987,7 @@ void CamberStagingPlotView::fitWithXRange(double lower, double upper) {
     bounds.include(editedGraph_);
     bounds.include(nodeGraph_);
     bounds.include(lockedNodeGraph_);
+    bounds.include(endpointNodeGraph_);
     bounds.include(activeNodeGraph_);
   } else if (appliedComparisonActive_) {
     bounds.include(editedGraph_);
@@ -862,8 +1093,11 @@ bool CamberStagingPlotView::nearestNode(const QPoint& position,
   bool found = false;
   for (std::size_t candidate = 0; candidate < draftControl_.size();
        ++candidate) {
-    if (!includeLocked && candidate < draftLocked_.size() &&
-        draftLocked_[candidate]) {
+    const bool endpoint =
+        candidate < draftEndpoint_.size() && draftEndpoint_[candidate];
+    if (!includeLocked &&
+        ((candidate < draftLocked_.size() && draftLocked_[candidate]) ||
+         endpoint)) {
       continue;
     }
     const QPointF pixel(plot_->xAxis->coordToPixel(
@@ -971,8 +1205,7 @@ void CamberStagingPlotView::finishDraftDrag(bool cancelled) {
 }
 
 bool CamberStagingPlotView::eventFilter(QObject* watched, QEvent* event) {
-  if (watched != plot_ || kind_ != Kind::addedCamber ||
-      !draftEditingEnabled_) {
+  if (watched != plot_ || !draftEditingEnabled_) {
     return QWidget::eventFilter(watched, event);
   }
 
@@ -1083,25 +1316,37 @@ void CamberStagingPlotView::updateEmptyHint() {
   emptyHint_->setVisible(!hasData_);
 }
 
+void CamberStagingPlotView::showSummary(
+    const std::optional<AddedLoadingSummary>& summary) {
+  if (summaryLabel_ == nullptr) {
+    hasSummary_ = false;
+    return;
+  }
+  if (!summary.has_value()) {
+    summaryLabel_->clear();
+    summaryLabel_->setVisible(false);
+    hasSummary_ = false;
+    return;
+  }
+  summaryLabel_->setText(
+      QStringLiteral("\u0394CL = %1   \u0394CM = %2")
+          .arg(valueText(summary->deltaLiftCoefficient),
+               valueText(summary->deltaMomentCoefficient)));
+  summaryLabel_->setVisible(true);
+  hasSummary_ = true;
+}
+
 void CamberStagingPlotView::updateSummary(
     const CamberStagingReport& report) {
-  if (summaryLabel_ == nullptr) {
+  if (kind_ != Kind::addedLoading) {
     hasSummary_ = false;
     return;
   }
   if (report.kind == CamberStagingKind::addedLoading &&
       report.loadingSummary.has_value()) {
-    const AddedLoadingSummary& summary = *report.loadingSummary;
-    summaryLabel_->setText(
-        QStringLiteral("\u0394CL = %1   \u0394CM = %2")
-            .arg(valueText(summary.deltaLiftCoefficient),
-                 valueText(summary.deltaMomentCoefficient)));
-    summaryLabel_->setVisible(true);
-    hasSummary_ = true;
+    showSummary(report.loadingSummary);
   } else {
-    summaryLabel_->clear();
-    summaryLabel_->setVisible(false);
-    hasSummary_ = false;
+    showSummary(std::nullopt);
   }
 }
 

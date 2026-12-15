@@ -358,6 +358,12 @@ Result<AddedLoadingDraftEvaluation> evaluateAddedLoadingSplineDraft(
     result.loading.push_back(toPublicLoading(grid, x[index], y[index]));
   }
 
+  result.loadingCurve.reserve(grid.x.size());
+  for (std::size_t index = 0; index < grid.x.size(); ++index) {
+    result.loadingCurve.push_back(
+        toPublicLoading(grid, grid.x[index], pcam[index]));
+  }
+
   result.addedCamber.reserve(grid.x.size());
   for (std::size_t index = 0; index < grid.x.size(); ++index) {
     if (!finite(pcam[index]) || !finite(camber.y[index])) {

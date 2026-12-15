@@ -43,6 +43,7 @@
 namespace {
 
 using xfoil::AddedCamberPoint;
+using xfoil::AddedLoadingPoint;
 using xfoil::gui::CamberSplineControlPointDialog;
 
 std::vector<AddedCamberPoint> normalPoints() {
@@ -163,6 +164,81 @@ class CamberSplineControlPointDialogTests : public QObject {
     QCOMPARE(dialog.result(), 0);
     QCOMPARE(dialog.errorLabel()->text(),
              QStringLiteral("rejected by draft"));
+  }
+
+  void loadingRowsLockEndpointsAndSlopeBreaks() {
+    CamberSplineControlPointDialog dialog(
+        std::vector<AddedLoadingPoint>{
+            {0.0, 0.0}, {0.4, 0.1}, {0.4, 0.2}, {1.0, 0.0}},
+        {false, true, true, false},
+        CamberSplineControlPointDialog::Kind::addedLoading);
+    QCOMPARE(dialog.kind(),
+             CamberSplineControlPointDialog::Kind::addedLoading);
+    QTableWidget* table = dialog.table();
+    QCOMPARE(table->horizontalHeaderItem(1)->text(),
+             QStringLiteral("\u0394Cp"));
+    QCOMPARE(table->item(0, 2)->text(), QStringLiteral("LE/TE"));
+    QCOMPARE(table->item(3, 2)->text(), QStringLiteral("LE/TE"));
+    QCOMPARE(table->item(1, 2)->text(), QStringLiteral("Slope break"));
+    QVERIFY(!(table->item(0, 0)->flags() & Qt::ItemIsEditable));
+    QVERIFY(!(table->item(3, 0)->flags() & Qt::ItemIsEditable));
+    QVERIFY(table->item(0, 1)->flags() & Qt::ItemIsEditable);
+    QVERIFY(table->item(3, 1)->flags() & Qt::ItemIsEditable);
+    QVERIFY(!(table->item(1, 0)->flags() & Qt::ItemIsEditable));
+
+    table->setCurrentCell(0, 0);
+    dialog.deleteButton()->click();
+    QCOMPARE(table->rowCount(), 4);
+    QVERIFY(dialog.errorLabel()->text().contains(
+        QStringLiteral("LE/TE")));
+    table->setCurrentCell(1, 0);
+    dialog.deleteButton()->click();
+    QCOMPARE(table->rowCount(), 4);
+  }
+
+  void loadingApplyUsesLoadingHandler() {
+    CamberSplineControlPointDialog dialog(
+        std::vector<AddedLoadingPoint>{
+            {0.0, 0.0}, {0.5, 0.8}, {1.0, 0.0}},
+        {false, false, false},
+        CamberSplineControlPointDialog::Kind::addedLoading);
+    std::vector<AddedLoadingPoint> received;
+    dialog.setLoadingApplyHandler(
+        [&received](const std::vector<AddedLoadingPoint>& points,
+                    QString&) {
+          received = points;
+          return true;
+        });
+    dialog.applyButton()->click();
+    QCOMPARE(dialog.result(), static_cast<int>(QDialog::Accepted));
+    QCOMPARE(received.size(), std::size_t{3});
+    QCOMPARE(received[1].x, 0.5);
+    QCOMPARE(received[1].deltaCp, 0.8);
+  }
+
+  void loadingRejectsMissingEndpointsAndCloseSpacing() {
+    CamberSplineControlPointDialog dialog(
+        std::vector<AddedLoadingPoint>{
+            {0.0, 0.0}, {0.5, 0.8}, {1.0, 0.0}},
+        {false, false, false},
+        CamberSplineControlPointDialog::Kind::addedLoading);
+    bool called = false;
+    dialog.setLoadingApplyHandler(
+        [&called](const std::vector<AddedLoadingPoint>&, QString&) {
+          called = true;
+          return true;
+        });
+    dialog.table()->item(1, 0)->setText(QStringLiteral("0"));
+    dialog.applyButton()->click();
+    QVERIFY(!called);
+    QVERIFY(dialog.errorLabel()->text().contains(
+        QStringLiteral("exactly one")));
+
+    dialog.table()->item(1, 0)->setText(QStringLiteral("0.000001"));
+    dialog.applyButton()->click();
+    QVERIFY(!called);
+    QVERIFY(dialog.errorLabel()->text().contains(
+        QStringLiteral("spacing")));
   }
 
   void unsortedRowsAreRejectedBeforeHandler() {

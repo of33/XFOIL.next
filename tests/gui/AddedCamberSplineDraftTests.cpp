@@ -100,6 +100,35 @@ class AddedCamberSplineDraftTests : public QObject {
     QVERIFY(!draft.slopeBreakLocked(1));
   }
 
+  void seedlessBaselineStartsWithoutUserNodes() {
+    AddedCamberSplineDraft draft;
+    std::string error;
+    std::vector<AddedCamberPoint> baseline;
+    for (int index = 0; index <= 20; ++index) {
+      const double x = static_cast<double>(index) / 20.0;
+      baseline.push_back(
+          AddedCamberPoint{x,
+                           std::sin(3.14159265358979323846 * x) * 0.02});
+    }
+    QVERIFY2(draft.beginSeedless(baseline, grid(), error), error.c_str());
+    QVERIFY(draft.seedless());
+    QVERIFY(draft.points().empty());
+    QCOMPARE(draft.applyPoints().size(), draft.evaluated().size());
+    QVERIFY(samePoints(draft.evaluated(),
+                       draft.evaluatedBaseline()));
+    QVERIFY(draft.addNode(0.5, 0.05, error));
+    QCOMPARE(draft.points().size(), std::size_t{1});
+    QVERIFY(!samePoints(draft.evaluated(),
+                        draft.evaluatedBaseline()));
+    QVERIFY(draft.moveNode(0, 0.4, 0.06, error));
+    QCOMPARE(draft.points()[0].x, 0.4);
+    QCOMPARE(draft.points()[0].y, 0.06);
+    QVERIFY(draft.removeNode(0, error));
+    QVERIFY(draft.points().empty());
+    QVERIFY(samePoints(draft.evaluated(),
+                       draft.evaluatedBaseline()));
+  }
+
   void beginOwnsAndKeepsProvidedBaseline() {
     AddedCamberSplineDraft draft;
     std::string error;

@@ -25,6 +25,7 @@
 // CDES-5 worker ownership, drafts, operations, busy behavior and plot
 // lifecycle.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
@@ -55,7 +56,6 @@
 #include <QWidget>
 #include <QtTest/QTest>
 
-#include "CamberDraftDialog.h"
 #include "qcustomplot.h"
 #include "xfoil/core/geometry/Naca.h"
 #include "xfoil/geometry/AirfoilGeometry.h"
@@ -65,7 +65,6 @@ namespace {
 
 using xfoil::Point2D;
 using xfoil::geometry::AirfoilGeometry;
-using xfoil::gui::CamberDraftDialog;
 using xfoil::gui::XFoilCamberDesignWidget;
 
 AirfoilGeometry makeNaca(int designation, bool sharpTrailingEdge = false) {
@@ -144,12 +143,6 @@ bool equalCoordinates(const AirfoilGeometry& first,
   return true;
 }
 
-CamberDraftDialog* openDialog(XFoilCamberDesignWidget& widget,
-                              const char* name) {
-  QDialog* dialog =
-      widget.findChild<QDialog*>(QString::fromLatin1(name));
-  return static_cast<CamberDraftDialog*>(dialog);
-}
 
 QStackedWidget* actionStack(QWidget& widget) {
   auto* stack = widget.findChild<QStackedWidget*>(
@@ -169,19 +162,41 @@ void setCell(QTableWidget* table, int row, int column,
 
 void stageLoading(XFoilCamberDesignWidget& widget) {
   button(widget, "addedLoadingEditButton")->click();
+  QCoreApplication::processEvents();
+  auto* stack = widget.findChild<QStackedWidget*>(
+      QStringLiteral("addedLoadingActionStack"));
+  QVERIFY(stack != nullptr);
+  QCOMPARE(stack->currentIndex(), 1);
+  button(widget, "addedLoadingControlPointsButton")->click();
   QTRY_VERIFY_WITH_TIMEOUT(
-      openDialog(widget, "loadingDraftDialog") != nullptr, 5000);
-  CamberDraftDialog* dialog =
-      openDialog(widget, "loadingDraftDialog");
+      widget.findChild<QDialog*>(
+          QStringLiteral("camberSplineControlPointDialog")) != nullptr,
+      5000);
+  auto* dialog = widget.findChild<QDialog*>(
+      QStringLiteral("camberSplineControlPointDialog"));
   QVERIFY(dialog != nullptr);
-  QTableWidget* table = dialog->table();
-  dialog->addButton()->click();
-  setCell(table, 2, 0, number(0.5));
-  setCell(table, 2, 1, number(0.8));
-  button(*dialog, "draftApplyButton")->click();
-  QTRY_VERIFY_WITH_TIMEOUT(!widget.isBusy(), 5000);
+  auto* table = dialog->findChild<QTableWidget*>(
+      QStringLiteral("camberSplineControlPointTable"));
+  QVERIFY(table != nullptr);
+  auto* add = dialog->findChild<QPushButton*>(
+      QStringLiteral("camberSplineControlPointAddButton"));
+  QVERIFY(add != nullptr);
+  add->click();
+  const int row = table->currentRow();
+  QVERIFY(row >= 0);
+  setCell(table, row, 0, number(0.5));
+  setCell(table, row, 1, number(0.8));
+  auto* ok = dialog->findChild<QPushButton*>(
+      QStringLiteral("camberSplineControlPointApplyButton"));
+  QVERIFY(ok != nullptr);
+  ok->click();
   QTRY_VERIFY_WITH_TIMEOUT(
-      openDialog(widget, "loadingDraftDialog") == nullptr, 5000);
+      widget.findChild<QDialog*>(
+          QStringLiteral("camberSplineControlPointDialog")) == nullptr,
+      5000);
+  button(widget, "addedLoadingApplyButton")->click();
+  QTRY_VERIFY_WITH_TIMEOUT(!widget.isBusy(), 5000);
+  QTRY_COMPARE(stack->currentIndex(), 0);
 }
 
 void clickNextMessageBox(QMessageBox::StandardButton choice,
@@ -372,12 +387,15 @@ class XFoilCamberDesignWidgetOpsTests : public QObject {
     QCOMPARE(stagingTabs->currentIndex(), 0);
 
     button(widget, "addedLoadingEditButton")->click();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        openDialog(widget, "loadingDraftDialog") != nullptr, 5000);
+    QCoreApplication::processEvents();
     QCOMPARE(stagingTabs->currentIndex(), 1);
-    openDialog(widget, "loadingDraftDialog")->reject();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        openDialog(widget, "loadingDraftDialog") == nullptr, 5000);
+    auto* loadingStack = widget.findChild<QStackedWidget*>(
+        QStringLiteral("addedLoadingActionStack"));
+    QVERIFY(loadingStack != nullptr);
+    QCOMPARE(loadingStack->currentIndex(), 1);
+    button(widget, "addedLoadingCancelButton")->click();
+    QCoreApplication::processEvents();
+    QCOMPARE(loadingStack->currentIndex(), 0);
     QVERIFY(!widget.isDirty());
 
     button(widget, "addedCamberEditButton")->click();
@@ -423,7 +441,7 @@ class XFoilCamberDesignWidgetOpsTests : public QObject {
     button(widget, "stagingScaleButton")->click();
     QTRY_VERIFY_WITH_TIMEOUT(!widget.isBusy(), 5000);
     QCOMPARE(widget.statusMessage(),
-             QStringLiteral("Added camber scaled"));
+             QStringLiteral("Added loading scaled"));
     QVERIFY(plotOf(widget, "addedLoadingPlot")->yAxis->range().upper >
             loadingUpperBefore + 0.1);
     QVERIFY(equalCoordinates(*widget.geometry(), stagedGeometry));
@@ -434,7 +452,7 @@ class XFoilCamberDesignWidgetOpsTests : public QObject {
     button(widget, "stagingClearButton")->click();
     QTRY_VERIFY_WITH_TIMEOUT(!widget.isBusy(), 5000);
     QCOMPARE(widget.statusMessage(),
-             QStringLiteral("Added camber cleared"));
+             QStringLiteral("Added loading cleared"));
     QCOMPARE(labelText(widget, "stagingValueLabel"),
              QStringLiteral("None"));
     QCOMPARE(graphOf(plotOf(widget, "addedLoadingPlot"),
@@ -450,7 +468,7 @@ class XFoilCamberDesignWidgetOpsTests : public QObject {
     button(widget, "stagingAddButton")->click();
     QTRY_VERIFY_WITH_TIMEOUT(!widget.isBusy(), 5000);
     QCOMPARE(widget.statusMessage(),
-             QStringLiteral("Added camber applied to working geometry"));
+             QStringLiteral("Staged addition applied to working geometry"));
     QCOMPARE(labelText(widget, "stagingValueLabel"),
              QStringLiteral("None"));
     QVERIFY(!equalCoordinates(*widget.geometry(), beforeAdd));

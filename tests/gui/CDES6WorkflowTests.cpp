@@ -42,6 +42,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QStackedWidget>
 #include <QSplitter>
 #include <QStatusBar>
 #include <QStringList>
@@ -55,6 +56,8 @@
 #include "xfoil/AnalysisData.h"
 #include "xfoil/CamberDesignConversion.h"
 #include "xfoil/gui/XFoilAnalysisWidget.h"
+#include "plots/CamberStagingPlotView.h"
+#include "qcustomplot.h"
 #include "xfoil/gui/XFoilCamberDesignWidget.h"
 #include "xfoil/gui/XFoilGeometryDesignWidget.h"
 #include "xfoil/geometry/AirfoilGeometry.h"
@@ -106,6 +109,48 @@ QPushButton* button(QWidget& widget, const char* name) {
       widget.findChild<QPushButton*>(QString::fromLatin1(name));
   Q_ASSERT(result != nullptr);
   return result;
+}
+
+QStackedWidget* loadingStack(QWidget& widget) {
+  auto* stack = widget.findChild<QStackedWidget*>(
+      QStringLiteral("addedLoadingActionStack"));
+  Q_ASSERT(stack != nullptr);
+  return stack;
+}
+
+xfoil::gui::CamberStagingPlotView* loadingView(QWidget& widget) {
+  auto* view = widget.findChild<QWidget*>(
+      QStringLiteral("addedLoadingView"));
+  Q_ASSERT(view != nullptr);
+  return static_cast<xfoil::gui::CamberStagingPlotView*>(view);
+}
+
+QCPGraph* loadingGraph(QWidget& widget, const char* name) {
+  auto* plot = widget.findChild<QCustomPlot*>(
+      QStringLiteral("addedLoadingPlot"));
+  Q_ASSERT(plot != nullptr);
+  auto* graph =
+      plot->findChild<QCPGraph*>(QString::fromLatin1(name));
+  Q_ASSERT(graph != nullptr);
+  return graph;
+}
+
+int loadingDraftPointCount(QWidget& widget) {
+  return loadingGraph(widget, "addedLoadingNodeGraph")->dataCount() +
+         loadingGraph(widget, "addedLoadingSlopeBreakGraph")->dataCount() +
+         loadingGraph(widget, "addedLoadingEndpointGraph")->dataCount();
+}
+
+void cancelLoadingDraft(XFoilCamberDesignWidget& widget) {
+  button(widget, "addedLoadingCancelButton")->click();
+  QCoreApplication::processEvents();
+  QTRY_COMPARE(loadingStack(widget)->currentIndex(), 0);
+}
+
+void finishLoadingDraft(XFoilCamberDesignWidget& widget) {
+  button(widget, "addedLoadingApplyButton")->click();
+  QTRY_VERIFY_WITH_TIMEOUT(!widget.isBusy(), 5000);
+  QTRY_COMPARE(loadingStack(widget)->currentIndex(), 0);
 }
 
 AirfoilGeometry ellipse(std::string name, std::size_t count) {
@@ -687,55 +732,26 @@ class CDES6WorkflowTests : public QObject {
     acceptCamberPicker(-1);
     QTest::mouseClick(create, Qt::LeftButton);
     QVERIFY(harness.confirmNames.isEmpty());
-    QTRY_VERIFY_WITH_TIMEOUT(
-        camber->findChild<QDialog*>(
-            QStringLiteral("loadingDraftDialog")) != nullptr,
-        5000);
-    auto* dialog = camber->findChild<QDialog*>(
-        QStringLiteral("loadingDraftDialog"));
-    QVERIFY(dialog != nullptr);
-    auto* table = dialog->findChild<QTableWidget*>(
-        QStringLiteral("loadingDraftTable"));
-    QVERIFY(table != nullptr);
-    QCOMPARE(table->rowCount(),
-             static_cast<int>(expected.value().points.size()));
-    QCOMPARE(QLocale().toDouble(table->item(0, 0)->text()),
-             expected.value().points.front().x);
-    QVERIFY(dialog->findChild<QLabel*>(
-                QStringLiteral("draftOriginLabel"))
-                ->text()
-                .contains(QStringLiteral("Analysis Cp")));
+    QTRY_COMPARE(loadingStack(*camber)->currentIndex(), 1);
+    QVERIFY(loadingView(*camber)->draftActive());
+    QCOMPARE(loadingDraftPointCount(*camber), 0);
+    QVERIFY(camber->statusMessage().contains(
+        QStringLiteral("Analysis Cp")));
     QVERIFY(!camber->hasStagedAddition());
     QVERIFY(!camber->isDirty());
 
-    dialog->reject();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        camber->findChild<QDialog*>(
-            QStringLiteral("loadingDraftDialog")) == nullptr,
-        5000);
+    cancelLoadingDraft(*camber);
+    QVERIFY(!loadingView(*camber)->draftActive());
     QVERIFY(!camber->hasStagedAddition());
     QVERIFY(!camber->isDirty());
 
     acceptCamberPicker(-1);
     QTest::mouseClick(create, Qt::LeftButton);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        camber->findChild<QDialog*>(
-            QStringLiteral("loadingDraftDialog")) != nullptr,
-        5000);
-    dialog = camber->findChild<QDialog*>(
-        QStringLiteral("loadingDraftDialog"));
-    QVERIFY(dialog != nullptr);
+    QTRY_COMPARE(loadingStack(*camber)->currentIndex(), 1);
+    QVERIFY(loadingView(*camber)->draftActive());
     const QString geometryBefore =
         nameOf(camber->output().geometry);
-    QTest::mouseClick(
-        dialog->findChild<QPushButton*>(
-            QStringLiteral("draftApplyButton")),
-        Qt::LeftButton);
-    waitCamberIdle(*camber);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        camber->findChild<QDialog*>(
-            QStringLiteral("loadingDraftDialog")) == nullptr,
-        5000);
+    finishLoadingDraft(*camber);
     QVERIFY(camber->hasStagedAddition());
     QVERIFY(camber->isDirty());
     QCOMPARE(nameOf(camber->output().geometry), geometryBefore);
@@ -776,25 +792,15 @@ class CDES6WorkflowTests : public QObject {
     QTest::mouseClick(create, Qt::LeftButton);
     QCOMPARE(harness.confirmNames,
              QStringList{QStringLiteral("cdesStagingReplaceDialog")});
-    QVERIFY(camber->findChild<QDialog*>(
-                QStringLiteral("loadingDraftDialog")) == nullptr);
+    QVERIFY(!loadingView(*camber)->draftActive());
     QCOMPARE(nameOf(camber->output().geometry), before);
 
     harness.answers = {true};
     acceptCamberPicker(-1);
     QTest::mouseClick(create, Qt::LeftButton);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        camber->findChild<QDialog*>(
-            QStringLiteral("loadingDraftDialog")) != nullptr,
-        5000);
-    auto* dialog = camber->findChild<QDialog*>(
-        QStringLiteral("loadingDraftDialog"));
-    QVERIFY(dialog != nullptr);
-    dialog->reject();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        camber->findChild<QDialog*>(
-            QStringLiteral("loadingDraftDialog")) == nullptr,
-        5000);
+    QTRY_COMPARE(loadingStack(*camber)->currentIndex(), 1);
+    QVERIFY(loadingView(*camber)->draftActive());
+    cancelLoadingDraft(*camber);
     QCOMPARE(camber->findChild<QLabel*>(
                  QStringLiteral("stagingValueLabel"))
                  ->text(),
@@ -829,8 +835,7 @@ class CDES6WorkflowTests : public QObject {
     QTest::mouseClick(create, Qt::LeftButton);
     QCOMPARE(harness.confirmNames,
              QStringList{QStringLiteral("cdesNonconvergedDialog")});
-    QVERIFY(camber->findChild<QDialog*>(
-                QStringLiteral("loadingDraftDialog")) == nullptr);
+    QVERIFY(!loadingView(*camber)->draftActive());
     QCOMPARE(window.statusBar()->currentMessage(),
              QStringLiteral("Transfer cancelled"));
 
@@ -841,8 +846,7 @@ class CDES6WorkflowTests : public QObject {
     QCOMPARE(harness.confirmNames,
              QStringList({QStringLiteral("cdesNonconvergedDialog"),
                           QStringLiteral("cdesGeometryMismatchDialog")}));
-    QVERIFY(camber->findChild<QDialog*>(
-                QStringLiteral("loadingDraftDialog")) == nullptr);
+    QVERIFY(!loadingView(*camber)->draftActive());
 
     harness.confirmNames.clear();
     harness.answers = {true, true, false};
@@ -852,24 +856,16 @@ class CDES6WorkflowTests : public QObject {
              QStringList({QStringLiteral("cdesNonconvergedDialog"),
                           QStringLiteral("cdesGeometryMismatchDialog"),
                           QStringLiteral("cdesStagingReplaceDialog")}));
-    QVERIFY(camber->findChild<QDialog*>(
-                QStringLiteral("loadingDraftDialog")) == nullptr);
+    QVERIFY(!loadingView(*camber)->draftActive());
 
     harness.confirmNames.clear();
     harness.answers = {true, true, true};
     acceptCamberPicker(-1);
     QTest::mouseClick(create, Qt::LeftButton);
     QCOMPARE(harness.confirmNames.size(), 3);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        camber->findChild<QDialog*>(
-            QStringLiteral("loadingDraftDialog")) != nullptr,
-        5000);
-    camber->findChild<QDialog*>(
-        QStringLiteral("loadingDraftDialog"))->reject();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        camber->findChild<QDialog*>(
-            QStringLiteral("loadingDraftDialog")) == nullptr,
-        5000);
+    QTRY_COMPARE(loadingStack(*camber)->currentIndex(), 1);
+    QVERIFY(loadingView(*camber)->draftActive());
+    cancelLoadingDraft(*camber);
     QVERIFY(window.close());
   }
 
@@ -946,8 +942,7 @@ class CDES6WorkflowTests : public QObject {
     QCoreApplication::processEvents();
     auto* create = button(*camber, "createLoadingFromAnalysisButton");
     QVERIFY(!create->isEnabled());
-    QVERIFY(camber->findChild<QDialog*>(
-                QStringLiteral("loadingDraftDialog")) == nullptr);
+    QVERIFY(!loadingView(*camber)->draftActive());
 
     QVERIFY(analysis->setNaca("2412").isOk());
     tabsOf(window)->setCurrentWidget(analysis);

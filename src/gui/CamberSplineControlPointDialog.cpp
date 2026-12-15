@@ -22,8 +22,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // File: src/gui/CamberSplineControlPointDialog.cpp
-// Numeric table alternative for the graphical Added-Camber draft. The dialog
-// owns only this transient table copy; the draft model validates on OK.
+// Numeric table alternative for the graphical Added-Camber and Added-Loading
+// drafts. The dialog owns only this transient table copy; the draft model
+// validates on OK.
 
 #include "CamberSplineControlPointDialog.h"
 
@@ -50,6 +51,7 @@ namespace xfoil::gui {
 namespace {
 
 constexpr int kLockedRole = Qt::UserRole + 1;
+constexpr int kEndpointRole = Qt::UserRole + 2;
 constexpr int kXColumn = 0;
 constexpr int kYColumn = 1;
 constexpr int kTypeColumn = 2;
@@ -81,14 +83,53 @@ bool rowLocked(const QTableWidgetItem* xItem) {
   return xItem != nullptr && xItem->data(kLockedRole).toBool();
 }
 
+bool rowEndpoint(const QTableWidgetItem* xItem) {
+  return xItem != nullptr && xItem->data(kEndpointRole).toBool();
+}
+
+bool isEndpointX(double x) {
+  return x == 0.0 || x == 1.0;
+}
+
 }  // namespace
 
 CamberSplineControlPointDialog::CamberSplineControlPointDialog(
     const std::vector<AddedCamberPoint>& points,
-    const std::vector<bool>& lockedX, QWidget* parent)
-    : QDialog(parent) {
+    const std::vector<bool>& lockedX, QWidget* parent, bool seedless)
+    : QDialog(parent), kind_(Kind::addedCamber), seedless_(seedless) {
+  std::vector<Row> rows;
+  rows.reserve(points.size());
+  for (std::size_t index = 0; index < points.size(); ++index) {
+    rows.push_back(Row{points[index].x, points[index].y,
+                       index < lockedX.size() && lockedX[index], false});
+  }
+  buildUi(rows);
+}
+
+CamberSplineControlPointDialog::CamberSplineControlPointDialog(
+    const std::vector<AddedLoadingPoint>& points,
+    const std::vector<bool>& lockedX, Kind kind, QWidget* parent,
+    bool seedless)
+    : QDialog(parent), kind_(kind), seedless_(seedless) {
+  std::vector<Row> rows;
+  rows.reserve(points.size());
+  for (std::size_t index = 0; index < points.size(); ++index) {
+    const double x = points[index].x;
+    rows.push_back(Row{x, points[index].deltaCp,
+                       index < lockedX.size() && lockedX[index],
+                       isEndpointX(x)});
+  }
+  buildUi(rows);
+}
+
+CamberSplineControlPointDialog::~CamberSplineControlPointDialog() = default;
+
+void CamberSplineControlPointDialog::buildUi(
+    const std::vector<Row>& rows) {
+  const bool loading = kind_ == Kind::addedLoading;
   setObjectName(QStringLiteral("camberSplineControlPointDialog"));
-  setWindowTitle(QStringLiteral("Added Camber Control Points"));
+  setWindowTitle(loading ? QStringLiteral("Added Loading Control Points")
+                         : QStringLiteral("Added Camber Control Points"));
   setModal(true);
   setMinimumSize(520, 360);
 
@@ -97,9 +138,21 @@ CamberSplineControlPointDialog::CamberSplineControlPointDialog(
   layout->setSpacing(6);
 
   auto* hint = new QLabel(
-      QStringLiteral(
-          "Absolute Added Camber points. Slope-break x/c values are locked; "
-          "normal rows must keep the minimum x/c spacing."),
+      seedless_
+          ? QStringLiteral(
+                "User control points. The distribution stays unchanged until "
+                "you add rows; rows must lie strictly inside x/c = 0..1 and "
+                "keep the minimum x/c spacing.")
+          : (loading
+                 ? QStringLiteral(
+                       "Absolute Added Loading points. LE/TE and slope-break "
+                       "x/c values are locked; exactly one x/c = 0 and one "
+                       "x/c = 1 are required. Normal rows must keep the "
+                       "minimum x/c spacing.")
+                 : QStringLiteral(
+                       "Absolute Added Camber points. Slope-break x/c values "
+                       "are locked; normal rows must keep the minimum x/c "
+                       "spacing.")),
       this);
   hint->setWordWrap(true);
   hint->setStyleSheet(QStringLiteral("color: #4b4b4b;"));
@@ -108,7 +161,9 @@ CamberSplineControlPointDialog::CamberSplineControlPointDialog(
   table_ = new QTableWidget(0, 3, this);
   table_->setObjectName(QStringLiteral("camberSplineControlPointTable"));
   table_->setHorizontalHeaderLabels(
-      {QStringLiteral("x/c"), QStringLiteral("Added camber y/c"),
+      {QStringLiteral("x/c"),
+       loading ? QStringLiteral("\u0394Cp")
+               : QStringLiteral("Added camber y/c"),
        QStringLiteral("Type")});
   table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
   table_->verticalHeader()->setVisible(false);
@@ -163,23 +218,29 @@ CamberSplineControlPointDialog::CamberSplineControlPointDialog(
   QObject::connect(cancelButton_, &QPushButton::clicked, this,
                    [this]() { reject(); });
 
-  fillTable(points, lockedX);
+  fillRows(rows);
 }
-
-CamberSplineControlPointDialog::~CamberSplineControlPointDialog() = default;
 
 void CamberSplineControlPointDialog::setApplyHandler(ApplyHandler handler) {
   applyHandler_ = std::move(handler);
 }
 
+void CamberSplineControlPointDialog::setLoadingApplyHandler(
+    LoadingApplyHandler handler) {
+  loadingApplyHandler_ = std::move(handler);
+}
+
 void CamberSplineControlPointDialog::setRow(int row, double x, double y,
-                                            bool locked) {
+                                            bool locked, bool endpoint) {
   auto* xItem = new QTableWidgetItem(numberText(x));
   auto* yItem = new QTableWidgetItem(numberText(y));
   auto* typeItem = new QTableWidgetItem(
-      locked ? QStringLiteral("Slope break") : QStringLiteral("User"));
+      endpoint ? QStringLiteral("LE/TE")
+               : (locked ? QStringLiteral("Slope break")
+                         : QStringLiteral("User")));
   xItem->setData(kLockedRole, locked);
-  if (locked) {
+  xItem->setData(kEndpointRole, endpoint);
+  if (locked || endpoint) {
     xItem->setFlags(Qt::ItemIsEnabled);
   }
   typeItem->setFlags(Qt::ItemIsEnabled);
@@ -188,21 +249,23 @@ void CamberSplineControlPointDialog::setRow(int row, double x, double y,
   table_->setItem(row, kTypeColumn, typeItem);
 }
 
-void CamberSplineControlPointDialog::fillTable(
-    const std::vector<AddedCamberPoint>& points,
-    const std::vector<bool>& lockedX) {
-  table_->setRowCount(static_cast<int>(points.size()));
+void CamberSplineControlPointDialog::fillRows(
+    const std::vector<Row>& rows) {
+  table_->setRowCount(static_cast<int>(rows.size()));
   for (int row = 0; row < table_->rowCount(); ++row) {
-    const std::size_t index = static_cast<std::size_t>(row);
-    const bool locked = index < lockedX.size() && lockedX[index];
-    setRow(row, points[index].x, points[index].y, locked);
+    const Row& values = rows[static_cast<std::size_t>(row)];
+    setRow(row, values.x, values.y, values.locked, values.endpoint);
   }
 }
 
 void CamberSplineControlPointDialog::addRow() {
   errorLabel_->clear();
   std::vector<double> xs;
-  xs.reserve(static_cast<std::size_t>(table_->rowCount()));
+  xs.reserve(static_cast<std::size_t>(table_->rowCount()) + 2);
+  if (seedless_) {
+    xs.push_back(0.0);
+    xs.push_back(1.0);
+  }
   for (int row = 0; row < table_->rowCount(); ++row) {
     double x = 0.0;
     if (!parseNumber(table_->item(row, kXColumn)->text(), x)) {
@@ -243,7 +306,7 @@ void CamberSplineControlPointDialog::addRow() {
     }
   }
   table_->insertRow(insertAt);
-  setRow(insertAt, candidate, 0.0, false);
+  setRow(insertAt, candidate, 0.0, false, false);
   table_->selectRow(insertAt);
   table_->setCurrentCell(insertAt, kXColumn);
 }
@@ -255,12 +318,17 @@ void CamberSplineControlPointDialog::deleteSelected() {
     errorLabel_->setText(QStringLiteral("Select a row to delete."));
     return;
   }
+  if (rowEndpoint(table_->item(row, kXColumn))) {
+    errorLabel_->setText(
+        QStringLiteral("LE/TE control points cannot be deleted."));
+    return;
+  }
   if (rowLocked(table_->item(row, kXColumn))) {
     errorLabel_->setText(
         QStringLiteral("Slope-break control points cannot be deleted."));
     return;
   }
-  if (table_->rowCount() <= 2) {
+  if (!seedless_ && table_->rowCount() <= 2) {
     errorLabel_->setText(
         QStringLiteral("At least two control points must remain."));
     return;
@@ -270,10 +338,6 @@ void CamberSplineControlPointDialog::deleteSelected() {
 
 void CamberSplineControlPointDialog::sortRows() {
   errorLabel_->clear();
-  struct Row {
-    AddedCamberPoint point;
-    bool locked{false};
-  };
   std::vector<Row> rows;
   rows.reserve(static_cast<std::size_t>(table_->rowCount()));
   for (int row = 0; row < table_->rowCount(); ++row) {
@@ -285,35 +349,27 @@ void CamberSplineControlPointDialog::sortRows() {
           QStringLiteral("Enter a finite number in every cell."));
       return;
     }
-    rows.push_back(
-        Row{AddedCamberPoint{x, y}, rowLocked(table_->item(row, kXColumn))});
+    rows.push_back(Row{x, y, rowLocked(table_->item(row, kXColumn)),
+                       rowEndpoint(table_->item(row, kXColumn))});
   }
   std::stable_sort(rows.begin(), rows.end(),
                    [](const Row& first, const Row& second) {
-                     return first.point.x < second.point.x;
+                     return first.x < second.x;
                    });
-  std::vector<AddedCamberPoint> points;
-  std::vector<bool> locked;
-  points.reserve(rows.size());
-  locked.reserve(rows.size());
-  for (const Row& row : rows) {
-    points.push_back(row.point);
-    locked.push_back(row.locked);
-  }
-  fillTable(points, locked);
+  fillRows(rows);
 }
 
-bool CamberSplineControlPointDialog::collect(
-    std::vector<AddedCamberPoint>& points, QString& error) const {
-  const int rows = table_->rowCount();
-  if (rows < 2) {
+bool CamberSplineControlPointDialog::collectRows(
+    std::vector<Row>& rows, QString& error) const {
+  const int count = table_->rowCount();
+  if (!seedless_ && count < 2) {
     error = QStringLiteral("At least two control points are required.");
     return false;
   }
-  points.clear();
-  points.reserve(static_cast<std::size_t>(rows));
+  rows.clear();
+  rows.reserve(static_cast<std::size_t>(count));
   double previous = -1.0;
-  for (int row = 0; row < rows; ++row) {
+  for (int row = 0; row < count; ++row) {
     double x = 0.0;
     double y = 0.0;
     if (!parseNumber(table_->item(row, kXColumn)->text(), x) ||
@@ -330,24 +386,102 @@ bool CamberSplineControlPointDialog::collect(
       return false;
     }
     previous = x;
-    points.push_back(AddedCamberPoint{x, y});
+    rows.push_back(Row{x, y, rowLocked(table_->item(row, kXColumn)),
+                       rowEndpoint(table_->item(row, kXColumn))});
+  }
+  if (seedless_) {
+    for (const Row& row : rows) {
+      if (!(row.x > 0.0 && row.x < 1.0)) {
+        error = QStringLiteral(
+            "Draft control-point x/c must lie strictly inside (0,1).");
+        return false;
+      }
+      if (row.x < camberSplineDraftMinimumSpacing ||
+          1.0 - row.x < camberSplineDraftMinimumSpacing) {
+        error = QStringLiteral(
+            "Draft control-point x/c is too close to an endpoint.");
+        return false;
+      }
+    }
+    return true;
+  }
+
+  if (kind_ == Kind::addedCamber) {
+    return true;
+  }
+
+  std::size_t leadingEdgeCount = 0;
+  std::size_t trailingEdgeCount = 0;
+  double previousGroupX = rows.front().x;
+  for (std::size_t index = 0; index < rows.size();) {
+    std::size_t end = index + 1;
+    while (end < rows.size() && rows[end].x == rows[index].x) {
+      ++end;
+    }
+    const std::size_t groupCount = end - index;
+    const double x = rows[index].x;
+    if (x == 0.0) {
+      leadingEdgeCount += groupCount;
+    } else if (x == 1.0) {
+      trailingEdgeCount += groupCount;
+    } else if (groupCount > 2) {
+      error = QStringLiteral(
+          "At most two identical inner x/c values are allowed.");
+      return false;
+    }
+    if (index > 0 && x > previousGroupX &&
+        belowMinimumSpacing(x - previousGroupX)) {
+      error = QStringLiteral(
+          "Control-point x/c spacing is below the draft minimum.");
+      return false;
+    }
+    previousGroupX = x;
+    index = end;
+  }
+  if (leadingEdgeCount != 1 || trailingEdgeCount != 1) {
+    error = QStringLiteral(
+        "Added Loading requires exactly one x/c = 0 and one x/c = 1.");
+    return false;
   }
   return true;
 }
 
 void CamberSplineControlPointDialog::requestApply() {
   errorLabel_->clear();
-  std::vector<AddedCamberPoint> points;
+  std::vector<Row> rows;
   QString error;
-  if (!collect(points, error)) {
+  if (!collectRows(rows, error)) {
     errorLabel_->setText(error);
     return;
   }
-  if (!applyHandler_) {
+  if (kind_ == Kind::addedCamber) {
+    if (!applyHandler_) {
+      errorLabel_->setText(QStringLiteral("The draft editor is unavailable."));
+      return;
+    }
+    std::vector<AddedCamberPoint> points;
+    points.reserve(rows.size());
+    for (const Row& row : rows) {
+      points.push_back(AddedCamberPoint{row.x, row.y});
+    }
+    if (!applyHandler_(points, error)) {
+      errorLabel_->setText(error);
+      return;
+    }
+    accept();
+    return;
+  }
+
+  if (!loadingApplyHandler_) {
     errorLabel_->setText(QStringLiteral("The draft editor is unavailable."));
     return;
   }
-  if (!applyHandler_(points, error)) {
+  std::vector<AddedLoadingPoint> points;
+  points.reserve(rows.size());
+  for (const Row& row : rows) {
+    points.push_back(AddedLoadingPoint{row.x, row.y});
+  }
+  if (!loadingApplyHandler_(points, error)) {
     errorLabel_->setText(error);
     return;
   }

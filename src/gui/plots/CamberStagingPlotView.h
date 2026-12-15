@@ -34,6 +34,7 @@
 #include <vector>
 
 #include <QPoint>
+#include <QString>
 #include <QWidget>
 
 #include "xfoil/CamberDesignWorkspace.h"
@@ -118,6 +119,25 @@ class CamberStagingPlotView : public QWidget {
                 const std::vector<AddedCamberPoint>& controlPoints,
                 const std::vector<bool>& lockedX,
                 std::optional<std::size_t> active, bool fit);
+  void setLoadingDraft(
+      const std::vector<AddedLoadingPoint>& baseline,
+      const std::vector<AddedLoadingPoint>& editedCurve,
+      const std::vector<AddedLoadingPoint>& controlPoints,
+      const std::vector<bool>& lockedX,
+      const std::vector<bool>& endpoint,
+      std::optional<std::size_t> active,
+      const AddedLoadingSummary& summary, bool fit);
+  void setLoadingAppliedComparison(
+      const std::vector<AddedLoadingPoint>& appliedCurve,
+      const std::vector<AddedLoadingPoint>& previousBaseline,
+      const std::vector<AddedLoadingPoint>& controlPoints,
+      const AddedLoadingSummary& summary, bool fit);
+  void setDerivedCamberDraft(const std::vector<AddedCamberPoint>& baseline,
+                             const std::vector<AddedCamberPoint>& edited,
+                             const QString& notice, bool fit);
+  void clearDerivedCamberDraft();
+  void clearLoadingDraft();
+  void setLoadingDraftSummary(const AddedLoadingSummary& summary);
   void setAppliedComparison(
       const std::vector<AddedCamberPoint>& applied,
       const std::vector<AddedCamberPoint>& previousBaseline,
@@ -158,6 +178,7 @@ class CamberStagingPlotView : public QWidget {
   void setupDraftGraphs();
   void updateEmptyHint();
   void updateSummary(const CamberStagingReport& report);
+  void showSummary(const std::optional<AddedLoadingSummary>& summary);
   void applySampleMarkers();
   void applyDraftGraphs();
   void updateDraftLegend();
@@ -183,6 +204,7 @@ class CamberStagingPlotView : public QWidget {
   QCPGraph* lockedNodeGraph_{};
   QCPGraph* activeNodeGraph_{};
   QCPGraph* appliedNodeGraph_{};
+  QCPGraph* endpointNodeGraph_{};
   QCPGraph* comparisonGraph_{};
   InteractivePlotController* interaction_{};
   XRangeCallback xRangeChanged_;
@@ -198,7 +220,9 @@ class CamberStagingPlotView : public QWidget {
   std::vector<AddedCamberPoint> draftEdited_;
   std::vector<AddedCamberPoint> draftControl_;
   std::vector<bool> draftLocked_;
+  std::vector<bool> draftEndpoint_;
   std::optional<std::size_t> activeNode_;
+  QString draftNotice_;
   bool hasData_{false};
   bool hasSummary_{false};
   bool sampleMarkersEnabled_{false};

@@ -516,6 +516,7 @@ xfoil::evaluateAddedCamberSplineDraft(
 
 struct xfoil::AddedLoadingDraftEvaluation {
   std::vector<xfoil::AddedLoadingPoint> loading;
+  std::vector<xfoil::AddedLoadingPoint> loadingCurve;
   std::vector<xfoil::AddedCamberPoint> addedCamber;
   xfoil::AddedLoadingSummary summary;
 };
@@ -542,8 +543,12 @@ file I/O and perform no workspace mutation.
 `camberSplineDraftMinimumSpacing` is a semantically own interactive-node
 conditioning constant; it is not the inverse-Cp spacing, a grid-comparison
 tolerance or a pixel radius. CDES-SPL-2 uses these evaluators and the worker
-snapshot grid for the graphical absolute Added-Camber editor. Graphical
-Added-Loading node editing remains for a later slice.
+snapshot grid for the graphical absolute Added-Camber editor. `loading` is the
+canonical control-point definition, `loadingCurve` samples the canonical
+Loading spline on the same grid, and `addedCamber` is derived from that sampled
+Loading. CDES-SPL-3 uses the same values for graphical Added-Loading editing,
+so the displayed Loading curve is the spline rather than straight control-point
+segments.
 
 ### TFAC, TSET and HIGH
 
@@ -2594,25 +2599,27 @@ expose the existing workspace API:
 - Added Camber: `SETC`, the graphical absolute Added-Camber spline editor
   (`Edit Added Camber`), its numeric `Control points…` editor for `INPC`, and
   the read-only `Show Added Camber Values…` viewer;
-- Added Loading: the modal local Added-Loading draft for `INPP` with the
-  explicit `Delta Cp = Cp lower - Cp upper` sign convention, the read-only
+- Added Loading: the graphical absolute Added-Loading editor (`Edit Loading`)
+  for `INPP` with the explicit `Delta Cp = Cp lower - Cp upper` sign
+  convention, its numeric `Control points…` editor, the read-only
   `Show Loading Values…` viewer, and `Create from Analysis Cp…`;
 - Geometry: `TFAC`, `TSET` and `HIGH`;
 - Apply Added Camber: `Scale Added Camber`, `Clear Added Camber` and
   `Apply to Working Geometry` for `SCAL`, `CLR` and `ADD`.
 
-Draft dialogs edit only an owning local point list. Editing does not touch the
-workspace, plots or dirty state; `Cancel` discards the local list and `Apply`
-starts exactly one worker job. Invalid cells, missing loading endpoints,
-duplicate endpoint rules, interior duplicate limits and the 4808-point capacity
-disable Apply. Added Loading is an explicit manual `ΔCp` definition and does
-not require an Analysis run; endpoint-only values are valid but produce zero
-added loading, so an interior row is needed to see a distribution. Positive
-`ΔCp = Cp lower - Cp upper` is positive loading. The added camber is
-reconstructed with the canonical thin-airfoil Cauchy integral and integrated
-from the leading edge, so a loading input concentrated near the leading edge
-mainly raises the camber downstream; it is not a local camber edit. Numeric
-text uses `QLocale` parsing with a C-locale fallback.
+The graphical and numeric staging editors edit only an owning local point list.
+Editing does not touch the workspace, plots or dirty state; `Cancel` discards
+the local list and `Finish editing` starts exactly one worker job. Invalid
+cells, missing Loading endpoints, duplicate endpoint rules, interior duplicate
+limits and the 4808-point capacity disable the finish action. Added Loading is
+an explicit manual `ΔCp` definition and does not require an Analysis run;
+endpoint-only values are valid but produce zero added loading, so an interior
+node is needed to see a distribution. Positive `ΔCp = Cp lower - Cp upper` is
+positive loading. The added camber is reconstructed with the canonical
+thin-airfoil Cauchy integral and integrated from the leading edge, so a loading
+input concentrated near the leading edge mainly raises the camber downstream;
+it is not a local camber edit. Numeric text uses `QLocale` parsing with a
+C-locale fallback.
 A failed workspace operation leaves the last successful snapshot visible and
 keeps the draft available. `TSET` starts with the reject policy; a
 `camberDesign.confirmationRequired` result opens a modal Yes/No confirmation,
@@ -2665,9 +2672,9 @@ emits `createLoadingFromAnalysisRequested()`; the widget holds no Analysis
 pointer. The host selects the owning Analysis point and geometry, warns for an
 unconverged point, different geometry, and replacement of existing staging,
 then calls the public `addedLoadingFromSurfaceDistribution()` conversion and
-passes the owning draft to `openAddedLoadingDraft()`. The existing
-Added-Loading editor remains the only editor. Opening the draft does not
-change the workspace; Cancel preserves old staging; Apply uses the normal
+passes the owning draft to `openAddedLoadingDraft()`, which starts the
+graphical Added-Loading draft directly. Opening the draft does not change the
+workspace; Cancel preserves old staging; `Finish editing` uses the normal
 `setAddedLoadingFromPoints()` worker path. No automatic geometry adoption,
 loading apply, ADD, analysis start or file I/O is performed. CDES-6 adds no
 MDES/QDES, cursor operation, preview, undo/redo or packaging.
@@ -2681,31 +2688,54 @@ The Analysis operating-point chooser is now one internal shared component used
 by both Inverse Design and the Camber `Create from Analysis Cp…` action; the
 Camber workflow keeps its own last-selection memory and its existing
 nonconvergence, geometry-mismatch and staging-replacement confirmations, and it
-does not add a viscous-Cp warning. The Added-Loading modal editor remains functional; the
-Added-Camber path is replaced by the graphical editor in CDES-SPL-2. The worker
+does not add a viscous-Cp warning. The old Added-Loading modal table editor is
+replaced by the graphical editor in CDES-SPL-3; the numeric
+`Control points…` dialog remains a local sub-editor of that draft. The worker
 snapshot carries the owning `CamberEvaluationGrid`, and the public pure
 `evaluateAddedCamberSplineDraft()` / `evaluateAddedLoadingSplineDraft()`
 functions use the same canonical kernels and grid for later live previews.
-CDES-SPL-1 adds no graphical node editing, no Apply/Cancel graphical draft UI,
+CDES-SPL-1 adds no graphical node editing, no finish/cancel graphical draft UI,
 no automatic ADD or analysis start and no new file I/O.
 
 CDES-SPL-2 adds the graphical absolute Added-Camber editor. `Edit Added Camber`
 starts from explicit `(0,0)`/`(1,0)` points for `None`, the canonical Added
 Camber definition for `addedCamber`, or the generated line for `addedLoading`
 after a No/Yes confirmation that editing replaces the Loading definition only
-when applied. The editor shows a dashed baseline, solid live curve, normal
-nodes and preserve-only slope-break pairs. Ctrl+left-click inserts on the curve,
+when applied. A dense generated baseline (for example after `Use current
+camberline`) opens in seedless mode: the distribution is shown without user
+control points, and the user defines nodes on the curve. The editor shows a
+dashed baseline, solid live curve, normal nodes and preserve-only slope-break
+pairs. Ctrl+left-click inserts on the curve,
 Alt+left-click removes a normal node, and left-drag moves nodes. Existing exact
 inner duplicate x/c pairs keep their x fixed; only y is editable, and they
 cannot be deleted individually. Normal distinct x nodes use
 `camberSplineDraftMinimumSpacing`. Every change is evaluated through
 `evaluateAddedCamberSplineDraft()` on the worker snapshot grid, so the live curve
 matches Apply. `Control points…` edits the same absolute draft numerically;
-`Apply` uses `setAddedCamberFromPoints()` and never calls ADD, and `Cancel`
-discards the local draft. The read-only viewer shows the draft control points
-with `Draft values — not yet applied` until Apply. Added Loading keeps its
-existing modal editor; no graphical Added-Loading editing, automatic ADD,
-analysis start or file I/O is added.
+`Finish editing` uses `setAddedCamberFromPoints()` and never calls ADD, and
+`Cancel` discards the local draft. The read-only viewer shows the draft control
+points with `Draft values — not yet applied` until the edit is finished.
+
+CDES-SPL-3 adds the corresponding graphical absolute Added-Loading editor.
+`Edit Loading` starts from the current canonical Loading definition, a neutral
+`(0,0)`/`(1,0)` distribution, or a neutral distribution after the explicit
+Added-Camber-to-Loading confirmation. The x/c = 0 and x/c = 1 endpoints are
+always present and x-fixed while their ΔCp values remain editable; inner nodes
+use Ctrl+left-click, Alt+left-click and left-drag, and preserve-only inner
+duplicate x/c pairs keep their x fixed and can only move vertically. Every
+change is evaluated through `evaluateAddedLoadingSplineDraft()` on the worker
+snapshot grid, producing the live Loading curve, the derived Added Camber line
+and the canonical ΔCL/ΔCM summary. The numeric `Control points…` editor edits
+the same absolute draft, the Added Camber tab shows the live derived curve
+read-only, and `Show Loading Values…` / `Show Added Camber Values…` remain
+strictly read-only. `Create from Analysis Cp…` starts this graphical draft
+directly. A dense Analysis-Cp conversion keeps its dense Loading baseline for
+comparison and opens in seedless mode: no user control points are invented, and
+the user defines nodes on the displayed curve. The same seedless behavior is
+used for a dense Current-Camberline baseline. `Use current camberline` returns
+to the Added Camber tab after the worker finishes. `Finish editing` uses
+`setAddedLoadingFromPoints()` and never calls ADD; `Cancel` discards only the
+local draft. No automatic analysis start or file I/O is added.
 
 GDES-6 adds explicit host transfer between Analysis and Geometry Design. The
 host takes an owning `output()` snapshot, rejects a transfer while Analysis is

@@ -46,9 +46,21 @@ class AddedCamberSplineDraft {
   [[nodiscard]] bool begin(std::vector<AddedCamberPoint> baseline,
                            CamberEvaluationGrid grid,
                            std::string& error);
+  [[nodiscard]] bool beginSeedless(
+      std::vector<AddedCamberPoint> baseline,
+      CamberEvaluationGrid grid, std::string& error);
   [[nodiscard]] bool beginNeutral(CamberEvaluationGrid grid,
                                   std::string& error);
   void clear();
+
+  [[nodiscard]]
+  bool seedless() const noexcept {
+    return seedless_;
+  }
+  [[nodiscard]]
+  const std::vector<AddedCamberPoint>& applyPoints() const noexcept {
+    return seedless_ ? evaluated_ : points_;
+  }
 
   [[nodiscard]]
   bool active() const noexcept {
@@ -112,17 +124,23 @@ class AddedCamberSplineDraft {
  private:
   [[nodiscard]] bool evaluateBaseline(std::string& error);
   [[nodiscard]] bool evaluateEdited(std::string& error);
+  [[nodiscard]] bool evaluateSeedlessEdited(std::string& error);
   [[nodiscard]] bool validateBaseline(
       const std::vector<AddedCamberPoint>& points,
       std::string& error) const;
   [[nodiscard]] bool validateEdited(
       const std::vector<AddedCamberPoint>& points,
       std::string& error) const;
+  [[nodiscard]] bool validateSeedlessPoints(
+      const std::vector<AddedCamberPoint>& points,
+      std::string& error) const;
+  [[nodiscard]] double baselineYAt(double x) const noexcept;
   void rebuildLockedX();
   [[nodiscard]] bool isPreservedPairX(double x) const noexcept;
   [[nodiscard]] std::vector<double> preservedPairXValues() const;
 
   bool active_{false};
+  bool seedless_{false};
   std::vector<AddedCamberPoint> baseline_;
   std::vector<AddedCamberPoint> points_;
   std::vector<AddedCamberPoint> evaluated_;

@@ -54,6 +54,7 @@ inline constexpr double camberSplineDraftMinimumSpacing = 1.0e-5;
 // Delta CL / Delta CM integral of the sampled loading.
 struct AddedLoadingDraftEvaluation {
   std::vector<AddedLoadingPoint> loading;
+  std::vector<AddedLoadingPoint> loadingCurve;
   std::vector<AddedCamberPoint> addedCamber;
   AddedLoadingSummary summary;
 };

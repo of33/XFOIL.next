@@ -258,6 +258,11 @@ TEST(unit, LoadingSplineDraftEvaluatesEndpointsAndSummary) {
     return;
   }
   CHECK_EQ(result.value().loading.size(), std::size_t{5});
+  CHECK_EQ(result.value().loadingCurve.size(), std::size_t{9});
+  CHECK_NEAR(result.value().loadingCurve.front().x, 0.0, 1.0e-12,
+             1.0e-12);
+  CHECK_NEAR(result.value().loadingCurve.back().x, 1.0, 1.0e-12,
+             1.0e-12);
   CHECK_NEAR(result.value().loading.front().x, 0.0, 1.0e-12, 1.0e-12);
   CHECK_NEAR(result.value().loading.back().x, 1.0, 1.0e-12, 1.0e-12);
   CHECK_NEAR(result.value().loading.back().deltaCp, 0.1, 1.0e-12, 1.0e-12);

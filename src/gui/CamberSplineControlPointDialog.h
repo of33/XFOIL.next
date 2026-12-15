@@ -22,8 +22,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // File: src/gui/CamberSplineControlPointDialog.h
-// Local modal numeric editor for the graphical Added-Camber draft. It owns a
-// transient table copy and only commits through the supplied Apply handler.
+// Local modal numeric editor for the graphical Added-Camber and Added-Loading
+// drafts. It owns a transient table copy and only commits through the
+// supplied Apply handler.
 
 #pragma once
 
@@ -44,12 +45,21 @@ namespace xfoil::gui {
 
 class CamberSplineControlPointDialog : public QDialog {
  public:
+  enum class Kind { addedCamber, addedLoading };
+
   using ApplyHandler = std::function<bool(
       const std::vector<AddedCamberPoint>& points, QString& error)>;
+  using LoadingApplyHandler = std::function<bool(
+      const std::vector<AddedLoadingPoint>& points, QString& error)>;
 
   explicit CamberSplineControlPointDialog(
       const std::vector<AddedCamberPoint>& points,
-      const std::vector<bool>& lockedX, QWidget* parent = nullptr);
+      const std::vector<bool>& lockedX, QWidget* parent = nullptr,
+      bool seedless = false);
+  explicit CamberSplineControlPointDialog(
+      const std::vector<AddedLoadingPoint>& points,
+      const std::vector<bool>& lockedX, Kind kind,
+      QWidget* parent = nullptr, bool seedless = false);
   ~CamberSplineControlPointDialog() override;
 
   CamberSplineControlPointDialog(const CamberSplineControlPointDialog&) =
@@ -58,7 +68,12 @@ class CamberSplineControlPointDialog : public QDialog {
       const CamberSplineControlPointDialog&) = delete;
 
   void setApplyHandler(ApplyHandler handler);
+  void setLoadingApplyHandler(LoadingApplyHandler handler);
 
+  [[nodiscard]]
+  Kind kind() const noexcept {
+    return kind_;
+  }
   [[nodiscard]]
   QTableWidget* table() const noexcept {
     return table_;
@@ -89,18 +104,27 @@ class CamberSplineControlPointDialog : public QDialog {
   }
 
  private:
-  void fillTable(const std::vector<AddedCamberPoint>& points,
-                 const std::vector<bool>& lockedX);
-  void setRow(int row, double x, double y, bool locked);
+  struct Row {
+    double x{};
+    double y{};
+    bool locked{false};
+    bool endpoint{false};
+  };
+
+  void buildUi(const std::vector<Row>& rows);
+  void fillRows(const std::vector<Row>& rows);
+  void setRow(int row, double x, double y, bool locked, bool endpoint);
   void addRow();
   void deleteSelected();
   void sortRows();
   void requestApply();
-  [[nodiscard]] bool collect(std::vector<AddedCamberPoint>& points,
-                             QString& error) const;
+  [[nodiscard]] bool collectRows(std::vector<Row>& rows,
+                                 QString& error) const;
   [[nodiscard]] static bool parseCell(const QString& text, double& value);
   [[nodiscard]] static QString formatCell(double value);
 
+  Kind kind_{Kind::addedCamber};
+  bool seedless_{false};
   QTableWidget* table_{};
   QPushButton* addButton_{};
   QPushButton* deleteButton_{};
@@ -109,6 +133,7 @@ class CamberSplineControlPointDialog : public QDialog {
   QPushButton* cancelButton_{};
   QLabel* errorLabel_{};
   ApplyHandler applyHandler_;
+  LoadingApplyHandler loadingApplyHandler_;
 };
 
 }  // namespace xfoil::gui
