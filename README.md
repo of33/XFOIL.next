@@ -40,24 +40,24 @@ Fortran binary.
 <td align="center">
 <strong>Analysis</strong><br>
 <img src="docs/fig/XFOIL.next-2.3.0-analysis.png"
-alt="XFOIL.next 2.3.0 Analysis workflow" width="100%">
+alt="XFOIL.next 2.3.0 Analysis workflow" width="50%">
 </td>
 <td align="center">
 <strong>Geometry Design</strong><br>
 <img src="docs/fig/XFOIL.next-2.3.0-geometry.png"
-alt="XFOIL.next 2.3.0 Geometry Design workflow" width="100%">
+alt="XFOIL.next 2.3.0 Geometry Design workflow" width="50%">
 </td>
 </tr>
 <tr>
 <td align="center">
 <strong>Camber Design</strong><br>
 <img src="docs/fig/XFOIL.next-2.3.0-camber.png"
-alt="XFOIL.next 2.3.0 Camber Design workflow" width="100%">
+alt="XFOIL.next 2.3.0 Camber Design workflow" width="50%">
 </td>
 <td align="center">
 <strong>Inverse Design</strong><br>
 <img src="docs/fig/XFOIL.next-2.3.0-inverse.png"
-alt="XFOIL.next 2.3.0 Inverse Design workflow" width="100%">
+alt="XFOIL.next 2.3.0 Inverse Design workflow" width="50%">
 </td>
 </tr>
 </table>
