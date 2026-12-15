@@ -303,8 +303,9 @@ class XFOIL_API FullInverseDesignWorkspace {
   // Cancellable PERT + execution. Cancellation is checked before the first
   // iteration, between completed iterations and before the final commit; a
   // cancelled call leaves the complete workspace unchanged and returns the
-  // structured cancellation error. Progress is reported after each completed
-  // MAPGEN iteration.
+  // structured cancellation error. Cancellation error contract:
+  // ErrorCategory::cancelled, code "analysis.cancelled", context "inverse".
+  // Progress is reported after each completed MAPGEN iteration.
   [[nodiscard]]
   Result<FullInverseDesignResult> perturbAndExecute(
       std::size_t modeIndex, double realIncrement, double imaginaryIncrement,
@@ -320,9 +321,11 @@ class XFOIL_API FullInverseDesignWorkspace {
   // Cancellable EXEC. Cancellation is checked before the first iteration,
   // between completed MAPGEN iterations and before the final commit; a
   // cancelled call leaves the complete workspace unchanged and returns the
-  // structured cancellation error. Progress is reported after each completed
-  // MAPGEN iteration (iteration, dcnMax residual, convergence state); the fixed
-  // MAPGEN limit is not reported as a caller limit.
+  // structured cancellation error. Cancellation error contract:
+  // ErrorCategory::cancelled, code "analysis.cancelled", context "inverse".
+  // Progress is reported after each completed MAPGEN iteration (iteration,
+  // dcnMax residual, convergence state); the fixed MAPGEN limit is not
+  // reported as a caller limit.
   [[nodiscard]]
   Result<FullInverseDesignResult> execute(
       const InverseExecutionControl& control);

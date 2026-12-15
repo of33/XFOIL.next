@@ -142,7 +142,8 @@ bool sameDistribution(const InverseTargetDistribution& left,
 
 bool isCancellationError(const xfoil::Error& error) {
   return error.category == xfoil::ErrorCategory::cancelled &&
-         error.code == "analysis.cancelled";
+         error.code == "analysis.cancelled" &&
+         error.context == "inverse";
 }
 
 bool isCallbackFailure(const xfoil::Error& error) {

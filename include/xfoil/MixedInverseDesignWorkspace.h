@@ -256,8 +256,10 @@ class XFOIL_API MixedInverseDesignWorkspace {
   // between completed MIXED iterations and before the final commit; a
   // cancelled call leaves the complete workspace unchanged (no result, no
   // restore checkpoint) and returns the structured cancellation error.
-  // Progress is reported after each completed iteration with the explicit
-  // maxIterations limit and no residual (MIXED has no comparable residual).
+  // Cancellation error contract: ErrorCategory::cancelled, code
+  // "analysis.cancelled", context "inverse". Progress is reported after each
+  // completed iteration with the explicit maxIterations limit and no residual
+  // (MIXED has no comparable residual).
   [[nodiscard]]
   Result<MixedInverseDesignResult> execute(
       std::size_t maxIterations, const InverseExecutionControl& control);
