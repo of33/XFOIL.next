@@ -35,17 +35,32 @@ standalone graphical analysis application. The numerical behaviour is
 validated directly against the original Fortran sources and the reference
 Fortran binary.
 
-<p align="center">
-<img src="docs/fig/XFOIL.next-2.2.0.png" alt="XFOIL.next 2.2.0 Analysis GUI" width="100%">
-</p>
-
-<p align="center">
-<img src="docs/fig/XFOIL.next-2.2.0-geo.png" alt="XFOIL.next 2.2.0 Geometry Design GUI" width="100%">
-</p>
-
-<p align="center">
-<img src="docs/fig/XFOIL.next-2.2.0-camber.png" alt="XFOIL.next 2.2.0 Camber Design GUI" width="100%">
-</p>
+<table>
+<tr>
+<td align="center">
+<strong>Analysis</strong><br>
+<img src="docs/fig/XFOIL.next-2.3.0-analysis.png"
+alt="XFOIL.next 2.3.0 Analysis workflow" width="100%">
+</td>
+<td align="center">
+<strong>Geometry Design</strong><br>
+<img src="docs/fig/XFOIL.next-2.3.0-geometry.png"
+alt="XFOIL.next 2.3.0 Geometry Design workflow" width="100%">
+</td>
+</tr>
+<tr>
+<td align="center">
+<strong>Camber Design</strong><br>
+<img src="docs/fig/XFOIL.next-2.3.0-camber.png"
+alt="XFOIL.next 2.3.0 Camber Design workflow" width="100%">
+</td>
+<td align="center">
+<strong>Inverse Design</strong><br>
+<img src="docs/fig/XFOIL.next-2.3.0-inverse.png"
+alt="XFOIL.next 2.3.0 Inverse Design workflow" width="100%">
+</td>
+</tr>
+</table>
 
 XFOIL.next 2.2.0 provides two user-facing programs:
 
