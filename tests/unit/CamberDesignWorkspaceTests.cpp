@@ -980,10 +980,19 @@ TEST(unit, CamberDesignWorkspaceAddZeroScaledStagingIsApplied) {
 
 TEST(unit, CamberDesignWorkspaceAddPreservesOpenTrailingEdge) {
   AirfoilGeometry source = makeNaca(2412);
-  std::vector<Point2D> points(source.coordinates().begin(),
-                              source.coordinates().end());
-  points.front().y += 0.002;
-  points.back().y -= 0.002;
+  const auto coordinates = source.coordinates();
+  std::vector<Point2D> points;
+  points.reserve(coordinates.size());
+  for (std::size_t index = 0; index < coordinates.size(); ++index) {
+    Point2D point = coordinates[index];
+    if (index == 0) {
+      point.y += 0.002;
+    }
+    if (index + 1 == coordinates.size()) {
+      point.y -= 0.002;
+    }
+    points.push_back(point);
+  }
   CHECK(source.assign("open trailing edge", points).success());
   const double beforeGap = trailingEdgeGap(source);
   CHECK(beforeGap > 0.001);

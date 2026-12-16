@@ -106,6 +106,19 @@ std::vector<InverseCpSampleLocation> makeGrid(
   return grid;
 }
 
+template <typename Modify>
+std::vector<InverseCpSampleLocation> copyGrid(
+    const std::vector<InverseCpSampleLocation>& grid, Modify modify) {
+  std::vector<InverseCpSampleLocation> copy;
+  copy.reserve(grid.size());
+  for (std::size_t index = 0; index < grid.size(); ++index) {
+    InverseCpSampleLocation sample = grid[index];
+    modify(index, sample);
+    copy.push_back(sample);
+  }
+  return copy;
+}
+
 double cpStagnation(double mach) {
   return cpFromQ(0.0, mach);
 }
@@ -458,8 +471,12 @@ TEST(unit, InverseCpSamplingGridValidation) {
     }
   }
   {
-    auto two = grid;
-    two[3].qSign = InverseQSign::stagnation;
+    auto two = copyGrid(
+        grid, [](std::size_t index, InverseCpSampleLocation& sample) {
+          if (index == 3) {
+            sample.qSign = InverseQSign::stagnation;
+          }
+        });
     const auto result = xfoil::validateInverseCpSamplingGrid(two, context);
     CHECK(result.isErr());
     if (result.isErr()) {
@@ -468,8 +485,12 @@ TEST(unit, InverseCpSamplingGridValidation) {
     }
   }
   {
-    auto wrongSign = grid;
-    wrongSign[0].qSign = InverseQSign::negative;
+    auto wrongSign = copyGrid(
+        grid, [](std::size_t index, InverseCpSampleLocation& sample) {
+          if (index == 0) {
+            sample.qSign = InverseQSign::negative;
+          }
+        });
     const auto result =
         xfoil::validateInverseCpSamplingGrid(wrongSign, context);
     CHECK(result.isErr());
@@ -479,8 +500,12 @@ TEST(unit, InverseCpSamplingGridValidation) {
     }
   }
   {
-    auto outside = grid;
-    outside[1].xOverChord = 1.5;
+    auto outside = copyGrid(
+        grid, [](std::size_t index, InverseCpSampleLocation& sample) {
+          if (index == 1) {
+            sample.xOverChord = 1.5;
+          }
+        });
     const auto result = xfoil::validateInverseCpSamplingGrid(outside, context);
     CHECK(result.isErr());
     if (result.isErr()) {
