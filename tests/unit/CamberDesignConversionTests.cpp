@@ -371,42 +371,56 @@ TEST(unit, CamberDesignConversionValidationErrors) {
       {0.8, 0.4}, {0.2, 0.6},
       [](double) { return -2.0; }, [](double) { return -1.0; });
 
-  SurfaceDistribution bad = good;
-  bad.y.pop_back();
-  expectError(xfoil::addedLoadingFromSurfaceDistribution(bad),
-              "camberConversion.invalidDistribution");
+  {
+    SurfaceDistribution bad = good;
+    bad.y.pop_back();
+    expectError(xfoil::addedLoadingFromSurfaceDistribution(bad),
+                "camberConversion.invalidDistribution");
+  }
 
-  bad = good;
-  bad.cp[2] = std::numeric_limits<double>::quiet_NaN();
-  expectError(xfoil::addedLoadingFromSurfaceDistribution(bad),
-              "camberConversion.nonFiniteCp");
+  {
+    SurfaceDistribution bad = good;
+    bad.cp[2] = std::numeric_limits<double>::quiet_NaN();
+    expectError(xfoil::addedLoadingFromSurfaceDistribution(bad),
+                "camberConversion.nonFiniteCp");
+  }
 
-  bad = good;
-  bad.x[1] = 1.1;
-  expectError(xfoil::addedLoadingFromSurfaceDistribution(bad),
-              "camberConversion.invalidDistribution");
+  {
+    SurfaceDistribution bad = good;
+    bad.x[1] = 1.1;
+    expectError(xfoil::addedLoadingFromSurfaceDistribution(bad),
+                "camberConversion.invalidDistribution");
+  }
 
-  bad = good;
-  bad.x.back() = 0.99;
-  expectError(xfoil::addedLoadingFromSurfaceDistribution(bad),
-              "camberConversion.incompleteCoverage");
+  {
+    SurfaceDistribution bad = good;
+    bad.x.back() = 0.99;
+    expectError(xfoil::addedLoadingFromSurfaceDistribution(bad),
+                "camberConversion.incompleteCoverage");
+  }
 
-  bad = good;
-  bad.x[1] = bad.x[0];
-  expectError(xfoil::addedLoadingFromSurfaceDistribution(bad),
-              "camberConversion.invalidDistribution");
+  {
+    SurfaceDistribution bad = good;
+    bad.x[1] = bad.x[0];
+    expectError(xfoil::addedLoadingFromSurfaceDistribution(bad),
+                "camberConversion.invalidDistribution");
+  }
 
-  bad = good;
-  bad.x[2] = bad.x[0];
-  expectError(xfoil::addedLoadingFromSurfaceDistribution(bad),
-              "camberConversion.invalidDistribution");
+  {
+    SurfaceDistribution bad = good;
+    bad.x[2] = bad.x[0];
+    expectError(xfoil::addedLoadingFromSurfaceDistribution(bad),
+                "camberConversion.invalidDistribution");
+  }
 
-  bad = good;
-  bad.x = {1.0, 0.8, 0.4};
-  bad.y = {0.0, 0.1, 0.0};
-  bad.cp = {-1.0, -1.5, -1.0};
-  expectError(xfoil::addedLoadingFromSurfaceDistribution(bad),
-              "camberConversion.invalidDistribution");
+  {
+    SurfaceDistribution bad = good;
+    bad.x = {1.0, 0.8, 0.4};
+    bad.y = {0.0, 0.1, 0.0};
+    bad.cp = {-1.0, -1.5, -1.0};
+    expectError(xfoil::addedLoadingFromSurfaceDistribution(bad),
+                "camberConversion.invalidDistribution");
+  }
 }
 
 TEST(unit, CamberDesignConversionCapacityIsAtomic) {
